@@ -6,6 +6,7 @@ import argparse
 from collections import deque
 from dataclasses import asdict
 from functools import lru_cache
+from heapq import heappop, heappush
 import json
 import math
 from pathlib import Path
@@ -169,6 +170,44 @@ class TowerAnalysis:
             for idx, pos in contacts.items():
                 adj_origins[idx].append((gbit, pos))
         self.adj_origins = tuple(tuple(opts) for opts in adj_origins)
+
+        self.shops = tuple(getattr(tower, "shops", ()))
+        self.has_shops = bool(self.shops)
+        if self.has_shops:
+            shop_adj = [[] for _ in range(len(self.shops))]
+            group_shop = [0] * max(len(tower.contacts), len(tower.shop_contacts))
+            for g, s_contacts in enumerate(tower.shop_contacts):
+                gbit = 1 << g
+                smask = 0
+                for sidx, pos in s_contacts.items():
+                    shop_adj[sidx].append((gbit, pos))
+                    smask |= 1 << sidx
+                group_shop[g] = smask
+            self.group_shop_mask = tuple(group_shop)
+            self.shop_adj_origins = tuple(tuple(opts) for opts in shop_adj)
+            self.shop_vis_mask = tuple(
+                sum(gbit for gbit, _ in opts) for opts in self.shop_adj_origins
+            )
+            buyable_keys = set()
+            best_hp_g = 0.0
+            for sh in self.shops:
+                if sh.currency != "gold":
+                    continue
+                for opt in sh.options:
+                    min_c = opt.cost if opt.cost is not None else sh.pricing[1]
+                    if opt.keys:
+                        for c_i, _ in opt.keys:
+                            buyable_keys.add(c_i)
+                    elif min_c > 0 and opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
+                        best_hp_g = max(best_hp_g, opt.hp / min_c)
+            self.buyable_key_colors = frozenset(buyable_keys)
+            self.best_hp_per_gold = best_hp_g
+        else:
+            self.group_shop_mask = ()
+            self.shop_adj_origins = ()
+            self.shop_vis_mask = ()
+            self.buyable_key_colors = frozenset()
+            self.best_hp_per_gold = 0.0
 
         self.gate_grp = (
             tower.parts[tower.gate_at]
@@ -339,6 +378,50 @@ class TowerAnalysis:
             stats[2] += da
             stats[3] += dd
             stats[5] += dw
+
+        if self.has_shops:
+            total_gold = getattr(init, "gold", 0)
+            for e in tower.events:
+                if e.kind == "gold":
+                    total_gold += int(e.value)
+                elif e.kind == "monster" and len(e.value) > 8:
+                    total_gold += e.value[8]
+            if total_gold > 0:
+                best_atk = None
+                best_def = None
+                for sh in self.shops:
+                    if sh.currency != "gold":
+                        continue
+                    for oidx, opt in enumerate(sh.options):
+                        c0 = max(sh.price(oidx, getattr(init, "shop_counts", ())), 1)
+                        if opt.attack > 0:
+                            rate = opt.attack / c0
+                            if best_atk is None or rate > best_atk[0]:
+                                best_atk = (rate, sh, oidx, opt)
+                        if opt.defense > 0:
+                            rate = opt.defense / c0
+                            if best_def is None or rate > best_def[0]:
+                                best_def = (rate, sh, oidx, opt)
+                sc_init = list(getattr(init, "shop_counts", ()))
+                for budget_share, best_entry, target_stat in (
+                    (int(total_gold * 0.6), best_atk, 2),
+                    (int(total_gold * 0.4), best_def, 3),
+                ):
+                    if best_entry is None:
+                        continue
+                    _, sh, oidx, opt = best_entry
+                    gain = opt.attack if target_stat == 2 else opt.defense
+                    sc_tmp = list(sc_init)
+                    rem_b = budget_share
+                    for _ in range(200):
+                        c_step = max(sh.price(oidx, sc_tmp), 1)
+                        if rem_b < c_step:
+                            break
+                        rem_b -= c_step
+                        stats[target_stat] += gain
+                        if sh.counter_id >= 0:
+                            sc_tmp[sh.counter_id] += 1
+
         return stats[2], stats[3], stats[5] if self.use_ward else 0
 
     def _compute_mandatory_monsters(self):
@@ -425,6 +508,15 @@ class TowerAnalysis:
                 loss_vals.append(0)
         self._loss_total, self._loss_tables = _chunk_tables(loss_vals)
 
+        if self.has_shops:
+            gold_vals = [
+                (e.value[8] if e.kind == "monster" and len(e.value) > 8 else (int(e.value) if e.kind == "gold" else 0))
+                for e in tower.events
+            ]
+            self._gold_total, self._gold_tables = _chunk_tables(gold_vals)
+        else:
+            self._gold_total, self._gold_tables = 0, ()
+
     def _build_rank_caps(self):
         """Precompute max achievable stats at each rank, XP tables, and rank-capped losses."""
         tower = self.tower
@@ -473,6 +565,18 @@ class TowerAnalysis:
 
     def rem_xp(self, done):
         return _remaining_sum(self._xp_total, self._xp_tables, done)
+
+    def rem_gold(self, done):
+        if not self.has_shops:
+            return 0
+        return _remaining_sum(self._gold_total, self._gold_tables, done)
+
+    def pick_shop_origin(self, vis, shop_idx):
+        """Pick an adjacent reachable cell coordinate for shop_idx."""
+        for gbit, pos in self.shop_adj_origins[shop_idx]:
+            if vis & gbit:
+                return pos
+        return None
 
     def min_rem_loss(self, done):
         return _remaining_sum(self._loss_total, self._loss_tables, done)
@@ -681,7 +785,10 @@ class TowerAnalysis:
                     need += 1
             spare = avail - need
             if spare < 0:
-                return None
+                if c in self.buyable_key_colors:
+                    spare = 0
+                else:
+                    return None
             spares.append(spare)
         return tuple(spares)
 
@@ -695,6 +802,13 @@ class TowerAnalysis:
             return False
         if self._edges[g] & ~visited_groups:
             return True
+        if self.has_shops:
+            gsm = self.group_shop_mask[g]
+            while gsm:
+                sbit = gsm & -gsm
+                gsm ^= sbit
+                if not (visited_groups & self.shop_vis_mask[sbit.bit_length() - 1]):
+                    return True
         return bool(self.group_contact_mask[g] & ~(done | contact_mask))
 
     def scarce_key_strata(self):
@@ -717,14 +831,25 @@ class TowerAnalysis:
 
 
 class DynamicHeuristic:
-    """Rank-aware tier heuristic with live damage sorting and smooth shadow key pricing."""
+    """Rank-aware tier heuristic with live damage sorting and smooth shadow key/gold pricing."""
 
-    def __init__(self, analysis, gamma=1.4, key_scale=2.5, dyn_sort=True, opt_door_penalty=None):
+    def __init__(
+        self,
+        analysis,
+        gamma=1.4,
+        key_scale=2.5,
+        dyn_sort=True,
+        opt_door_penalty=None,
+        gold_discount=0.88,
+        atk_pref=1.0,
+    ):
         self.analysis = analysis
         self.gamma = gamma
         self.key_scale = key_scale
         self.dyn_sort = dyn_sort
         self.opt_door_penalty = opt_door_penalty
+        self.gold_discount = gold_discount
+        self.atk_pref = atk_pref
         self._use_ward = getattr(analysis, "use_ward", True)
         self._opt_door_masks = tuple(
             analysis.doors_by_color[c] & ~analysis.mandatory_by_color[c]
@@ -734,10 +859,26 @@ class DynamicHeuristic:
         diff = analysis.tower.difficulty
         self._diff_scale = 0.90 if diff == "easy" else (0.96 if diff == "normal" else 1.0)
         self._easy = diff == "easy"
+        if analysis.has_shops:
+            self._shop_reach_cache = {}
+            total_m = max(sum(mt.mask.bit_count() for mt in analysis.monster_types), 1)
+            seen = 0
+            effs = []
+            for mt in analysis.monster_types:
+                cnt = mt.mask.bit_count()
+                avg_pos = (seen + 0.5 * (cnt + 1)) / (total_m + 1)
+                seen += cnt
+                effs.append(avg_pos if gamma == 1.0 else (avg_pos ** gamma))
+            self._shop_mt_eff = tuple(effs)
+            self._shop_boss_eff = 0.90 if gamma == 1.0 else (0.90 ** gamma)
+        else:
+            self._shop_reach_cache = None
+            self._shop_mt_eff = ()
+            self._shop_boss_eff = 0.0
 
     def _fast_blend_loss(self, val, ea, ed, ew):
-        if len(val) > 7:
-            hp, e_atk, e_def, _, first, magic, hits, solid_gap = val
+        if len(val) >= 8:
+            hp, e_atk, e_def, _, first, magic, hits, solid_gap = val[:8]
         else:
             hp, e_atk, e_def, _, first, magic, hits = val
             solid_gap = 0
@@ -797,6 +938,109 @@ class DynamicHeuristic:
             fsum += ew - iw
         t = fsum / parts
         return l0 + t * (l1 - l0)
+
+    def _shop_blend_loss(self, val, ea, ed, ew):
+        """Smooth loss with capped unbreakable cliff for shop reach-goal evaluation."""
+        if len(val) >= 8:
+            hp, e_atk, e_def, _, first, magic, hits, solid_gap = val[:8]
+        else:
+            hp, e_atk, e_def, _, first, magic, hits = val
+            solid_gap = 0
+        easy = self._easy
+        diff_scale = self._diff_scale
+        use_ward = self._use_ward
+        is_bool_magic = isinstance(magic, bool)
+        unbreak_hits = hp - 1 if hp - 1 < 15 else 15
+
+        def _eval(a, d, w):
+            eff_w = w if use_ward else 0
+            if is_bool_magic:
+                ret = max(0, e_atk - (0 if magic else d))
+            else:
+                ret = max(0, e_atk - (d - int(d * magic)))
+            strike = a - e_def
+            if strike > 0:
+                if solid_gap > 0 and strike > solid_gap:
+                    strike = solid_gap
+                if easy:
+                    strike = int(strike * 1.12)
+                    eff_w = eff_w + (eff_w // 2)
+                loss = max(0, ((hp - 1) // strike + first) * hits * ret - eff_w)
+                return loss if diff_scale == 1.0 else int(loss * diff_scale)
+            w1 = eff_w + (eff_w // 2) if easy else eff_w
+            base = max(0, (unbreak_hits + first) * hits * ret - w1)
+            if diff_scale != 1.0:
+                base = int(base * diff_scale)
+            return base + 40 * (1 - strike)
+
+        ia = int(ea)
+        id_ = int(ed)
+        iw = int(ew)
+        l0 = _eval(ia, id_, iw)
+        ca = ia + 1 if ea > ia else ia
+        cd = id_ + 1 if ed > id_ else id_
+        cw = iw + 1 if ew > iw else iw
+        if ca == ia and cd == id_ and cw == iw:
+            return float(l0)
+        l1 = _eval(ca, cd, cw)
+        if l1 == l0:
+            return float(l0)
+        parts = 0
+        fsum = 0.0
+        if ca != ia:
+            parts += 1
+            fsum += ea - ia
+        if cd != id_:
+            parts += 1
+            fsum += ed - id_
+        if cw != iw:
+            parts += 1
+            fsum += ew - iw
+        return l0 + (fsum / parts) * (l1 - l0)
+
+    def _get_shop_reach_table(self, sa, sd, sw):
+        """Cached per-(atk, def, ward) tier-interpolated losses & marginal stat savings."""
+        cache = self._shop_reach_cache
+        key = (sa, sd, sw)
+        hit = cache.get(key)
+        if hit is not None:
+            return hit
+        if len(cache) > 16384:
+            cache.clear()
+        a = self.analysis
+        fa, fd, fw = a.final_stats
+        use_ward = self._use_ward
+        blend = self._shop_blend_loss
+
+        def _eval_at(val, eff, a0, d0, w0):
+            ea = a0 + eff * (fa - a0) if fa > a0 else float(a0)
+            ed = d0 + eff * (fd - d0) if fd > d0 else float(d0)
+            ew = (w0 + eff * (fw - w0) if fw > w0 else float(w0)) if use_ward else 0.0
+            return blend(val, ea, ed, ew)
+
+        mt_rows = []
+        for mt, eff in zip(a.monster_types, self._shop_mt_eff):
+            val = mt.value
+            l0 = _eval_at(val, eff, sa, sd, sw)
+            d_atk = max(0.0, (l0 - _eval_at(val, eff, sa + 2, sd, sw)) * 0.5)
+            d_def = max(0.0, (l0 - _eval_at(val, eff, sa, sd + 2, sw)) * 0.5)
+            d_ward = max(0.0, (l0 - _eval_at(val, eff, sa, sd, sw + 4)) * 0.25) if use_ward else 0.0
+            mt_rows.append((l0, d_atk, d_def, d_ward))
+
+        boss_row = None
+        boss_ev = a.tower.events[a.boss_index]
+        if boss_ev.kind == "monster":
+            bval = boss_ev.value
+            beff = self._shop_boss_eff
+            l0 = _eval_at(bval, beff, sa, sd, sw)
+            d_atk = max(0.0, (l0 - _eval_at(bval, beff, sa + 2, sd, sw)) * 0.5)
+            d_def = max(0.0, (l0 - _eval_at(bval, beff, sa, sd + 2, sw)) * 0.5)
+            d_ward = max(0.0, (l0 - _eval_at(bval, beff, sa, sd, sw + 4)) * 0.25) if use_ward else 0.0
+            boss_row = (l0, d_atk, d_def, d_ward)
+
+        entry = (tuple(mt_rows), boss_row)
+        cache[key] = entry
+        return entry
 
     def __call__(self, node, spares=None):
         a = self.analysis
@@ -920,11 +1164,110 @@ class DynamicHeuristic:
                         key_bonus += 0.2 * self.key_scale * avg_excess * min(useful_hand, 3)
 
         score = s.hp + a.rem_potions(s.done) - est_rem_loss + xp_bonus + key_bonus
+        if a.has_shops and getattr(s, "gold", 0) > 0:
+            score += self._gold_shadow_bonus(s, full_clear=True)
         if self.opt_door_penalty is not None:
             for c, pen in enumerate(self.opt_door_penalty):
                 if pen:
                     score -= pen * (s.done & self._opt_door_masks[c]).bit_count()
         return score
+
+    def _gold_shadow_bonus(self, s, full_clear=False):
+        a = self.analysis
+        gold = getattr(s, "gold", 0)
+        if gold <= 0 or not a.has_shops:
+            return 0.0
+
+        sa = s.attack
+        sd = s.defense
+        sw = s.ward if a.use_ward else 0
+        rem_m = a.req_monster_mask & ~s.done
+        mand_m = a.mandatory_monsters & ~s.done
+        blend = self._fast_blend_loss
+        if not full_clear:
+            fa, fd, fw = a.final_stats
+            pa = sa + 0.35 * (fa - sa)
+            pd = sd + 0.35 * (fd - sd)
+            pw = (sw + 0.35 * (fw - sw)) if a.use_ward else 0.0
+            non_mand_total = (rem_m & ~mand_m).bit_count()
+            non_mand_w = min(6.0, 0.25 * non_mand_total) / max(non_mand_total, 1)
+
+        def _eval_loss(v, da=0, dd=0, dw=0):
+            if full_clear:
+                return blend(v, sa + da, sd + dd, sw + dw)
+            return 0.5 * blend(v, sa + da, sd + dd, sw + dw) + 0.5 * blend(
+                v, pa + 0.65 * da, pd + 0.65 * dd, (pw + 0.65 * dw) if a.use_ward else 0.0
+            )
+
+        base_loss = 0.0
+        atk_save = 0.0
+        def_save = 0.0
+        ward_save = 0.0
+        for mt in a.monster_types:
+            rcnt = (rem_m & mt.mask).bit_count()
+            if not rcnt:
+                continue
+            if full_clear:
+                w = float(rcnt)
+            else:
+                mcnt = (mand_m & mt.mask).bit_count()
+                w = mcnt + non_mand_w * (rcnt - mcnt)
+            val = mt.value
+            l0 = _eval_loss(val)
+            base_loss += w * l0
+            la = _eval_loss(val, da=2)
+            if l0 > la:
+                atk_save += w * (l0 - la) * 0.5
+            ld = _eval_loss(val, dd=2)
+            if l0 > ld:
+                def_save += w * (l0 - ld) * 0.5
+            if a.use_ward:
+                lw = _eval_loss(val, dw=4)
+                if l0 > lw:
+                    ward_save += w * (l0 - lw) * 0.25
+
+        if not (s.done & a.boss_mask) and a.tower.events[a.boss_index].kind == "monster":
+            bval = a.tower.events[a.boss_index].value
+            l0 = _eval_loss(bval)
+            base_loss += l0
+            la = _eval_loss(bval, da=2)
+            if l0 > la:
+                atk_save += (l0 - la) * 0.5
+            ld = _eval_loss(bval, dd=2)
+            if l0 > ld:
+                def_save += (l0 - ld) * 0.5
+            if a.use_ward:
+                lw = _eval_loss(bval, dw=4)
+                if l0 > lw:
+                    ward_save += (l0 - lw) * 0.25
+
+        # Slight early-ATK tie-breaker when over half the map monsters remain
+        total_req = max(a.req_monster_mask.bit_count(), 1)
+        if rem_m.bit_count() * 2 >= total_req:
+            atk_save *= 1.05
+
+        best_rate = 0.0
+        sc = getattr(s, "shop_counts", ())
+        for sh in a.shops:
+            if sh.currency != "gold":
+                continue
+            for oidx, opt in enumerate(sh.options):
+                if opt.keys:
+                    continue
+                cost = max(sh.price(oidx, sc), 1)
+                val = (
+                    opt.hp
+                    + opt.attack * atk_save
+                    + opt.defense * def_save
+                    + (opt.ward * ward_save if a.use_ward else 0.0)
+                )
+                rate = val / cost
+                if rate > best_rate:
+                    best_rate = rate
+
+        hp_rate = a.best_hp_per_gold
+        stat_cap = base_loss + gold * hp_rate
+        return max(gold * hp_rate * 0.98, self.gold_discount * min(gold * best_rate, stat_cap))
 
     def _score_reach_goal(self, s, spares):
         a = self.analysis
@@ -932,6 +1275,95 @@ class DynamicHeuristic:
         sa = s.attack
         sd = s.defense
         sw = s.ward if a.use_ward else 0
+
+        if a.has_shops:
+            mt_rows, boss_row = self._get_shop_reach_table(sa, sd, sw)
+            rem_m = a.req_monster_mask & ~s.done
+            mand_rem = a.mandatory_monsters & ~s.done
+            non_mand_total = (rem_m & ~mand_rem).bit_count()
+            non_mand_w = min(6.0, 0.25 * non_mand_total) / max(non_mand_total, 1)
+
+            est_loss = 0.0
+            atk_save = 0.0
+            def_save = 0.0
+            ward_save = 0.0
+            for mt, (l0, d_atk, d_def, d_ward) in zip(a.monster_types, mt_rows):
+                rcnt = (rem_m & mt.mask).bit_count()
+                if not rcnt:
+                    continue
+                mcnt = (mand_rem & mt.mask).bit_count()
+                w = mcnt + non_mand_w * (rcnt - mcnt)
+                est_loss += w * l0
+                atk_save += w * d_atk
+                def_save += w * d_def
+                if self._use_ward:
+                    ward_save += w * d_ward
+
+            if not (s.done & a.boss_mask) and boss_row is not None:
+                l0, d_atk, d_def, d_ward = boss_row
+                est_loss += l0
+                atk_save += d_atk
+                def_save += d_def
+                if self._use_ward:
+                    ward_save += d_ward
+
+            key_bonus = 0.0
+            if self.key_scale > 0.0:
+                min_loss = a.min_rem_loss_state(s)
+                scale = max(est_loss - min_loss, 40.0) / max(len(a.door_indices), 1)
+                for c, cnt in enumerate(s.keys):
+                    if cnt <= 0:
+                        continue
+                    rem_doors = (a.doors_by_color[c] & ~s.done).bit_count()
+                    if rem_doors == 0:
+                        continue
+                    useful = min(cnt, rem_doors)
+                    avail = cnt + a.rem_keys(s.done, c)
+                    scarcity = 1.0 + 0.5 * min(rem_doors / max(avail, 1), 2.0)
+                    key_bonus += 0.5 * self.key_scale * scale * useful * scarcity
+
+            gold = getattr(s, "gold", 0)
+            gold_bonus = 0.0
+            if gold > 0:
+                total_req = max(a.req_monster_mask.bit_count(), 1)
+                eff_atk_save = atk_save * (1.05 if rem_m.bit_count() * 2 >= total_req else 1.0)
+                best_rate = 0.0
+                sc = getattr(s, "shop_counts", ())
+                for sh in a.shops:
+                    if sh.currency != "gold":
+                        continue
+                    for oidx, opt in enumerate(sh.options):
+                        if opt.keys:
+                            continue
+                        cost = max(sh.price(oidx, sc), 1)
+                        val = (
+                            opt.hp
+                            + opt.attack * eff_atk_save
+                            + opt.defense * def_save
+                            + (opt.ward * ward_save if self._use_ward else 0.0)
+                        )
+                        rate = val / cost
+                        if rate > best_rate:
+                            best_rate = rate
+                hp_rate = a.best_hp_per_gold
+                stat_cap = est_loss + gold * hp_rate
+                gold_bonus = max(
+                    gold * hp_rate * 0.98,
+                    self.gold_discount * min(gold * best_rate, stat_cap),
+                )
+
+            score = s.hp - est_loss + key_bonus + gold_bonus
+            if self.atk_pref != 1.0:
+                init_st = tower.initial
+                score += (self.atk_pref - 1.0) * (
+                    (sa - init_st.attack) - (sd - init_st.defense)
+                ) * 8.0
+            if self.opt_door_penalty is not None:
+                for c, pen in enumerate(self.opt_door_penalty):
+                    if pen:
+                        score -= pen * (s.done & self._opt_door_masks[c]).bit_count()
+            return score
+
         fa, fd, fw = a.final_stats
         pa = sa + 0.35 * (fa - sa)
         pd = sd + 0.35 * (fd - sd)
@@ -1200,6 +1632,252 @@ def _find_rank_up_macro(tower, state, contact_mask, allowed_mask=None):
     return hit[1]
 
 
+def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
+    """Spend remaining gold at reachable shops to maximize post-boss HP."""
+    best_exit = None
+    direct = tower.resolve(node.state, boss_idx, boss_origin)
+    if direct is not None:
+        best_exit = Node(direct, node, boss_idx)
+
+    s0 = node.state
+    gold0 = getattr(s0, "gold", 0)
+    if gold0 <= 0:
+        return best_exit
+
+    r_shops = [si for si in range(len(analysis.shops)) if vis & analysis.shop_vis_mask[si]]
+    if not r_shops:
+        return best_exit
+
+    shop_opts = []
+    best_hp_opt = None  # (rate, si, oi, origin)
+    for si in r_shops:
+        sh = analysis.shops[si]
+        if sh.currency != "gold":
+            continue
+        origin = analysis.pick_shop_origin(vis, si)
+        if origin is None:
+            continue
+        for oi, opt in enumerate(sh.options):
+            if opt.keys:
+                continue
+            shop_opts.append((si, oi, opt, origin))
+            if opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
+                c0 = max(sh.price(oi, getattr(s0, "shop_counts", ())), 1)
+                rate = opt.hp / c0
+                if best_hp_opt is None or rate > best_hp_opt[0]:
+                    best_hp_opt = (rate, si, oi, origin)
+
+    if not shop_opts:
+        return best_exit
+
+    # Tiny best-first search over canonical option order (si, oi) <= cur_pair
+    boss_val = tower.events[boss_idx].value
+    boss_is_monster = tower.events[boss_idx].kind == "monster"
+
+    def _est_score(st):
+        if boss_is_monster:
+            bl = tower.battle_loss(boss_val, st.attack, st.defense, st.ward)
+            if bl is not None:
+                return st.hp + getattr(st, "gold", 0) * analysis.best_hp_per_gold - bl
+            return st.hp + getattr(st, "gold", 0) * analysis.best_hp_per_gold - 10**6 + st.attack * 20
+        return st.hp + getattr(st, "gold", 0) * analysis.best_hp_per_gold
+
+    pq = [(-_est_score(s0), 0, -1, node)]
+    visited = {}
+    pops = 0
+    uid = 0
+    while pq and pops < 200:
+        _, _, last_pair_idx, cur_node = heappop(pq)
+        pops += 1
+        cst = cur_node.state
+
+        # Test direct boss resolution & pure HP cashout drain
+        b_try = tower.resolve(cst, boss_idx, boss_origin)
+        if b_try is not None and (best_exit is None or b_try.hp > best_exit.state.hp):
+            best_exit = Node(b_try, cur_node, boss_idx)
+
+        if best_hp_opt is not None and getattr(cst, "gold", 0) > 0:
+            _, h_si, h_oi, h_orig = best_hp_opt
+            hp_cur = cur_node
+            for _ in range(200):
+                nxt_hp = tower.resolve_shop(hp_cur.state, h_si, h_oi, h_orig)
+                if nxt_hp is None:
+                    break
+                hp_cur = Node(nxt_hp, hp_cur, ("shop", h_si, h_oi))
+            if hp_cur is not cur_node:
+                b_hp = tower.resolve(hp_cur.state, boss_idx, boss_origin)
+                if b_hp is not None and (best_exit is None or b_hp.hp > best_exit.state.hp):
+                    best_exit = Node(b_hp, hp_cur, boss_idx)
+
+        for p_idx in range(max(last_pair_idx, 0), len(shop_opts)):
+            si, oi, opt, origin = shop_opts[p_idx]
+            # Defer pure-HP cashout to the loop above unless needed to survive a step
+            if opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
+                if best_exit is not None or not boss_is_monster:
+                    continue
+            nxt = tower.resolve_shop(cst, si, oi, origin)
+            if nxt is None:
+                continue
+            key = (nxt.attack, nxt.defense, nxt.ward, nxt.shop_counts)
+            prev = visited.get(key)
+            if prev is not None and prev[0] >= nxt.hp and prev[1] >= nxt.gold:
+                continue
+            visited[key] = (nxt.hp, nxt.gold)
+            uid += 1
+            nxt_node = Node(nxt, cur_node, ("shop", si, oi))
+            heappush(pq, (-_est_score(nxt), uid, p_idx, nxt_node))
+
+    return best_exit
+
+
+def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn):
+    """Expand intra-bucket reachable shop purchases (0-buy hoard, bursts, needed keys)."""
+    shops = analysis.shops
+    vis_masks = analysis.shop_vis_mask
+    dedup = {}
+
+    def _keep(entry):
+        st = entry[0].state
+        k = (st.done, entry[1], st.attack, st.defense, st.ward, st.keys, getattr(st, "shop_counts", ()))
+        plist = dedup.get(k)
+        if plist is None:
+            dedup[k] = [entry]
+            return
+        ng = getattr(st, "gold", 0)
+        if any(p[0].state.hp >= st.hp and getattr(p[0].state, "gold", 0) >= ng for p in plist):
+            return
+        kept = [
+            p for p in plist
+            if not (st.hp >= p[0].state.hp and ng >= getattr(p[0].state, "gold", 0))
+        ]
+        kept.append(entry)
+        if len(kept) > 2:
+            by_hp = max(kept, key=lambda p: (p[0].state.hp, getattr(p[0].state, "gold", 0)))
+            by_gold = max(kept, key=lambda p: (getattr(p[0].state, "gold", 0), p[0].state.hp))
+            kept = [by_hp] if by_hp is by_gold else [by_hp, by_gold]
+        dedup[k] = kept
+
+    for entry in beam:
+        _keep(entry)
+        node, vis, rc, blk, _ = entry
+        s = node.state
+        gold = getattr(s, "gold", 0)
+        if gold <= 0:
+            continue
+
+        r_shops = [si for si in range(len(shops)) if vis & vis_masks[si]]
+        if not r_shops:
+            continue
+
+        # Cross-shop dominance for shared counter IDs (higher floor store dominates lower floor)
+        best_by_cid = {}
+        kept_shops = []
+        for si in r_shops:
+            sh = shops[si]
+            if sh.currency != "gold":
+                continue
+            if sh.counter_id < 0:
+                kept_shops.append(si)
+            else:
+                score_s = (
+                    max((o.attack for o in sh.options), default=0),
+                    max((o.defense for o in sh.options), default=0),
+                    max((o.hp for o in sh.options), default=0),
+                )
+                prev = best_by_cid.get(sh.counter_id)
+                if prev is None or score_s > prev[0]:
+                    best_by_cid[sh.counter_id] = (score_s, si)
+        for _, si in best_by_cid.values():
+            kept_shops.append(si)
+
+        sc = getattr(s, "shop_counts", ())
+        stat_cands = []
+        key_cands = []
+        best_pure_rate = {"atk": 0.0, "def": 0.0, "ward": 0.0}
+        for si in kept_shops:
+            sh = shops[si]
+            origin = analysis.pick_shop_origin(vis, si)
+            if origin is None:
+                continue
+            for oi, opt in enumerate(sh.options):
+                cost = sh.price(oi, sc)
+                if cost <= 0 or cost > gold:
+                    continue
+                if opt.keys:
+                    key_cands.append((si, oi, opt, origin))
+                elif opt.attack > 0 or opt.defense > 0 or opt.ward > 0:
+                    stat_cands.append((si, oi, opt, cost, sh.counter_id < 0, origin))
+                    if opt.hp == 0 and sh.counter_id < 0:
+                        if opt.attack > 0 and opt.defense == 0 and opt.ward == 0:
+                            best_pure_rate["atk"] = max(best_pure_rate["atk"], opt.attack / cost)
+                        elif opt.defense > 0 and opt.attack == 0 and opt.ward == 0:
+                            best_pure_rate["def"] = max(best_pure_rate["def"], opt.defense / cost)
+                        elif opt.ward > 0 and opt.attack == 0 and opt.defense == 0:
+                            best_pure_rate["ward"] = max(best_pure_rate["ward"], opt.ward / cost)
+
+        for si, oi, opt, cost, is_fixed, origin in stat_cands:
+            if is_fixed and opt.hp == 0:
+                if opt.attack > 0 and opt.defense == 0 and opt.ward == 0:
+                    if opt.attack / cost < best_pure_rate["atk"] - 1e-9:
+                        continue
+                elif opt.defense > 0 and opt.attack == 0 and opt.ward == 0:
+                    if opt.defense / cost < best_pure_rate["def"] - 1e-9:
+                        continue
+                elif opt.ward > 0 and opt.attack == 0 and opt.defense == 0:
+                    if opt.ward / cost < best_pure_rate["ward"] - 1e-9:
+                        continue
+
+            steps = []
+            cur = node
+            for _ in range(24):
+                nxt = tower.resolve_shop(cur.state, si, oi, origin)
+                if nxt is None:
+                    break
+                cur = Node(nxt, cur, ("shop", si, oi))
+                steps.append(cur)
+            if not steps:
+                continue
+            pick_indices = list(range(min(4, len(steps))))
+            if len(steps) > 5:
+                pick_indices.append(len(steps) // 2 - 1)
+            if len(steps) > 4:
+                pick_indices.append(len(steps) - 1)
+            seen_idx = set()
+            for pi in pick_indices:
+                if pi in seen_idx:
+                    continue
+                seen_idx.add(pi)
+                cand_node = steps[pi]
+                nsp = analysis.keys_spare(cand_node.state)
+                if nsp is not None:
+                    _keep((cand_node, vis, rc, blk, nsp))
+
+        contact_mask = rc & ~s.done
+        for si, oi, opt, origin in key_cands:
+            needed = False
+            for c_i, _ in opt.keys:
+                rem_doors = (analysis.doors_by_color[c_i] & ~s.done).bit_count()
+                if rem_doors == 0 or s.keys[c_i] >= rem_doors:
+                    continue
+                if s.keys[c_i] == 0 and bool(analysis.doors_by_color[c_i] & contact_mask):
+                    needed = True
+                    break
+            if not needed:
+                continue
+            nxt = tower.resolve_shop(s, si, oi, origin)
+            if nxt is None:
+                continue
+            nsp = analysis.keys_spare(nxt)
+            if nsp is not None:
+                _keep((Node(nxt, node, ("shop", si, oi)), vis, rc, blk, nsp))
+
+    out = [item for plist in dedup.values() for item in plist]
+    cap = max(width * 2, width)
+    if len(out) > cap:
+        out = select_diverse_beam(out, cap, sig_mask, priority_fn, sig_fn=sig_fn)
+    return out
+
+
 def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
                 extra_door_mask, extra_doors=0, allowed_event_mask=None,
                 enable_macros=False, lazy_hp=True):
@@ -1221,10 +1899,11 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     hp_mask = analysis.hp_mask
     sentries = tower.sentries
     gate_bit = getattr(analysis, "gate_group_bit", 0)
+    has_shops = getattr(analysis, "has_shops", False)
     use_lazy = (
         lazy_hp
         and getattr(analysis, "is_symmetric", False)
-        and bool(rem_gems_mask)
+        and bool(rem_gems_mask or has_shops)
         and allowed_event_mask is None
     )
 
@@ -1233,6 +1912,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     hp_pocket_doors = []
     hp_pocket_monsters = []
     has_unaffordable_unlocking = False
+    unaffordable_unlock_monsters = []
     max_unlocking_loss = 0
 
     def _classify_reach(idx, nxt, loss, ebit, xp_val):
@@ -1248,7 +1928,10 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
 
         imm_new = (nc & ~nxt.done) & ~contact_mask
         opened_gate = bool(gate_bit and (nv & gate_bit) and not (vis & gate_bit))
-        if imm_new == 0 and not opened_gate:
+        opened_shop = bool(
+            has_shops and any((nv & sm) and not (vis & sm) for sm in analysis.shop_vis_mask)
+        )
+        if imm_new == 0 and not opened_gate and not opened_shop:
             if xp_val >= 0:
                 non_unlocking_monsters.append((loss / max(xp_val, 1), loss, idx))
             return
@@ -1256,11 +1939,14 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
         cand, cv, crc, cblk = collect_free(
             tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask
         )
-        if (imm_new & ~hp_mask) == 0 and not opened_gate:
+        if (imm_new & ~hp_mask) == 0 and not opened_gate and not opened_shop:
             gained = (cand.state.done & ~s.done) & ~ebit
             after_new = (crc & ~cand.state.done) & ~contact_mask
             after_gate = bool(gate_bit and (cv & gate_bit) and not (vis & gate_bit))
-            if (gained & ~hp_mask) == 0 and after_new == 0 and not after_gate:
+            after_shop = bool(
+                has_shops and any((cv & sm) and not (vis & sm) for sm in analysis.shop_vis_mask)
+            )
+            if (gained & ~hp_mask) == 0 and after_new == 0 and not after_gate and not after_shop:
                 if gained == 0:
                     if xp_val >= 0:
                         non_unlocking_monsters.append((loss / max(xp_val, 1), loss, idx))
@@ -1268,8 +1954,10 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if xp_val < 0:
                     hp_pocket_doors.append((cand, cv, crc, cblk))
                 else:
+                    eval_v = events[idx].value
+                    gold_val = eval_v[8] if len(eval_v) > 8 else 0
                     hp_pocket_monsters.append(
-                        (loss / max(xp_val, 1), loss, cand.state.hp - s.hp, cand, cv, crc, cblk)
+                        (loss / max(xp_val, 1), loss, cand.state.hp - s.hp, gold_val, cand, cv, crc, cblk)
                     )
                 return
 
@@ -1286,9 +1974,14 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if (s.done & required) == required:
                 origin = analysis.pick_origin(vis, idx)
                 if origin is not None:
-                    nxt = tower.resolve(s, idx, origin)
-                    if nxt is not None:
-                        yield Node(nxt, node, idx), 0, 0, 0
+                    if has_shops and getattr(s, "gold", 0) > 0:
+                        best_boss = _cashout_before_boss(tower, analysis, node, vis, idx, origin)
+                        if best_boss is not None:
+                            yield best_boss, 0, 0, 0
+                    else:
+                        nxt = tower.resolve(s, idx, origin)
+                        if nxt is not None:
+                            yield Node(nxt, node, idx), 0, 0, 0
             continue
 
         if e.kind == "door":
@@ -1310,8 +2003,11 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if loss is None:
                 continue
             if loss >= s.hp:
-                if use_lazy and analysis.is_unlocking(s.done, vis, contact_mask, idx):
-                    has_unaffordable_unlocking = True
+                if analysis.is_unlocking(s.done, vis, contact_mask, idx):
+                    if use_lazy:
+                        has_unaffordable_unlocking = True
+                    if has_shops:
+                        unaffordable_unlock_monsters.append((loss, idx))
                 continue
             if analysis.is_unlocking(s.done, vis, contact_mask, idx):
                 origin = analysis.pick_origin(vis, idx)
@@ -1326,6 +2022,41 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     has_unlocking = bool(unlocking_out)
     for out in unlocking_out:
         yield out
+
+    if has_shops and not has_unlocking and unaffordable_unlock_monsters and getattr(s, "gold", 0) > 0:
+        loss_m, m_idx = min(unaffordable_unlock_monsters, key=lambda item: item[0])
+        m_origin = analysis.pick_origin(vis, m_idx)
+        if m_origin is not None:
+            for si in range(len(analysis.shops)):
+                if not (vis & analysis.shop_vis_mask[si]):
+                    continue
+                sh = analysis.shops[si]
+                if sh.currency != "gold":
+                    continue
+                sh_orig = analysis.pick_shop_origin(vis, si)
+                if sh_orig is None:
+                    continue
+                for oi, opt in enumerate(sh.options):
+                    if opt.hp <= 0 or opt.keys:
+                        continue
+                    cur = node
+                    rescued = False
+                    for _ in range(16):
+                        nxt_sh = tower.resolve_shop(cur.state, si, oi, sh_orig)
+                        if nxt_sh is None:
+                            break
+                        cur = Node(nxt_sh, cur, ("shop", si, oi))
+                        nxt_m = tower.resolve(cur.state, m_idx, m_origin)
+                        if nxt_m is not None:
+                            nv, nc, nb = analysis.step_reach(nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx)
+                            yield collect_free(tower, analysis, Node(nxt_m, cur, m_idx), nv, nc, nb, allowed_event_mask)
+                            has_unlocking = True
+                            rescued = True
+                            break
+                    if rescued:
+                        break
+                if has_unlocking:
+                    break
 
     if enable_macros and (rem_gems_mask or (analysis.key_mask & ~s.done)):
         seqs = _find_breakthrough_macros(
@@ -1362,13 +2093,13 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     is_full_clear = getattr(analysis, "is_full_clear", True)
     if hp_pocket_monsters:
         need_hp = not has_unlocking or has_unaffordable_unlocking
-        for ratio, loss, net_hp, cand, cv, crc, cblk in hp_pocket_monsters:
-            if not is_full_clear and net_hp <= 0 and not can_rank:
+        for ratio, loss, net_hp, gold_val, cand, cv, crc, cblk in hp_pocket_monsters:
+            if not is_full_clear and net_hp <= 0 and not can_rank and not (has_shops and gold_val > 0):
                 continue
             if need_hp or (net_hp > 0 and s.hp <= max_unlocking_loss + loss):
                 yield cand, cv, crc, cblk
             else:
-                extra_non_unlock.append((ratio, loss, cand, cv, crc, cblk))
+                extra_non_unlock.append((ratio, loss, gold_val, cand, cv, crc, cblk))
 
     if non_unlocking_monsters or extra_non_unlock:
         if is_full_clear and (not rem_gems_mask or not has_unlocking):
@@ -1379,12 +2110,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                     if nxt is not None:
                         nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
                         yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
-            for _, _, cand, cv, crc, cblk in extra_non_unlock:
+            for _, _, _, cand, cv, crc, cblk in extra_non_unlock:
                 yield cand, cv, crc, cblk
         elif can_rank:
             comb = (
                 [(r, l, i, None) for r, l, i in non_unlocking_monsters]
-                + [(r, l, -1, (cand, cv, crc, cblk)) for r, l, cand, cv, crc, cblk in extra_non_unlock]
+                + [(r, l, -1, (cand, cv, crc, cblk)) for r, l, _, cand, cv, crc, cblk in extra_non_unlock]
             )
             comb.sort(key=lambda item: (item[0], item[1]))
             for _, _, idx, cached in comb[:2]:
@@ -1397,9 +2128,37 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                         if nxt is not None:
                             nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
                             yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
+        elif has_shops:
+            gold_cands = []
+            low_hp_cap = s.hp // 4
+            stuck_mode = (not has_unlocking) or bool(unaffordable_unlock_monsters)
+            for _, loss, idx in non_unlocking_monsters:
+                ev = events[idx].value
+                g_drop = ev[8] if len(ev) > 8 else 0
+                if g_drop <= 0:
+                    continue
+                if stuck_mode or loss == 0 or loss <= low_hp_cap:
+                    gold_cands.append((loss / g_drop, loss, idx, None))
+            for _, loss, g_drop, cand, cv, crc, cblk in extra_non_unlock:
+                if g_drop <= 0:
+                    continue
+                if stuck_mode or loss == 0 or loss <= low_hp_cap:
+                    gold_cands.append((loss / g_drop, loss, -1, (cand, cv, crc, cblk)))
+            gold_cands.sort(key=lambda item: (item[0], item[1]))
+            limit = 3 if stuck_mode else 2
+            for _, _, idx, cached in gold_cands[:limit]:
+                if cached is not None:
+                    yield cached
+                else:
+                    origin = analysis.pick_origin(vis, idx)
+                    if origin is not None:
+                        nxt = tower.resolve(s, idx, origin)
+                        if nxt is not None:
+                            nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+                            yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
 
 
-def select_diverse_beam(entries, width, sig_mask, priority_fn):
+def select_diverse_beam(entries, width, sig_mask, priority_fn, sig_fn=None):
     """Two-pass diversity selection: per-signature quota then backfill to full width."""
     if len(entries) <= width:
         return list(entries)
@@ -1414,7 +2173,7 @@ def select_diverse_beam(entries, width, sig_mask, priority_fn):
     selected = []
     skipped = []
     for item in scored:
-        sig = item[0].state.done & sig_mask
+        sig = sig_fn(item) if sig_fn is not None else (item[0].state.done & sig_mask)
         cnt = group_counts.get(sig, 0)
         if cnt < quota:
             group_counts[sig] = cnt + 1
@@ -1460,13 +2219,37 @@ def bucketed_beam_search(
     door_mask = sum(1 << i for i in allowed_doors)
     extra_mask = (analysis.door_mask & ~door_mask) if extra_doors > 0 else 0
     sig_mask = door_mask | extra_mask
+    has_shops = getattr(analysis, "has_shops", False)
+
+    sig_fn = None
+    if has_shops:
+        init_atk = tower.initial.attack
+        init_def = tower.initial.defense
+        min_sh_cost = min(
+            (
+                opt.cost if opt.cost is not None else sh.pricing[1]
+                for sh in analysis.shops
+                for opt in sh.options
+                if (opt.cost is not None and opt.cost > 0) or (len(sh.pricing) > 1 and sh.pricing[1] > 0)
+            ),
+            default=20,
+        )
+
+        def _shop_sig(item):
+            st = item[0].state
+            diff_ad = (st.attack - init_atk) - (st.defense - init_def)
+            bias = 1 if diff_ad > 3 else (-1 if diff_ad < -3 else 0)
+            hoard = 1 if getattr(st, "gold", 0) >= 2 * min_sh_cost else 0
+            return (st.done & sig_mask, bias, hoard)
+
+        sig_fn = _shop_sig
 
     unreachable_hp = (
         (analysis.hp_mask & ~analysis.reachable_hp_mask(door_mask))
         if extra_doors == 0
         else 0
     )
-    if target_done is None and accept_fn is None and not analysis.relaxed_keys:
+    if target_done is None and accept_fn is None and not analysis.relaxed_keys and not has_shops:
         if getattr(analysis, "is_full_clear", True) or (
             getattr(analysis, "boss_final_loss", 0) < 10**9
             and analysis.exit_hp_bound(root.state, unreachable_hp) >= 1
@@ -1488,7 +2271,13 @@ def bucketed_beam_search(
     prog_mask = tower.required if getattr(analysis, "is_full_clear", True) else (work_mask | analysis.gem_mask)
     buckets = {}
     b0 = (root.state.done & work_mask).bit_count()
-    buckets[b0] = {(root.state.done, vis0): (root, vis0, rc0, blk0, spares0)}
+    root_entry = (root, vis0, rc0, blk0, spares0)
+    if has_shops:
+        rs = root.state
+        rk = (rs.done, vis0, rs.attack, rs.defense, rs.ward, rs.keys, getattr(rs, "shop_counts", ()))
+        buckets[b0] = {rk: [root_entry]}
+    else:
+        buckets[b0] = {(root.state.done, vis0): root_entry}
 
     best = None
     best_near = root
@@ -1500,7 +2289,12 @@ def bucketed_beam_search(
         bucket = buckets.pop(b, None)
         if not bucket:
             continue
-        beam = select_diverse_beam(list(bucket.values()), width, sig_mask, priority_fn)
+        if has_shops:
+            raw_entries = [item for plist in bucket.values() for item in plist]
+            beam = select_diverse_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
+            beam = _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn)
+        else:
+            beam = select_diverse_beam(list(bucket.values()), width, sig_mask, priority_fn)
 
         for idx_in_beam, (node, vis, rc, blk, _) in enumerate(beam):
             if deadline is not None and (idx_in_beam & 7) == 0 and perf_counter() >= deadline:
@@ -1545,10 +2339,34 @@ def bucketed_beam_search(
                 if dest_b <= b:
                     dest_b = b + 1
                 dest_bucket = buckets.setdefault(dest_b, {})
-                k = (new.done, cand_vis)
-                old = dest_bucket.get(k)
-                if old is None or old[0].state.hp < new.hp:
-                    dest_bucket[k] = (cand, cand_vis, cand_rc, cand_blk, spares)
+                cand_entry = (cand, cand_vis, cand_rc, cand_blk, spares)
+                if has_shops:
+                    k = (
+                        new.done, cand_vis, new.attack, new.defense,
+                        new.ward, new.keys, getattr(new, "shop_counts", ()),
+                    )
+                    plist = dest_bucket.get(k)
+                    if plist is None:
+                        dest_bucket[k] = [cand_entry]
+                    else:
+                        ngold = getattr(new, "gold", 0)
+                        if any(p[0].state.hp >= new.hp and getattr(p[0].state, "gold", 0) >= ngold for p in plist):
+                            continue
+                        kept = [
+                            p for p in plist
+                            if not (new.hp >= p[0].state.hp and ngold >= getattr(p[0].state, "gold", 0))
+                        ]
+                        kept.append(cand_entry)
+                        if len(kept) > 2:
+                            by_hp = max(kept, key=lambda p: (p[0].state.hp, getattr(p[0].state, "gold", 0)))
+                            by_gold = max(kept, key=lambda p: (getattr(p[0].state, "gold", 0), p[0].state.hp))
+                            kept = [by_hp] if by_hp is by_gold else [by_hp, by_gold]
+                        dest_bucket[k] = kept
+                else:
+                    k = (new.done, cand_vis)
+                    old = dest_bucket.get(k)
+                    if old is None or old[0].state.hp < new.hp:
+                        dest_bucket[k] = cand_entry
 
     return best, best_near, expanded
 
@@ -1778,26 +2596,42 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
     run_logs = []
 
     # Stage 1: Multi-regime 100% free-door portfolio (~60% of budget)
-    regimes = (
-        ("free_tight_k2.5", 2.5, 1.4, 0.50),
-        ("free_balanced_k1.6", 1.6, 1.4, 0.28),
-        ("free_loose_k1.0", 1.0, 1.2, 0.22),
-    )
-    stage1_end = min(deadline, start_time + seconds * 0.60)
-    stage1_width = min(width, 600)
-    if not analysis.is_full_clear and analysis.total_work > 100 and seconds <= 25.0:
-        stage1_width = min(stage1_width, 220)
+    if analysis.has_shops:
+        regimes = (
+            ("shop_atk_burst", 2.0, 1.4, 0.45, 0.60, 1.15),
+            ("shop_balanced", 1.6, 1.4, 0.30, 0.78, 1.00),
+            ("shop_def_patient", 1.2, 1.3, 0.25, 0.90, 0.90),
+        )
+        stage1_end = min(deadline, start_time + (seconds if seconds <= 30.0 else seconds * 0.85))
+        if seconds <= 25.0 and analysis.total_work > 100:
+            stage1_width = min(width, 160)
+        elif seconds <= 30.0:
+            stage1_width = min(width, 240)
+        else:
+            stage1_width = min(width, 350)
+    else:
+        regimes = (
+            ("free_tight_k2.5", 2.5, 1.4, 0.50, 0.88, 1.0),
+            ("free_balanced_k1.6", 1.6, 1.4, 0.28, 0.88, 1.0),
+            ("free_loose_k1.0", 1.0, 1.2, 0.22, 0.88, 1.0),
+        )
+        stage1_end = min(deadline, start_time + seconds * 0.60)
+        stage1_width = min(width, 600)
+        if not analysis.is_full_clear and analysis.total_work > 100 and seconds <= 25.0:
+            stage1_width = min(stage1_width, 220)
 
-    for ridx, (rlabel, ks, gm, rweight) in enumerate(regimes):
+    for ridx, (rlabel, ks, gm, rweight, gd, ap) in enumerate(regimes):
         now = perf_counter()
         if now >= stage1_end:
             break
-        rem_w = sum(w for _, _, _, w in regimes[ridx:])
+        rem_w = sum(w for _, _, _, w, _, _ in regimes[ridx:])
         run_deadline = min(deadline, now + (stage1_end - now) * (rweight / rem_w))
-        heur = DynamicHeuristic(analysis, gamma=gm, key_scale=ks, dyn_sort=True)
+        heur = DynamicHeuristic(
+            analysis, gamma=gm, key_scale=ks, dyn_sort=True, gold_discount=gd, atk_pref=ap
+        )
         accept = (
-            (lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp)
-            if best is not None else None
+            None if analysis.has_shops
+            else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)
         )
         sol, near, expanded = bucketed_beam_search(
             tower,
@@ -1829,14 +2663,14 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
         })
 
     # Wider fallback if no full solution was found in Stage 1
-    fallback_end = min(deadline, start_time + seconds * 0.70)
+    fallback_end = min(deadline, start_time + seconds * (0.98 if analysis.has_shops else 0.70))
     if best is None and perf_counter() < fallback_end:
         now = perf_counter()
-        fb_width = min(max(width * 2, 1200), 2000)
+        fb_width = min(max(width, 180), 300) if analysis.has_shops else min(max(width * 2, 1200), 2000)
         fb_heur = (
             best_near_heur
             if best_near_heur is not None
-            else DynamicHeuristic(analysis, gamma=1.4, key_scale=2.5, dyn_sort=True)
+            else DynamicHeuristic(analysis, gamma=1.4, key_scale=2.0, dyn_sort=True)
         )
         sol, near, expanded = bucketed_beam_search(
             tower,
@@ -1866,9 +2700,9 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "near_hp": near.state.hp if near else None,
         })
 
-    # Stage 2: Cross-door destroy & repair (up to 80% of budget)
+    # Stage 2: Cross-door destroy & repair (up to 80% of budget; disabled for shop towers)
     stage2_end = min(deadline, start_time + seconds * 0.80)
-    if best is not None and perf_counter() < stage2_end:
+    if not analysis.has_shops and best is not None and perf_counter() < stage2_end:
         t_rep = perf_counter()
         before_hp = best.state.hp
         repair_heur = (
@@ -1895,8 +2729,8 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "improvements": rep_logs,
         })
 
-    # Stage 3: Sliding-window LNS polishing (remaining budget)
-    if best is not None and perf_counter() < deadline:
+    # Stage 3: Sliding-window LNS polishing (remaining budget; disabled for shop towers)
+    if not analysis.has_shops and best is not None and perf_counter() < deadline:
         lns_start = perf_counter()
         before_hp = best.state.hp
         best = lns_optimize(
@@ -1908,7 +2742,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "before_hp": before_hp,
             "after_hp": best.state.hp,
         })
-    elif best is None and req_complete_nears and perf_counter() < deadline:
+    elif not analysis.has_shops and best is None and req_complete_nears and perf_counter() < deadline:
         best_req_near = max(req_complete_nears, key=lambda n: n.state.hp)
         lns_start = perf_counter()
         before_hp = best_req_near.state.hp

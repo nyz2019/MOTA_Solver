@@ -16,10 +16,57 @@ class EventIR:
 
     id: int
     at: tuple
-    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "goal" | "talk"
+    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "goal" | "talk"
     value: object
     name: str
     display_name: str = ""
+
+
+@dataclass(frozen=True)
+class IRState(State):
+    """Extended immutable search state carrying currency and shop purchase counters."""
+
+    gold: int = 0
+    shop_counts: tuple = ()
+
+
+@dataclass(frozen=True)
+class ShopOption:
+    """Single purchasable option inside a persistent static ShopIR."""
+
+    label: str
+    cost: int | None
+    hp: int = 0
+    attack: int = 0
+    defense: int = 0
+    ward: int = 0
+    keys: tuple = ()
+
+
+@dataclass(frozen=True)
+class ShopIR:
+    """Persistent map shop node decoupling fixed/linear/quadratic pricing from one-off events."""
+
+    id: int
+    at: tuple
+    name: str
+    currency: str
+    pricing: tuple
+    counter_id: int
+    options: tuple
+
+    def price(self, option_idx, shop_counts=()):
+        """Compute current cost for option_idx given current global/local shop_counts."""
+        opt = self.options[option_idx]
+        if opt.cost is not None:
+            return opt.cost
+        k = shop_counts[self.counter_id] if self.counter_id >= 0 else 0
+        kind = self.pricing[0]
+        if kind == "linear":
+            return self.pricing[1] + self.pricing[2] * k
+        if kind == "quadratic":
+            return self.pricing[1] + self.pricing[2] * k * (k + 1) // 2
+        raise ValueError(f"Unsupported shop pricing {self.pricing!r}")
 
 
 class StaticTowerIR:
@@ -41,6 +88,7 @@ class StaticTowerIR:
         gate_at=None,
         sentry_events=frozenset(),
         key_names=("黄", "蓝", "红", "绿"),
+        shops=(),
         metadata=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
@@ -51,15 +99,53 @@ class StaticTowerIR:
         self.use_ward = use_ward
         self.growth = tuple(growth)
         self.key_names = tuple(key_names)
-        self.initial = initial
         self.boss_at = boss_at
         self.exit_at = exit_at
         self.gate_at = gate_at
         self.sentry_events = frozenset(sentry_events)
         self.metadata = dict(metadata or {})
 
-        self.cells = set(cells)
-        self.cells.add(initial.at)
+        self.shops = tuple(shops)
+        self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
+
+        max_counter = max((s.counter_id for s in self.shops), default=-1)
+        default_counts = tuple(self.metadata.get("init_shop_counts", ()))
+        if len(default_counts) <= max_counter:
+            default_counts = default_counts + (0,) * (max_counter + 1 - len(default_counts))
+
+        if self.shops and not isinstance(initial, IRState):
+            self.initial = IRState(
+                at=initial.at,
+                hp=initial.hp,
+                attack=initial.attack,
+                defense=initial.defense,
+                ward=initial.ward,
+                xp=initial.xp,
+                rank=initial.rank,
+                keys=initial.keys,
+                done=initial.done,
+                gold=int(self.metadata.get("init_gold", 0)),
+                shop_counts=default_counts,
+            )
+        elif self.shops and len(initial.shop_counts) <= max_counter:
+            self.initial = IRState(
+                at=initial.at,
+                hp=initial.hp,
+                attack=initial.attack,
+                defense=initial.defense,
+                ward=initial.ward,
+                xp=initial.xp,
+                rank=initial.rank,
+                keys=initial.keys,
+                done=initial.done,
+                gold=initial.gold,
+                shop_counts=initial.shop_counts + (0,) * (max_counter + 1 - len(initial.shop_counts)),
+            )
+        else:
+            self.initial = initial
+
+        self.cells = set(cells) - (self.shop_at.keys() - {self.initial.at})
+        self.cells.add(self.initial.at)
         self.portals = dict(portals)
         self.events = list(events)
         self.event_at = {e.at: i for i, e in enumerate(self.events)}
@@ -79,13 +165,14 @@ class StaticTowerIR:
             if (e.at[0], e.id) in self.sentry_events
         )
 
+        walkable_or_nodes = self.cells | self.event_at.keys() | self.shop_at.keys()
         self.neighbors = {}
-        for pos in self.cells | self.event_at.keys():
+        for pos in walkable_or_nodes:
             mid, x, y = pos
             self.neighbors[pos] = [
                 ((mid, x + dx, y + dy), label)
                 for dx, dy, label in DIRECTIONS
-                if (mid, x + dx, y + dy) in self.cells or (mid, x + dx, y + dy) in self.event_at
+                if (mid, x + dx, y + dy) in walkable_or_nodes
             ]
 
         self._build_packed_graph()
@@ -124,10 +211,12 @@ class StaticTowerIR:
 
         self.edges = []
         self.contacts = []
+        self.shop_contacts = []
         self.blocked = []
         for group_id, group in enumerate(self.groups):
             edges = 0
             contacts = {}
+            s_contacts = {}
             for position in group:
                 for target in links[position]:
                     if target in self.parts:
@@ -135,9 +224,12 @@ class StaticTowerIR:
                 for target, _ in self.neighbors[position]:
                     if target in self.event_at:
                         contacts[self.event_at[target]] = position
+                    elif target in self.shop_at:
+                        s_contacts[self.shop_at[target]] = position
             bit = 1 << group_id
             self.edges.append(edges & ~bit)
             self.contacts.append(contacts)
+            self.shop_contacts.append(s_contacts)
             if len(group) == 1:
                 position = group[0]
                 if position in blockers:
@@ -146,9 +238,9 @@ class StaticTowerIR:
                     self.blocked.append((bit, self.sentries))
 
     def battle_loss(self, enemy, attack, defense, ward):
-        """Compute HP loss for 7-tuple or 8-tuple static enemy templates."""
-        if len(enemy) > 7:
-            hp, enemy_attack, enemy_defense, _, first, magic, hits, solid_gap = enemy
+        """Compute HP loss for 7-, 8-, or 9-tuple static enemy templates."""
+        if len(enemy) >= 8:
+            hp, enemy_attack, enemy_defense, _, first, magic, hits, solid_gap = enemy[:8]
         else:
             hp, enemy_attack, enemy_defense, _, first, magic, hits = enemy
             solid_gap = 0
@@ -229,6 +321,7 @@ class StaticTowerIR:
         value = event.value
         at, hp, keys = origin, state.hp, state.keys
         attack, defense, ward, xp, rank = state.attack, state.defense, state.ward, state.xp, state.rank
+        gold_gain = 0
         is_boss = event.at == self.boss_at
 
         if event.kind == "goal":
@@ -246,6 +339,8 @@ class StaticTowerIR:
                 return None
             hp -= loss
             xp += value[3]
+            if len(value) > 8:
+                gold_gain = value[8]
             while rank < len(self.growth):
                 threshold, a, d, m = self.growth[rank]
                 if xp < threshold:
@@ -272,6 +367,8 @@ class StaticTowerIR:
                     raise ValueError(f"Unsupported stat {stat}")
         elif event.kind == "hp":
             hp += value
+        elif event.kind == "gold":
+            gold_gain = int(value)
         elif event.kind == "key":
             color_idx, qty = (value, 1) if isinstance(value, int) else value
             count = keys[color_idx] + qty
@@ -281,10 +378,81 @@ class StaticTowerIR:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
 
+        if self.shops or isinstance(state, IRState):
+            return IRState(
+                at,
+                hp,
+                attack,
+                defense,
+                ward,
+                xp,
+                rank,
+                keys,
+                state.done | (1 << index),
+                gold=getattr(state, "gold", 0) + gold_gain,
+                shop_counts=getattr(state, "shop_counts", ()),
+            )
         return State(at, hp, attack, defense, ward, xp, rank, keys, state.done | (1 << index))
 
+    def resolve_shop(self, state, shop_idx, option_idx, origin):
+        """Apply single shop purchase from contact origin; return new IRState or None."""
+        shop = self.shops[shop_idx]
+        opt = shop.options[option_idx]
+        shop_counts = getattr(state, "shop_counts", ())
+        cost = shop.price(option_idx, shop_counts)
+        gold = getattr(state, "gold", 0)
+        xp = state.xp
+        if shop.currency == "gold":
+            if gold < cost:
+                return None
+            gold -= cost
+        elif shop.currency == "xp":
+            if xp < cost:
+                return None
+            xp -= cost
+        else:
+            raise ValueError(f"Unsupported shop currency {shop.currency!r}")
+
+        new_hp = state.hp + opt.hp
+        if new_hp <= 0:
+            return None
+
+        keys = state.keys
+        if opt.keys:
+            kl = list(keys)
+            for c_idx, qty in opt.keys:
+                kl[c_idx] += qty
+            keys = tuple(kl)
+
+        if shop.counter_id >= 0:
+            sc = list(shop_counts)
+            sc[shop.counter_id] += 1
+            shop_counts = tuple(sc)
+
+        new_ward = state.ward + (opt.ward if self.use_ward else 0)
+        return IRState(
+            origin,
+            new_hp,
+            state.attack + opt.attack,
+            state.defense + opt.defense,
+            new_ward,
+            xp,
+            state.rank,
+            keys,
+            state.done,
+            gold=gold,
+            shop_counts=shop_counts,
+        )
+
+    def _find_shop_contact(self, parents, shop_at):
+        for origin in parents:
+            for target, direction in self.neighbors[origin]:
+                if target == shop_at:
+                    return origin, direction
+        return None
+
     def replay(self, end):
-        """Reconstruct step-by-step walk & event replay records from search Node."""
+        """Reconstruct step-by-step walk & event/shop replay records from search Node."""
         chain = []
         while end.parent is not None:
             chain.append(end)
@@ -292,37 +460,83 @@ class StaticTowerIR:
         state = end.state
         for node in reversed(chain):
             contacts, parents = self.reach(state.done, state.at)
-            origin, direction = contacts[node.event]
+            ev_ref = node.event
+            is_shop = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "shop"
+            if is_shop:
+                _, shop_idx, option_idx = ev_ref
+                shop = self.shops[shop_idx]
+                opt = shop.options[option_idx]
+                contact = self._find_shop_contact(parents, shop.at)
+                if contact is None:
+                    raise RuntimeError("shop unreachable during replay", shop)
+                origin, direction = contact
+                cost = shop.price(option_idx, getattr(state, "shop_counts", ()))
+                result = self.resolve_shop(state, shop_idx, option_idx, origin)
+                if result != node.state:
+                    raise RuntimeError("replayed shop state differs from search", shop, opt)
+            else:
+                origin, direction = contacts[ev_ref]
+                result = self.resolve(state, ev_ref, origin)
+                if result != node.state:
+                    raise RuntimeError("replayed state differs from search", self.events[ev_ref])
+
             moves = []
             at = origin
             while parents[at] is not None:
                 source, step, target = parents[at]
                 moves.append({"方向": step, "踏入": target, "抵达": at})
                 at = source
-            result = self.resolve(state, node.event, origin)
-            if result != node.state:
-                raise RuntimeError("replayed state differs from search", self.events[node.event])
-            event = self.events[node.event]
-            rec = {
-                "步行": list(reversed(moves)),
-                "起格": origin,
-                "接触方向": direction,
-                "事件位置": event.at,
-                "事件ID": event.id,
-                "事件": event.name,
-                "类别": event.kind,
-                "HP变化": result.hp - state.hp,
-                "HP": result.hp,
-                "攻": result.attack,
-                "防": result.defense,
-                "魔防": result.ward,
-                "EXP": result.xp,
-                "境界": result.rank,
-                "钥匙": result.keys,
-                "结算落点": result.at,
-            }
-            if event.kind == "monster" and event.display_name:
-                rec["怪物名"] = event.display_name
+
+            if is_shop:
+                rec = {
+                    "步行": list(reversed(moves)),
+                    "起格": origin,
+                    "接触方向": direction,
+                    "事件位置": shop.at,
+                    "事件ID": shop.id,
+                    "事件": shop.name,
+                    "类别": "shop",
+                    "选项": opt.label,
+                    "选项索引": option_idx,
+                    "花费": cost,
+                    "货币": shop.currency,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "金币": result.gold,
+                    "商店计数": result.shop_counts,
+                    "结算落点": result.at,
+                }
+            else:
+                event = self.events[ev_ref]
+                rec = {
+                    "步行": list(reversed(moves)),
+                    "起格": origin,
+                    "接触方向": direction,
+                    "事件位置": event.at,
+                    "事件ID": event.id,
+                    "事件": event.name,
+                    "类别": event.kind,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.shops:
+                    rec["金币"] = result.gold
+                    rec["商店计数"] = result.shop_counts
+                if event.kind == "monster" and event.display_name:
+                    rec["怪物名"] = event.display_name
             yield rec
             state = result
         if state.at != self.exit_at or (state.done & self.required) != self.required:
@@ -336,7 +550,7 @@ class StaticTowerIR:
             order.append(cur.event)
             cur = cur.parent
         node = Node(self.initial)
-        for index in reversed(order):
+        for item in reversed(order):
             contacts, cells = self.reach(node.state.done, node.state.at)
             candidates, groups = self.neighborhood(node.state.done, node.state.at)
             packed_cells = {
@@ -344,11 +558,22 @@ class StaticTowerIR:
             }
             if set(cells) != packed_cells or contacts.keys() != dict(candidates).keys():
                 raise ValueError("packed walk graph disagrees with coordinate graph")
-            origin, _ = contacts[index]
-            successor = self.resolve(node.state, index, origin)
-            if successor is None:
-                raise ValueError("packed route cannot be replayed")
-            node = Node(successor, node, index)
+            if isinstance(item, tuple) and len(item) == 3 and item[0] == "shop":
+                _, shop_idx, opt_idx = item
+                sc = self._find_shop_contact(cells, self.shops[shop_idx].at)
+                if sc is None:
+                    raise ValueError("packed shop unreachable during unpack")
+                origin, _ = sc
+                successor = self.resolve_shop(node.state, shop_idx, opt_idx, origin)
+                if successor is None:
+                    raise ValueError("packed shop purchase cannot be replayed")
+                node = Node(successor, node, item)
+            else:
+                origin, _ = contacts[item]
+                successor = self.resolve(node.state, item, origin)
+                if successor is None:
+                    raise ValueError("packed route cannot be replayed")
+                node = Node(successor, node, item)
         records = list(self.replay(node))
         self.verify_records(records)
         return records
@@ -357,6 +582,8 @@ class StaticTowerIR:
         """Independent Replay Oracle walking exported inputs step-by-step."""
         state = self.initial
         counts = {"monster": 0, "stat": 0}
+        if self.shops:
+            counts["shop"] = 0
         lowest = state.hp
         for step, record in enumerate(records, 1):
             position = state.at
@@ -373,16 +600,28 @@ class StaticTowerIR:
                 if position != tuple(move["抵达"]):
                     raise ValueError((step, "incorrect stair landing", position))
             target = tuple(record["事件位置"])
-            index = self.event_at[target]
-            if (
-                position != tuple(record["起格"])
-                or (target, record["接触方向"]) not in self.neighbors[position]
-                or (state.done & (1 << index))
-                or self.events[index].id != record["事件ID"]
-            ):
-                raise ValueError((step, "invalid event input", target))
             previous_hp = state.hp
-            state = self.resolve(state, index, position)
+            if record["类别"] == "shop":
+                shop_idx = self.shop_at[target]
+                shop = self.shops[shop_idx]
+                if (
+                    position != tuple(record["起格"])
+                    or (target, record["接触方向"]) not in self.neighbors[position]
+                    or shop.id != record["事件ID"]
+                ):
+                    raise ValueError((step, "invalid shop input", target))
+                state = self.resolve_shop(state, shop_idx, record["选项索引"], position)
+            else:
+                index = self.event_at[target]
+                if (
+                    position != tuple(record["起格"])
+                    or (target, record["接触方向"]) not in self.neighbors[position]
+                    or (state.done & (1 << index))
+                    or self.events[index].id != record["事件ID"]
+                ):
+                    raise ValueError((step, "invalid event input", target))
+                state = self.resolve(state, index, position)
+
             if state is None or (
                 state.hp,
                 state.hp - previous_hp,
@@ -405,7 +644,12 @@ class StaticTowerIR:
                 tuple(record["结算落点"]),
             ):
                 raise ValueError((step, "event result differs", target))
-            kind = self.events[index].kind
+
+            if self.shops:
+                if (state.gold, state.shop_counts) != (record["金币"], tuple(record["商店计数"])):
+                    raise ValueError((step, "shop state result differs", target))
+
+            kind = "shop" if record["类别"] == "shop" else self.events[index].kind
             if kind in counts:
                 counts[kind] += 1
             lowest = min(lowest, state.hp)
