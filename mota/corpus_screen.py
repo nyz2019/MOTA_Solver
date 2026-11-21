@@ -377,16 +377,7 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
                         has_down_stair = True
 
         stair_targets = []
-        if mid == 1 or mname.startswith(("00", "OO")):
-            t_ids = {"1"} | tower_switches
-            for t_id in t_ids:
-                if has_up_stair:
-                    for key in (f"{t_id}:1", f"{t_id}001", f"{t_id}01"):
-                        stair_targets.extend(name_to_mids.get(key, ()))
-                if has_down_stair:
-                    for key in (f"{t_id}:-1", f"{t_id}-01", f"{t_id}101", f"{t_id}001"):
-                        stair_targets.extend(name_to_mids.get(key, ()))
-        elif colon_match is not None:
+        if colon_match is not None:
             t_id, fl = colon_match.group(1), int(colon_match.group(2))
             if has_up_stair:
                 nxt = fl + 1
@@ -441,6 +432,15 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
             for t_sw in tower_switches:
                 for key in (f"{t_sw}001", f"{t_sw}101", f"{t_sw}-01", f"{t_sw}:1", f"{t_sw}:-1"):
                     stair_targets.extend(name_to_mids.get(key, ()))
+        elif mid == 1 or mname.startswith(("00", "OO")):
+            t_ids = {"1"} | tower_switches
+            for t_id in t_ids:
+                if has_up_stair:
+                    for key in (f"{t_id}:1", f"{t_id}001", f"{t_id}01"):
+                        stair_targets.extend(name_to_mids.get(key, ()))
+                if has_down_stair:
+                    for key in (f"{t_id}:-1", f"{t_id}-01", f"{t_id}101", f"{t_id}001"):
+                        stair_targets.extend(name_to_mids.get(key, ()))
 
         for dst in stair_targets:
             if dst in minfos and dst not in seen and not _is_scratch(dst):

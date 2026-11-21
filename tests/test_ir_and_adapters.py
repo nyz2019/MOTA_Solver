@@ -1,0 +1,169 @@
+import json
+from pathlib import Path
+import unittest
+
+from mota.adapters import load_lightq_necropolis, load_lightq_tip, load_rmxp_7630
+from mota.ir import EventIR, StaticTowerIR, UnsupportedTowerError
+from mota.lightq_sample import State
+from mota.static_solver import solve_tower
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CORPUS_ROOT = ROOT / "魔塔大集合" / "魔塔大集合2019"
+
+
+class UnifiedIRAndAdaptersTests(unittest.TestCase):
+    def test_lightq_tip_ir_replay_and_solve(self):
+        tip_ir = load_lightq_tip(difficulty="hard", objective="full_clear")
+        ref_records = json.loads(
+            (ROOT / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig")
+        )["回放"]
+        ref_final, ref_counts, ref_min = tip_ir.verify_records(ref_records)
+        self.assertEqual(ref_final.hp, 88)
+        self.assertGreater(ref_min, 0)
+        self.assertEqual(ref_counts, {"monster": 59, "stat": 24})
+
+        sol, _ = solve_tower(tip_ir, seconds=60.0, width=600)
+        self.assertIsNotNone(sol)
+        records = tip_ir.unpack_route(sol)
+        final, counts, minimum = tip_ir.verify_records(records)
+        self.assertEqual(final.hp, 88)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(counts, {"monster": 59, "stat": 24})
+
+    def test_lightq_necropolis_ir_replay(self):
+        necro_ir = load_lightq_necropolis(
+            entry_path=ROOT / "LIGHTQ_HARD_ROUTE.json",
+            objective="full_clear",
+        )
+        solved_records = json.loads(
+            (ROOT / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig")
+        )["回放"]
+        final, counts, minimum = necro_ir.verify_records(solved_records)
+        self.assertEqual(final.hp, 26)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(counts, {"monster": 49, "stat": 24})
+        monster_names = {
+            row.get("怪物名") for row in solved_records if row["类别"] == "monster"
+        }
+        self.assertTrue({"见习法师", "骷髅队长", "青色牙蝠", "雷电法师"}.issubset(monster_names))
+
+    def test_ir_combat_solid_ward_and_traits(self):
+        cells = {(1, 0, 0), (1, 1, 0)}
+        events = [EventIR(1, (1, 1, 0), "goal", False, "通关口")]
+        s0 = State((1, 0, 0), 1000, 10, 5, 10, 0, 0, (0, 0, 0, 0), 0)
+        ir_ward = StaticTowerIR(
+            name="combat_ward_on",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 1, 0),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            difficulty="hard",
+            use_ward=True,
+        )
+        ir_no_ward = StaticTowerIR(
+            name="combat_ward_off",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 1, 0),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            difficulty="hard",
+            use_ward=False,
+        )
+
+        # 坚固 (solid_gap=1): caps hero strike to 1 even at massive ATK
+        solid_enemy = (20, 15, 5, 0, 0, 0, 1, 1)
+        self.assertIsNone(ir_ward.battle_loss(solid_enemy, attack=5, defense=0, ward=10))
+        # strike capped 15->1 => hits_taken=(20-1)//1=19; retal=15-5=10; loss=190-10=180
+        self.assertEqual(ir_ward.battle_loss(solid_enemy, attack=20, defense=5, ward=10), 180)
+        self.assertEqual(ir_ward.battle_loss(solid_enemy, attack=20, defense=15, ward=0), 0)
+        # use_ward=False ignores hero ward completely
+        self.assertEqual(ir_no_ward.battle_loss(solid_enemy, attack=20, defense=5, ward=10), 190)
+
+        # 先攻: +1 extra enemy hit
+        first_enemy = (20, 15, 5, 0, 1, 0, 1, 0)
+        # attack=15 -> strike=10 -> hits_taken=(20-1)//10 + 1 = 2; loss=2*(15-5)-10=10
+        self.assertEqual(ir_ward.battle_loss(first_enemy, attack=15, defense=5, ward=10), 10)
+
+        # 魔攻: magic=1 ignores defense; magic=0.5 halves defense
+        magic_full = (20, 15, 5, 0, 0, 1, 1, 0)
+        # hits_taken=1, retal=15-0=15, loss=15-10=5
+        self.assertEqual(ir_ward.battle_loss(magic_full, attack=15, defense=10, ward=10), 5)
+        magic_half = (20, 15, 5, 0, 0, 0.5, 1, 0)
+        # def_eff = 10 - int(10 * 0.5) = 5; retal=15-5=10; loss=10-10=0
+        self.assertEqual(ir_ward.battle_loss(magic_half, attack=15, defense=10, ward=10), 0)
+
+        # 连击: hits=3 multiplies enemy hits by 3
+        multi_hit = (20, 15, 5, 0, 0, 0, 3, 0)
+        # hits_taken=1 * 3 hits * (15-5) = 30; minus ward 10 = 20
+        self.assertEqual(ir_ward.battle_loss(multi_hit, attack=15, defense=5, ward=10), 20)
+
+    def test_reach_goal_non_combat_goal_and_optional_monster(self):
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}
+        events = [
+            EventIR(1, (1, 0, 1), "monster", (50, 12, 0, 0, 0, 0, 1, 0), "怪物001", "可选强怪"),
+            EventIR(2, (1, 1, 0), "monster", (20, 10, 0, 0, 0, 0, 1, 0), "怪物002", "挡路小怪"),
+            EventIR(3, (1, 2, 0), "goal", False, "通关口", "通关口"),
+        ]
+        s0 = State((1, 0, 0), 100, 10, 2, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir = StaticTowerIR(
+            name="synthetic_reach_goal",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 2, 0),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            difficulty="hard",
+            use_ward=False,
+        )
+        sol, _ = solve_tower(ir, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        final, counts, minimum = ir.verify_records(records)
+        self.assertEqual(final.at, ir.exit_at)
+        self.assertEqual(final.hp, 92)
+        self.assertEqual(minimum, 92)
+        self.assertEqual(counts["monster"], 1)
+
+    @unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+    def test_rmxp_7630_rejects_moving_minigame(self):
+        for rel in (r"未知作者的魔塔\动作类魔塔", r"未知作者的魔塔\魔塔躲避战"):
+            with self.assertRaises(UnsupportedTowerError):
+                load_rmxp_7630(CORPUS_ROOT / rel)
+
+    @unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+    def test_rmxp_7630_real_stats_and_verified_solves(self):
+        cases = (
+            (r"已知作者的魔塔\641_6700417 - 雨", 16),
+            (r"已知作者的魔塔\魔唤天空kmt - 天空魔塔1", 1171),
+            (r"已知作者的魔塔\魔唤天空kmt - 天空魔塔2", 1774),
+        )
+        for rel, expected_min_hp in cases:
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel, objective="auto")
+                self.assertNotEqual(
+                    (ir.initial.hp, ir.initial.attack, ir.initial.defense),
+                    (9999, 999, 999),
+                )
+                self.assertLess(ir.initial.attack, 999)
+                self.assertEqual(audit["ignored_shops"], 0)
+
+                sol, _ = solve_tower(ir, seconds=8.0, width=300)
+                self.assertIsNotNone(sol)
+                records = ir.unpack_route(sol)
+                final, counts, minimum = ir.verify_records(records)
+                self.assertGreaterEqual(final.hp, expected_min_hp)
+                self.assertGreater(minimum, 0)
+                self.assertGreaterEqual(counts["monster"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

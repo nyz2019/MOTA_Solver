@@ -84,7 +84,7 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
             rem ^= ebit
             index = ebit.bit_length() - 1
             event = events[index]
-            if event.kind == "door" or event.at == boss_at:
+            if event.kind in ("door", "goal") or event.at == boss_at:
                 continue
             if event.kind == "monster":
                 loss = tower.battle_loss(event.value, s.attack, s.defense, s.ward)
@@ -123,6 +123,8 @@ class TowerAnalysis:
     def __init__(self, tower, relaxed_keys=False):
         self.tower = tower
         self.relaxed_keys = relaxed_keys
+        self.is_full_clear = getattr(tower, "objective", "full_clear") == "full_clear"
+        self.use_ward = getattr(tower, "use_ward", True)
         self.num_events = len(tower.events)
         self.num_keys = len(tower.initial.keys)
         self.boss_index = tower.event_at[tower.boss_at]
@@ -214,6 +216,7 @@ class TowerAnalysis:
 
         self.final_stats = self._compute_final_stats()
         self.monster_types = self._build_monster_types()
+        self.mandatory_monsters = self._compute_mandatory_monsters()
         self._build_lookup_tables()
         self._build_rank_caps()
         self._analyze_cuts()
@@ -326,8 +329,9 @@ class TowerAnalysis:
             if e.kind == "monster":
                 xp += e.value[3]
             elif e.kind == "stat":
-                stat, gain = e.value
-                stats[stat] += gain
+                pairs = (e.value,) if isinstance(e.value[0], int) else e.value
+                for stat, gain in pairs:
+                    stats[stat] += gain
         for threshold, da, dd, dw in tower.growth[init.rank:]:
             if xp < threshold:
                 break
@@ -335,7 +339,25 @@ class TowerAnalysis:
             stats[2] += da
             stats[3] += dd
             stats[5] += dw
-        return stats[2], stats[3], stats[5]
+        return stats[2], stats[3], stats[5] if self.use_ward else 0
+
+    def _compute_mandatory_monsters(self):
+        if self.is_full_clear:
+            return self.req_monster_mask
+        mandatory = 0
+        all_non_boss = self.all_events_mask & ~self.boss_mask
+        start = self.tower.initial.at
+        _, all_rc, _ = self.init_reach(all_non_boss, start)
+        if not (all_rc & self.boss_mask):
+            return 0
+        rem = self.req_monster_mask
+        while rem:
+            mbit = rem & -rem
+            rem ^= mbit
+            _, rc, _ = self.init_reach(all_non_boss & ~mbit, start)
+            if not (rc & self.boss_mask):
+                mandatory |= mbit
+        return mandatory
 
     def smooth_loss(self, enemy_val, atk, dfn, ward):
         e_def = enemy_val[2]
@@ -364,9 +386,12 @@ class TowerAnalysis:
             m_loss = self.smooth_loss(val, ma, md, mw)
             types.append(MonsterType(val, mask, f_loss, m_loss))
         types.sort(key=lambda t: (t.mid_loss, t.final_loss, t.value[2]))
-        boss_val = tower.events[self.boss_index].value
-        boss_loss = tower.battle_loss(boss_val, fa, fd, fw)
-        self.boss_final_loss = boss_loss if boss_loss is not None else 10**9
+        boss_event = tower.events[self.boss_index]
+        if boss_event.kind == "monster":
+            boss_loss = tower.battle_loss(boss_event.value, fa, fd, fw)
+            self.boss_final_loss = boss_loss if boss_loss is not None else 10**9
+        else:
+            self.boss_final_loss = 0
         return tuple(types)
 
     def _build_lookup_tables(self):
@@ -377,7 +402,12 @@ class TowerAnalysis:
         key_totals = []
         key_tables = []
         for c in range(self.num_keys):
-            vals = [1 if (e.kind == "key" and e.value == c) else 0 for e in tower.events]
+            vals = [
+                (1 if e.value == c else 0)
+                if (e.kind == "key" and isinstance(e.value, int))
+                else ((e.value[1] if e.value[0] == c else 0) if e.kind == "key" else 0)
+                for e in tower.events
+            ]
             tot, tbl = _chunk_tables(vals)
             key_totals.append(tot)
             key_tables.append(tbl)
@@ -385,9 +415,10 @@ class TowerAnalysis:
         self._key_tables = tuple(key_tables)
 
         fa, fd, fw = self.final_stats
+        active_loss_mask = self.mandatory_monsters | self.boss_mask
         loss_vals = []
-        for e in tower.events:
-            if e.kind == "monster":
+        for i, e in enumerate(tower.events):
+            if e.kind == "monster" and (active_loss_mask & (1 << i)):
                 l = tower.battle_loss(e.value, fa, fd, fw)
                 loss_vals.append(l if l is not None else 10**9)
             else:
@@ -401,9 +432,11 @@ class TowerAnalysis:
         stats = {2: init.attack, 3: init.defense, 5: init.ward}
         for e in tower.events:
             if e.kind == "stat":
-                stats[e.value[0]] += e.value[1]
+                pairs = (e.value,) if isinstance(e.value[0], int) else e.value
+                for stat, gain in pairs:
+                    stats[stat] += gain
         caps = {}
-        cur = [stats[2], stats[3], stats[5]]
+        cur = [stats[2], stats[3], stats[5] if self.use_ward else 0]
         caps[init.rank] = tuple(cur)
         monotone = True
         for r in range(init.rank, len(tower.growth)):
@@ -412,7 +445,7 @@ class TowerAnalysis:
                 monotone = False
             cur[0] += da
             cur[1] += dd
-            cur[2] += dw
+            cur[2] += dw if self.use_ward else 0
             caps[r + 1] = tuple(cur)
         self.rank_caps = caps
         self.monotone_growth = monotone
@@ -481,7 +514,7 @@ class TowerAnalysis:
         """Admissible remaining battle loss lower bound tightened by exact XP rank-up constraints."""
         if not self.monotone_growth or not self.tower.growth:
             return self.min_rem_loss(state.done)
-        rem_m = self.req_monster_mask & ~state.done
+        rem_m = self.mandatory_monsters & ~state.done
         rem_xp = self.rem_xp(state.done)
         loss = 0
         for mt, rl in zip(self.monster_types, self.mt_rank_loss):
@@ -507,34 +540,52 @@ class TowerAnalysis:
         tower = self.tower
         need_mask = tower.required | self.boss_mask
 
+        all_done = 0
+        all_contacts = ()
         while True:
+            all_contacts, _ = tower.reach(all_done, tower.initial.at)
+            add = 0
+            for idx in all_contacts:
+                if idx != self.boss_index:
+                    add |= 1 << idx
+            if not add:
+                break
+            all_done |= add
+        all_reachable = all_done | (self.boss_mask if self.boss_index in all_contacts else 0)
+
+        if (all_reachable & need_mask) != need_mask:
             mandatory = 0
             mandatory_by_color = [0] * self.num_keys
-            for d in self.door_indices:
-                done = 0
-                while True:
-                    contacts, _ = tower.reach(done, tower.initial.at)
-                    add = 0
-                    for idx in contacts:
-                        if idx != d and idx != self.boss_index:
-                            add |= 1 << idx
-                    if not add:
-                        break
-                    done |= add
-                reachable = done | (self.boss_mask if self.boss_index in contacts else 0)
-                if (reachable & need_mask) != need_mask:
-                    mandatory |= 1 << d
-                    mandatory_by_color[tower.events[d].value] |= 1 << d
+        else:
+            while True:
+                mandatory = 0
+                mandatory_by_color = [0] * self.num_keys
+                for d in self.door_indices:
+                    done = 0
+                    contacts = ()
+                    while True:
+                        contacts, _ = tower.reach(done, tower.initial.at)
+                        add = 0
+                        for idx in contacts:
+                            if idx != d and idx != self.boss_index:
+                                add |= 1 << idx
+                        if not add:
+                            break
+                        done |= add
+                    reachable = done | (self.boss_mask if self.boss_index in contacts else 0)
+                    if (reachable & need_mask) != need_mask:
+                        mandatory |= 1 << d
+                        mandatory_by_color[tower.events[d].value] |= 1 << d
 
-            new_need = need_mask
-            for c in range(self.num_keys):
-                if tower.initial.keys[c] + self._key_totals[c] == mandatory_by_color[c].bit_count():
-                    for i, e in enumerate(tower.events):
-                        if e.kind == "key" and e.value == c:
-                            new_need |= 1 << i
-            if new_need == need_mask:
-                break
-            need_mask = new_need
+                new_need = need_mask
+                for c in range(self.num_keys):
+                    if tower.initial.keys[c] + self._key_totals[c] == mandatory_by_color[c].bit_count():
+                        for i, e in enumerate(tower.events):
+                            if e.kind == "key" and (e.value == c if isinstance(e.value, int) else e.value[0] == c):
+                                new_need |= 1 << i
+                if new_need == need_mask:
+                    break
+                need_mask = new_need
 
         self.mandatory_doors = mandatory
         self.mandatory_by_color = tuple(mandatory_by_color)
@@ -674,6 +725,7 @@ class DynamicHeuristic:
         self.key_scale = key_scale
         self.dyn_sort = dyn_sort
         self.opt_door_penalty = opt_door_penalty
+        self._use_ward = getattr(analysis, "use_ward", True)
         self._opt_door_masks = tuple(
             analysis.doors_by_color[c] & ~analysis.mandatory_by_color[c]
             for c in range(analysis.num_keys)
@@ -684,23 +736,37 @@ class DynamicHeuristic:
         self._easy = diff == "easy"
 
     def _fast_blend_loss(self, val, ea, ed, ew):
-        hp, e_atk, e_def, _, first, magic, hits = val
+        if len(val) > 7:
+            hp, e_atk, e_def, _, first, magic, hits, solid_gap = val
+        else:
+            hp, e_atk, e_def, _, first, magic, hits = val
+            solid_gap = 0
         easy = self._easy
         diff_scale = self._diff_scale
+        use_ward = self._use_ward
+        is_bool_magic = isinstance(magic, bool)
 
         def _eval(a, d, w):
             strike = a - e_def
             if strike > 0:
+                if solid_gap > 0 and strike > solid_gap:
+                    strike = solid_gap
+                eff_w = w if use_ward else 0
                 if easy:
                     strike = int(strike * 1.12)
-                    w = w + (w // 2)
-                ret = max(0, e_atk - (0 if magic else d))
-                loss = max(0, ((hp - 1) // strike + first) * hits * ret - w)
+                    eff_w = eff_w + (eff_w // 2)
+                if is_bool_magic:
+                    ret = max(0, e_atk - (0 if magic else d))
+                else:
+                    ret = max(0, e_atk - (d - int(d * magic)))
+                loss = max(0, ((hp - 1) // strike + first) * hits * ret - eff_w)
                 return loss if diff_scale == 1.0 else int(loss * diff_scale)
-            # Smooth continuation below penetration
-            s1 = 1
-            w1 = w + (w // 2) if easy else w
-            ret = max(0, e_atk - (0 if magic else d))
+            eff_w = w if use_ward else 0
+            w1 = eff_w + (eff_w // 2) if easy else eff_w
+            if is_bool_magic:
+                ret = max(0, e_atk - (0 if magic else d))
+            else:
+                ret = max(0, e_atk - (d - int(d * magic)))
             base = max(0, (hp - 1 + first) * hits * ret - w1)
             if diff_scale != 1.0:
                 base = int(base * diff_scale)
@@ -743,6 +809,9 @@ class DynamicHeuristic:
             spares = a.keys_spare(s)
             if spares is None:
                 return -10**12
+
+        if not a.is_full_clear:
+            return self._score_reach_goal(s, spares)
 
         rem_m = a.req_monster_mask & ~s.done
         total_rem = rem_m.bit_count()
@@ -851,6 +920,57 @@ class DynamicHeuristic:
                         key_bonus += 0.2 * self.key_scale * avg_excess * min(useful_hand, 3)
 
         score = s.hp + a.rem_potions(s.done) - est_rem_loss + xp_bonus + key_bonus
+        if self.opt_door_penalty is not None:
+            for c, pen in enumerate(self.opt_door_penalty):
+                if pen:
+                    score -= pen * (s.done & self._opt_door_masks[c]).bit_count()
+        return score
+
+    def _score_reach_goal(self, s, spares):
+        a = self.analysis
+        tower = a.tower
+        sa = s.attack
+        sd = s.defense
+        sw = s.ward if a.use_ward else 0
+        fa, fd, fw = a.final_stats
+        pa = sa + 0.35 * (fa - sa)
+        pd = sd + 0.35 * (fd - sd)
+        pw = (sw + 0.35 * (fw - sw)) if a.use_ward else 0.0
+        blend = self._fast_blend_loss
+
+        mand_rem = a.mandatory_monsters & ~s.done
+        mand_loss = 0.0
+        weighted_all = 0.0
+        for mt in a.monster_types:
+            est_mt = 0.5 * blend(mt.value, sa, sd, sw) + 0.5 * blend(mt.value, pa, pd, pw)
+            weighted_all += mt.mask.bit_count() * est_mt
+            mcnt = (mand_rem & mt.mask).bit_count()
+            if mcnt:
+                mand_loss += mcnt * est_mt
+
+        if not (s.done & a.boss_mask) and tower.events[a.boss_index].kind == "monster":
+            bval = tower.events[a.boss_index].value
+            mand_loss += 0.5 * blend(bval, sa, sd, sw) + 0.5 * blend(bval, pa, pd, pw)
+
+        avg_rem_loss = weighted_all / max(a.req_monster_mask.bit_count(), 1)
+        frontier_pot = 0.25 * avg_rem_loss
+
+        key_bonus = 0.0
+        if self.key_scale > 0.0:
+            min_loss = a.min_rem_loss_state(s)
+            scale = max(mand_loss + frontier_pot - min_loss, 40.0) / max(len(a.door_indices), 1)
+            for c, cnt in enumerate(s.keys):
+                if cnt <= 0:
+                    continue
+                rem_doors = (a.doors_by_color[c] & ~s.done).bit_count()
+                if rem_doors == 0:
+                    continue
+                useful = min(cnt, rem_doors)
+                avail = cnt + a.rem_keys(s.done, c)
+                scarcity = 1.0 + 0.5 * min(rem_doors / max(avail, 1), 2.0)
+                key_bonus += 0.5 * self.key_scale * scale * useful * scarcity
+
+        score = s.hp - mand_loss - frontier_pot + key_bonus
         if self.opt_door_penalty is not None:
             for c, pen in enumerate(self.opt_door_penalty):
                 if pen:
@@ -1239,16 +1359,19 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             yield out
 
     extra_non_unlock = []
+    is_full_clear = getattr(analysis, "is_full_clear", True)
     if hp_pocket_monsters:
         need_hp = not has_unlocking or has_unaffordable_unlocking
         for ratio, loss, net_hp, cand, cv, crc, cblk in hp_pocket_monsters:
+            if not is_full_clear and net_hp <= 0 and not can_rank:
+                continue
             if need_hp or (net_hp > 0 and s.hp <= max_unlocking_loss + loss):
                 yield cand, cv, crc, cblk
             else:
                 extra_non_unlock.append((ratio, loss, cand, cv, crc, cblk))
 
     if non_unlocking_monsters or extra_non_unlock:
-        if not rem_gems_mask or not has_unlocking:
+        if is_full_clear and (not rem_gems_mask or not has_unlocking):
             for _, _, idx in non_unlocking_monsters:
                 origin = analysis.pick_origin(vis, idx)
                 if origin is not None:
@@ -1344,7 +1467,11 @@ def bucketed_beam_search(
         else 0
     )
     if target_done is None and accept_fn is None and not analysis.relaxed_keys:
-        accept_fn = lambda s, uhp=unreachable_hp: analysis.exit_hp_bound(s, uhp) >= 1
+        if getattr(analysis, "is_full_clear", True) or (
+            getattr(analysis, "boss_final_loss", 0) < 10**9
+            and analysis.exit_hp_bound(root.state, unreachable_hp) >= 1
+        ):
+            accept_fn = lambda s, uhp=unreachable_hp: analysis.exit_hp_bound(s, uhp) >= 1
 
     def is_target(state, visited):
         if target_done is not None:
@@ -1358,13 +1485,14 @@ def bucketed_beam_search(
         return root, root, 0
 
     work_mask = analysis.work_mask
+    prog_mask = tower.required if getattr(analysis, "is_full_clear", True) else (work_mask | analysis.gem_mask)
     buckets = {}
     b0 = (root.state.done & work_mask).bit_count()
     buckets[b0] = {(root.state.done, vis0): (root, vis0, rc0, blk0, spares0)}
 
     best = None
     best_near = root
-    best_near_req = (root.state.done & tower.required).bit_count()
+    best_near_req = (root.state.done & prog_mask).bit_count()
     expanded = 0
 
     max_b = analysis.total_work
@@ -1394,7 +1522,7 @@ def bucketed_beam_search(
                         return best, best_near, expanded
                     continue
 
-                req_cnt = (new.done & tower.required).bit_count()
+                req_cnt = (new.done & prog_mask).bit_count()
                 if (req_cnt > best_near_req) or (
                     req_cnt == best_near_req and new.hp > best_near.state.hp
                 ):
@@ -1618,16 +1746,17 @@ def cross_door_repair(tower, analysis, best_node, heuristic, deadline, width=400
     return best_node, total_expanded, repair_logs
 
 
-def _update_near(tower, near, best_near, best_near_key, heur, best_near_heur, req_complete_nears):
+def _update_near(tower, analysis, near, best_near, best_near_key, heur, best_near_heur, req_complete_nears):
     if near is None:
         return best_near, best_near_key, best_near_heur
-    n_req = (near.state.done & tower.required).bit_count()
+    prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
+    n_req = (near.state.done & prog_mask).bit_count()
     n_key = (n_req, near.state.hp)
     if n_key > best_near_key:
         best_near = near
         best_near_key = n_key
         best_near_heur = heur
-    if (near.state.done & tower.required) == tower.required:
+    if analysis.is_full_clear and (near.state.done & tower.required) == tower.required:
         req_complete_nears.append(near)
     return best_near, best_near_key, best_near_heur
 
@@ -1648,21 +1777,23 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
     req_complete_nears = []
     run_logs = []
 
-    # Stage 1: Multi-regime 100% free-door portfolio (~55% of budget)
+    # Stage 1: Multi-regime 100% free-door portfolio (~60% of budget)
     regimes = (
-        ("free_tight_k2.5", 2.5, 1.4),
-        ("free_balanced_k1.6", 1.6, 1.4),
-        ("free_loose_k1.0", 1.0, 1.2),
+        ("free_tight_k2.5", 2.5, 1.4, 0.50),
+        ("free_balanced_k1.6", 1.6, 1.4, 0.28),
+        ("free_loose_k1.0", 1.0, 1.2, 0.22),
     )
-    stage1_end = min(deadline, start_time + seconds * 0.55)
+    stage1_end = min(deadline, start_time + seconds * 0.60)
     stage1_width = min(width, 600)
+    if not analysis.is_full_clear and analysis.total_work > 100 and seconds <= 25.0:
+        stage1_width = min(stage1_width, 220)
 
-    for ridx, (rlabel, ks, gm) in enumerate(regimes):
+    for ridx, (rlabel, ks, gm, rweight) in enumerate(regimes):
         now = perf_counter()
         if now >= stage1_end:
             break
-        rem = len(regimes) - ridx
-        run_deadline = min(deadline, now + (stage1_end - now) / rem)
+        rem_w = sum(w for _, _, _, w in regimes[ridx:])
+        run_deadline = min(deadline, now + (stage1_end - now) * (rweight / rem_w))
         heur = DynamicHeuristic(analysis, gamma=gm, key_scale=ks, dyn_sort=True)
         accept = (
             (lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp)
@@ -1684,15 +1815,16 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             best = sol
             best_heur = heur
         best_near, best_near_key, best_near_heur = _update_near(
-            tower, near, best_near, best_near_key, heur, best_near_heur, req_complete_nears
+            tower, analysis, near, best_near, best_near_key, heur, best_near_heur, req_complete_nears
         )
+        prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
         run_logs.append({
             "run": rlabel,
             "seconds": round(perf_counter() - now, 2),
             "width": stage1_width,
             "expanded": expanded,
             "exit_hp": sol.state.hp if sol is not None else None,
-            "near_req": (near.state.done & tower.required).bit_count() if near else 0,
+            "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
         })
 
@@ -1721,15 +1853,16 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             best = sol
             best_heur = fb_heur
         best_near, best_near_key, best_near_heur = _update_near(
-            tower, near, best_near, best_near_key, fb_heur, best_near_heur, req_complete_nears
+            tower, analysis, near, best_near, best_near_key, fb_heur, best_near_heur, req_complete_nears
         )
+        prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
         run_logs.append({
             "run": "free_wide_fallback",
             "seconds": round(perf_counter() - now, 2),
             "width": fb_width,
             "expanded": expanded,
             "exit_hp": sol.state.hp if sol is not None else None,
-            "near_req": (near.state.done & tower.required).bit_count() if near else 0,
+            "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
         })
 
@@ -1799,7 +1932,8 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
         })
 
     elapsed = perf_counter() - start_time
-    best_near_req = (best_near.state.done & tower.required).bit_count() if best_near else 0
+    prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
+    best_near_req = (best_near.state.done & prog_mask).bit_count() if best_near else 0
     meta = {
         "elapsed_seconds": round(elapsed, 2),
         "expanded": total_expanded,
@@ -1856,8 +1990,12 @@ def main():
     if best is None:
         raise SystemExit("No full-clear route found within budget")
 
-    records = unpack_route(tower, best)
-    final, counts, minimum = verify_records(tower, records)
+    if hasattr(tower, "unpack_route"):
+        records = tower.unpack_route(best)
+        final, counts, minimum = tower.verify_records(records)
+    else:
+        records = unpack_route(tower, best)
+        final, counts, minimum = verify_records(tower, records)
     monster_names = _load_monster_display_names()
     dmg_by_name = {}
     cnt_by_name = {}
