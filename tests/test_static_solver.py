@@ -1,13 +1,13 @@
 from dataclasses import replace
 import json
-from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
 import unittest
 
 from mota.lightq_hard import PackedTower, unpack_route
 from mota.lightq_necropolis import Necropolis, load_entry
-from mota.lightq_sample import Node, State, verify_records
+from mota.lightq_sample import DATA, Node, State, verify_records
+from mota.paths import REPLAY_DIR
 from mota.rgss import load, string
 from mota.static_solver import (
     DynamicHeuristic,
@@ -19,15 +19,13 @@ from mota.static_solver import (
 )
 
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
+@unittest.skipUnless((DATA / "Tileset.rxdata").is_file(), "optional LightQ data unavailable")
 class StaticSolverTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tip = PackedTower()
         cls.tip_analysis = TowerAnalysis(cls.tip)
-        cls.necro = Necropolis(load_entry(ROOT / "LIGHTQ_HARD_ROUTE.json"))
+        cls.necro = Necropolis(load_entry(REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json"))
         cls.necro_analysis = TowerAnalysis(cls.necro)
 
     def test_cut_detection_and_key_feasibility_on_real_towers(self):
@@ -36,7 +34,7 @@ class StaticSolverTests(unittest.TestCase):
         self.assertEqual(ta.initial_spare, (6, 1, 0))
         self.assertEqual(len(ta.disjoint_cuts[0]), 1)
 
-        route = json.loads((ROOT / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
+        route = json.loads((REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
         s = self.tip.initial
         vis, raw_contacts, blocked = ta.init_reach(s.done, s.at)
         for row in route:
@@ -69,7 +67,7 @@ class StaticSolverTests(unittest.TestCase):
 
         # Verify step_reach matches PackedTower.neighborhood across Necropolis near_goal order
         necro_order = json.loads(
-            (ROOT / "LIGHTQ_NECROPOLIS_RESULT.json").read_text(encoding="utf-8-sig")
+            (REPLAY_DIR / "LIGHTQ_NECROPOLIS_RESULT.json").read_text(encoding="utf-8-sig")
         )["near_goal"]["event_order"]
         ns = self.necro.initial
         nvis, nrc, nblk = na.init_reach(ns.done, ns.at)
@@ -82,11 +80,10 @@ class StaticSolverTests(unittest.TestCase):
             nvis, nrc, nblk = na.step_reach(ns.done, ns.at, nvis, nrc, nblk, idx)
 
     def test_necropolis_unparsed_events_have_no_resource_or_combat_commands(self):
-        data = ROOT / "光明崎岖第二公测版" / "Data"
         parsed = {(e.at[0], e.id) for e in self.necro.events}
         resource_or_combat = {117, 126, 311, 317}
         for mid in (13, 14, 15):
-            raw = load(data / f"Map{mid:03}.rxdata")
+            raw = load(DATA / f"Map{mid:03}.rxdata")
             for eid, ev in raw.events.items():
                 at = (mid, ev.x, ev.y)
                 if (mid, eid) in parsed or at in self.necro.portals:
@@ -100,15 +97,6 @@ class StaticSolverTests(unittest.TestCase):
                     f"Unexpected functional commands on skipped Map{mid:03} E{eid} {name!r}: {codes}",
                 )
 
-    def test_two_pass_diversity_backfills_to_full_width(self):
-        entries = [
-            (Node(replace(self.tip.initial, hp=100 + i)), 1, 0, 0, (6, 1, 0))
-            for i in range(30)
-        ]
-        selected = select_diverse_beam(entries, width=25, sig_mask=0, priority_fn=lambda n, _: n.state.hp)
-        self.assertEqual(len(selected), 25)
-        self.assertEqual([n[0].state.hp for n in selected[:3]], [129, 128, 127])
-
     def test_dynamic_heuristic_values_scarce_keys_and_ignores_surplus_keys(self):
         na = self.necro_analysis
         h = DynamicHeuristic(na)
@@ -118,7 +106,7 @@ class StaticSolverTests(unittest.TestCase):
 
         # Exact admissibility check of min_rem_loss_state across Tip Hard (88 HP) & Necropolis Hard (26 HP)
         tip_h = DynamicHeuristic(self.tip_analysis)
-        tip_route = json.loads((ROOT / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
+        tip_route = json.loads((REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
         ts = self.tip.initial
         for row in tip_route:
             self.assertGreaterEqual(self.tip_analysis.exit_hp_bound(ts), 88)
@@ -131,7 +119,7 @@ class StaticSolverTests(unittest.TestCase):
             ts = self.tip.resolve(ts, idx, contacts[idx][0])
         self.assertEqual(ts.hp, 88)
 
-        solved_doc = json.loads((ROOT / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig"))
+        solved_doc = json.loads((REPLAY_DIR / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig"))
         ns = self.necro.initial
         for row in solved_doc["回放"]:
             self.assertGreaterEqual(na.exit_hp_bound(ns), 26)
@@ -199,14 +187,94 @@ class StaticSolverTests(unittest.TestCase):
         self.assertGreaterEqual(self.tip_analysis.exit_hp_bound(ts0), 88)
         self.assertGreater(tip_h(Node(replace(ts0, attack=ts0.attack + 1))), tip_h(Node(ts0)))
 
-    def test_extra_doors_and_finish_to_exit(self):
+    def test_finish_to_exit_from_necropolis_checkpoint(self):
+        # finish_to_exit on Necropolis pre-boss checkpoint (all non-boss required done except boss)
+        done_pre_boss = self.necro.required
+        # Also include Map15 keys/doors already needed? Actually checkpoint at (15,12,7) with done_f12
+        # has all F1-F2 required done; mark F3 guards & doors done except boss & green door to test finish_to_exit
+        f3_guards = {
+            i for i, e in enumerate(self.necro.events)
+            if e.at[0] == 15 and e.kind == "monster" and e.at != self.necro.boss_at
+        }
+        f3_red_keys = {
+            i for i, e in enumerate(self.necro.events)
+            if e.at[0] == 15 and e.kind == "key" and e.value == 2
+        }
+        f3_doors_non_green = {
+            i for i, e in enumerate(self.necro.events)
+            if e.at[0] == 15 and e.kind == "door" and e.value != 3
+        }
+        f3_hp = {
+            i for i, e in enumerate(self.necro.events)
+            if e.at[0] == 15 and e.kind == "hp"
+        }
+        done_f12 = sum(1 << i for i, e in enumerate(self.necro.events) if e.at[0] < 15)
+        done_pre = done_f12 | sum(1 << i for i in (f3_guards | f3_red_keys | f3_doors_non_green | f3_hp))
+        fa, fd, fw = self.necro_analysis.final_stats
+        pre_boss_state = State((15, 12, 7), 1400, fa, fd, fw, 4, 4, (0, 0, 0, 0), done_pre)
+        exit_node = finish_to_exit(self.necro, self.necro_analysis, Node(pre_boss_state))
+        self.assertIsNotNone(exit_node)
+        self.assertEqual(exit_node.state.at, self.necro.exit_at)
+        self.assertEqual(exit_node.state.hp, 1400 - self.necro_analysis.boss_final_loss)
+
+    def test_lns_optimize_preserves_route_validity_and_never_worsens_hp(self):
+        route = json.loads((REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
+        node = Node(self.tip.initial)
+        for row in route:
+            idx = self.tip.event_at[tuple(row["事件位置"])]
+            contacts, _ = self.tip.reach(node.state.done, node.state.at)
+            nxt = self.tip.resolve(node.state, idx, contacts[idx][0])
+            node = Node(nxt, node, idx)
+        improved = lns_optimize(self.tip, self.tip_analysis, node, perf_counter() + 4.0, width=100)
+        self.assertGreaterEqual(improved.state.hp, node.state.hp)
+        records = unpack_route(self.tip, improved)
+        final, counts, _ = verify_records(self.tip, records)
+        self.assertEqual(final.hp, improved.state.hp)
+        self.assertEqual(counts, {"monster": 59, "stat": 24})
+
+    def test_lazy_hp_pocket_pruning_preserves_tip_optimum(self):
+        # 1. Free-door beam with lazy_hp=True finds exact 88 HP on Tip Tower Hard
+        sol, _, _ = bucketed_beam_search(
+            self.tip,
+            self.tip_analysis,
+            width=600,
+            allowed_doors=frozenset(self.tip_analysis.door_indices),
+            priority_fn=DynamicHeuristic(self.tip_analysis),
+            lazy_hp=True,
+        )
+        self.assertIsNotNone(sol)
+        self.assertEqual(sol.state.hp, 88)
+
+    def test_necropolis_solved_route_verified(self):
+        doc = json.loads((REPLAY_DIR / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig"))
+        records = doc["回放"]
+        final, counts, minimum = verify_records(self.necro, records)
+        self.assertEqual(final.hp, 26)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(counts, {"monster": 49, "stat": 24})
+        monster_names = {row.get("怪物名") for row in records if row["类别"] == "monster"}
+        self.assertNotIn(None, monster_names)
+        self.assertTrue({"见习法师", "骷髅队长", "青色牙蝠", "雷电法师"}.issubset(monster_names))
+
+
+class SyntheticStaticSolverTests(unittest.TestCase):
+    def test_two_pass_diversity_backfills_to_full_width(self):
+        entries = [
+            (Node(State(hp=100 + i)), 1, 0, 0, (6, 1, 0))
+            for i in range(30)
+        ]
+        selected = select_diverse_beam(entries, width=25, sig_mask=0, priority_fn=lambda n, _: n.state.hp)
+        self.assertEqual(len(selected), 25)
+        self.assertEqual([n[0].state.hp for n in selected[:3]], [129, 128, 127])
+
+    def test_extra_doors_allow_different_search_budgets(self):
         # Verify extra_doors=1 and extra_doors=2 allow opening 1 vs 2 extra doors cleanly
         at = State().at
         mock_events = [SimpleNamespace(kind="door", value=0, at=at)] * 3 + [
             SimpleNamespace(kind="monster", value=(1, 1, 0, 0, 0, False, 1), at=(11, 12, 7))
         ]
         mock_tower = SimpleNamespace(
-            initial=replace(self.tip.initial, keys=(3, 0, 0)),
+            initial=State(hp=100, keys=(3, 0, 0)),
             exit_at=(13, 12, 13),
             boss_at=(11, 12, 7),
             required=0,
@@ -270,64 +338,8 @@ class StaticSolverTests(unittest.TestCase):
         )
         self.assertEqual((sol0.state.hp, sol1.state.hp, sol2.state.hp), (110, 120, 130))
 
-        # finish_to_exit on Necropolis pre-boss checkpoint (all non-boss required done except boss)
-        done_pre_boss = self.necro.required
-        # Also include Map15 keys/doors already needed? Actually checkpoint at (15,12,7) with done_f12
-        # has all F1-F2 required done; mark F3 guards & doors done except boss & green door to test finish_to_exit
-        f3_guards = {
-            i for i, e in enumerate(self.necro.events)
-            if e.at[0] == 15 and e.kind == "monster" and e.at != self.necro.boss_at
-        }
-        f3_red_keys = {
-            i for i, e in enumerate(self.necro.events)
-            if e.at[0] == 15 and e.kind == "key" and e.value == 2
-        }
-        f3_doors_non_green = {
-            i for i, e in enumerate(self.necro.events)
-            if e.at[0] == 15 and e.kind == "door" and e.value != 3
-        }
-        f3_hp = {
-            i for i, e in enumerate(self.necro.events)
-            if e.at[0] == 15 and e.kind == "hp"
-        }
-        done_f12 = sum(1 << i for i, e in enumerate(self.necro.events) if e.at[0] < 15)
-        done_pre = done_f12 | sum(1 << i for i in (f3_guards | f3_red_keys | f3_doors_non_green | f3_hp))
-        fa, fd, fw = self.necro_analysis.final_stats
-        pre_boss_state = State((15, 12, 7), 1400, fa, fd, fw, 4, 4, (0, 0, 0, 0), done_pre)
-        exit_node = finish_to_exit(self.necro, self.necro_analysis, Node(pre_boss_state))
-        self.assertIsNotNone(exit_node)
-        self.assertEqual(exit_node.state.at, self.necro.exit_at)
-        self.assertEqual(exit_node.state.hp, 1400 - self.necro_analysis.boss_final_loss)
-
-    def test_lns_optimize_preserves_route_validity_and_never_worsens_hp(self):
-        route = json.loads((ROOT / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
-        node = Node(self.tip.initial)
-        for row in route:
-            idx = self.tip.event_at[tuple(row["事件位置"])]
-            contacts, _ = self.tip.reach(node.state.done, node.state.at)
-            nxt = self.tip.resolve(node.state, idx, contacts[idx][0])
-            node = Node(nxt, node, idx)
-        improved = lns_optimize(self.tip, self.tip_analysis, node, perf_counter() + 4.0, width=100)
-        self.assertGreaterEqual(improved.state.hp, node.state.hp)
-        records = unpack_route(self.tip, improved)
-        final, counts, _ = verify_records(self.tip, records)
-        self.assertEqual(final.hp, improved.state.hp)
-        self.assertEqual(counts, {"monster": 59, "stat": 24})
-
-    def test_lazy_hp_pocket_pruning_preserves_corridor_potions_and_tip_optimal(self):
-        # 1. Free-door beam with lazy_hp=True finds exact 88 HP on Tip Tower Hard
-        sol, _, _ = bucketed_beam_search(
-            self.tip,
-            self.tip_analysis,
-            width=600,
-            allowed_doors=frozenset(self.tip_analysis.door_indices),
-            priority_fn=DynamicHeuristic(self.tip_analysis),
-            lazy_hp=True,
-        )
-        self.assertIsNotNone(sol)
-        self.assertEqual(sol.state.hp, 88)
-
-        # 2. Verify a corridor potion blocking a gem behind a door is NOT falsely pruned
+    def test_lazy_hp_pocket_pruning_preserves_corridor_potions(self):
+        # A corridor potion behind a door blocks a gem and must remain reachable
         # Map topology: g0 -(door 0)-> g1 (potion 1) -> g2 (gem 2)
         #               g0 -(door 3)-> g3 (potion 4 only, pure HP dead end)
         #               g0 -(door 5)-> g4 (gem 6, immediate unlocking action)
@@ -418,18 +430,6 @@ class StaticSolverTests(unittest.TestCase):
         self.assertTrue(any(d & (1 << 0) for d in opened_sets))
         self.assertTrue(any(d & (1 << 5) for d in opened_sets))
         self.assertFalse(any(d & (1 << 3) for d in opened_sets))
-
-    def test_necropolis_solved_route_verified(self):
-        doc = json.loads((ROOT / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig"))
-        records = doc["回放"]
-        final, counts, minimum = verify_records(self.necro, records)
-        self.assertEqual(final.hp, 26)
-        self.assertGreater(minimum, 0)
-        self.assertEqual(counts, {"monster": 49, "stat": 24})
-        monster_names = {row.get("怪物名") for row in records if row["类别"] == "monster"}
-        self.assertNotIn(None, monster_names)
-        self.assertTrue({"见习法师", "骷髅队长", "青色牙蝠", "雷电法师"}.issubset(monster_names))
-
 
 if __name__ == "__main__":
     unittest.main()

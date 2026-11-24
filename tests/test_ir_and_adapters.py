@@ -1,22 +1,33 @@
 import json
+import os
 from pathlib import Path
 import unittest
 
 from mota.adapters import load_lightq_necropolis, load_lightq_tip, load_rmxp_7630
 from mota.ir import EventIR, StaticTowerIR, UnsupportedTowerError
-from mota.lightq_sample import State
+from mota.lightq_sample import DATA, State
+from mota.paths import REPLAY_DIR
 from mota.static_solver import solve_tower
 
 
-ROOT = Path(__file__).resolve().parents[1]
-CORPUS_ROOT = ROOT / "魔塔大集合" / "魔塔大集合2019"
+legacy_corpus_path = os.environ.get("MOTA_LEGACY_CORPUS")
+CORPUS_ROOT = Path(legacy_corpus_path) if legacy_corpus_path else None
+require_legacy_corpus = unittest.skipUnless(
+    CORPUS_ROOT is not None, "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
+)
+
+
+require_lightq = unittest.skipUnless(
+    (DATA / "Tileset.rxdata").is_file(), "optional LightQ data unavailable"
+)
 
 
 class UnifiedIRAndAdaptersTests(unittest.TestCase):
+    @require_lightq
     def test_lightq_tip_ir_replay_and_solve(self):
         tip_ir = load_lightq_tip(difficulty="hard", objective="full_clear")
         ref_records = json.loads(
-            (ROOT / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig")
+            (REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig")
         )["回放"]
         ref_final, ref_counts, ref_min = tip_ir.verify_records(ref_records)
         self.assertEqual(ref_final.hp, 88)
@@ -31,13 +42,14 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
         self.assertGreater(minimum, 0)
         self.assertEqual(counts, {"monster": 59, "stat": 24})
 
+    @require_lightq
     def test_lightq_necropolis_ir_replay(self):
         necro_ir = load_lightq_necropolis(
-            entry_path=ROOT / "LIGHTQ_HARD_ROUTE.json",
+            entry_path=REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json",
             objective="full_clear",
         )
         solved_records = json.loads(
-            (ROOT / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig")
+            (REPLAY_DIR / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig")
         )["回放"]
         final, counts, minimum = necro_ir.verify_records(solved_records)
         self.assertEqual(final.hp, 26)
@@ -133,18 +145,18 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
         self.assertEqual(minimum, 92)
         self.assertEqual(counts["monster"], 1)
 
-    @unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+    @require_legacy_corpus
     def test_rmxp_7630_rejects_moving_minigame(self):
-        for rel in (r"未知作者的魔塔\动作类魔塔", r"未知作者的魔塔\魔塔躲避战"):
+        for rel in ("未知作者的魔塔/动作类魔塔", "未知作者的魔塔/魔塔躲避战"):
             with self.assertRaises(UnsupportedTowerError):
                 load_rmxp_7630(CORPUS_ROOT / rel)
 
-    @unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+    @require_legacy_corpus
     def test_rmxp_7630_real_stats_and_verified_solves(self):
         cases = (
-            (r"已知作者的魔塔\641_6700417 - 雨", 16),
-            (r"已知作者的魔塔\魔唤天空kmt - 天空魔塔1", 1171),
-            (r"已知作者的魔塔\魔唤天空kmt - 天空魔塔2", 1774),
+            ("已知作者的魔塔/641_6700417 - 雨", 16),
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 1171),
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 1774),
         )
         for rel, expected_min_hp in cases:
             with self.subTest(tower=rel):

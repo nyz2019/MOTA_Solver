@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "works": [
+    {
+      "id": "mosaico",
+      "title": "Mosaico Magic Tower",
+      "repository": "Wzdhehe/mosaico-magic-tower",
+      "revision": "54ab5824eb3c7115999d508fa57c0b6dd903c1d0",
+      "license": "MIT",
+      "split": "train",
+      "adapter": "mosaico",
+      "files": [
+        {
+          "path": "main/tower_floors.c",
+          "sha256": "6b28708b5f3f5a8e3c649f2a95e989c05252d5b3482b2bd978ca8ccf966979f8"
+        },
+        {
+          "path": "main/tower.c",
+          "sha256": "6d2e9f04ee93e27a1c86015370c845a2c3f996d3a748eb6df5e58a03ab16b20a"
+        },
+        {
+          "path": "main/tower.h",
+          "sha256": "3b3962f7b91365cf535a6c0a987c933ebf5a95e88660c83abc6057fb3f33dbb8"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "e198e4e39896ad2acc9052a426bfe296596d33fbbba2cc30c73ceb8167823516"
+        }
+      ]
+    },
+    {
+      "id": "gaodebuchou",
+      "title": "MagicTowerGame",
+      "repository": "GaoDeBuChou/MagicTowerGame",
+      "revision": "2b1dc7b8e16e7cce4e99553d0bff0d6f995f3c0f",
+      "license": "Unlicense",
+      "split": "test",
+      "adapter": "gaodebuchou",
+      "entry": "MagicTower.py",
+      "files": [
+        {
+          "path": "MagicTower.py",
+          "sha256": "7e2aff528b81fea60de544a30a52197c55aef29f172cd9f099bf32b37adeace2"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e"
+        }
+      ]
+    }
+  ]
+}

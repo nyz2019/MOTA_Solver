@@ -1,12 +1,18 @@
-from pathlib import Path
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
-from mota.corpus_screen import classify_tower, screen_rmxp_tower
+from mota.batch_bench import run_benchmark
+from mota.corpus_screen import classify_tower, discover_corpus, screen_rmxp_tower
 
 
-ROOT = Path(__file__).resolve().parents[1]
-CORPUS_ROOT = ROOT / "魔塔大集合" / "魔塔大集合2019"
+legacy_corpus_path = os.environ.get("MOTA_LEGACY_CORPUS")
+CORPUS_ROOT = Path(legacy_corpus_path) if legacy_corpus_path else None
+require_legacy_corpus = unittest.skipUnless(
+    CORPUS_ROOT is not None, "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
+)
 
 
 def _base_rec(**overrides):
@@ -33,6 +39,59 @@ def _base_rec(**overrides):
 
 
 class CorpusScreenTests(unittest.TestCase):
+    def test_discovery_accepts_arbitrary_collections_and_single_game_roots(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            game = root / "data" / "first-game"
+            (game / "Data").mkdir(parents=True)
+            (game / "Data" / "Map001.rxdata").touch()
+            for ignored in (root / ".git", game / "Graphics" / "nested"):
+                (ignored / "Data").mkdir(parents=True)
+                (ignored / "Data" / "Map001.rxdata").touch()
+
+            games, inventory = discover_corpus(root)
+            self.assertEqual([(Path(path), Path(rel)) for path, rel, _ in games], [
+                (game, Path("data/first-game")),
+            ])
+            self.assertEqual(inventory["rmxp_candidates"], 1)
+
+            games, inventory = discover_corpus(game)
+            self.assertEqual([(Path(path), Path(rel)) for path, rel, _ in games], [
+                (game, Path(".")),
+            ])
+            self.assertEqual(inventory["rmxp_candidates"], 1)
+
+    def test_discovery_rejects_missing_or_non_directory_root(self):
+        with TemporaryDirectory() as temp:
+            with self.assertRaises(FileNotFoundError):
+                discover_corpus(Path(temp) / "missing")
+            file_path = Path(temp) / "catalog.json"
+            file_path.touch()
+            with self.assertRaises(NotADirectoryError):
+                discover_corpus(file_path)
+
+    def test_corpus_benchmark_runs_without_lightq_data(self):
+        with TemporaryDirectory() as temp:
+            self.assertEqual(run_benchmark(temp), ([], []))
+
+    @unittest.skipIf(os.name == "nt", "Windows forbids literal backslashes in names")
+    def test_catalog_prefers_literal_path_then_supports_legacy_windows_separator(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / r"literal\game").mkdir()
+            (root / "historical" / "game").mkdir(parents=True)
+            catalog = root / "catalog.json"
+            catalog.write_text(json.dumps({"towers": [
+                _base_rec(rel_path=path, tier="S0_pure_static", scale="small")
+                for path in (r"literal\game", r"historical\game")
+            ]}), encoding="utf-8")
+
+            _, results = run_benchmark(root, catalog_path=catalog)
+            self.assertEqual(
+                {row["rel_path"] for row in results},
+                {r"literal\game", "historical/game"},
+            )
+
     def test_classify_tower_boundaries(self):
         # X_invalid_or_empty & scale boundaries
         self.assertEqual(
@@ -88,8 +147,9 @@ class CorpusScreenTests(unittest.TestCase):
         ):
             self.assertEqual(classify_tower(_base_rec(**bad))[0], "D_dynamic_or_custom")
 
+    @require_legacy_corpus
     def test_known_sample_towers_classification(self):
-        rel_forest = r"已知作者的魔塔\641_6700417 - 生命之林"
+        rel_forest = "已知作者的魔塔/641_6700417 - 生命之林"
         rec_forest = screen_rmxp_tower(str(CORPUS_ROOT / rel_forest), rel_forest, "known_author")
         self.assertIsNone(rec_forest["parse_error"])
         self.assertFalse(rec_forest["has_combat_rng"])
@@ -97,19 +157,19 @@ class CorpusScreenTests(unittest.TestCase):
         self.assertEqual(rec_forest["enemy_traits_used"], ["魔攻"])
         self.assertEqual(rec_forest["tier"], "S1_classic_static")
 
-        rel_sun = r"已知作者的魔塔\123456756q - 太阳魔塔改"
+        rel_sun = "已知作者的魔塔/123456756q - 太阳魔塔改"
         rec_sun = screen_rmxp_tower(str(CORPUS_ROOT / rel_sun), rel_sun, "known_author")
         self.assertEqual(rec_sun["template_family"], "7630_v1")
         self.assertFalse(rec_sun["has_combat_rng"])
         self.assertGreaterEqual(rec_sun["playable_maps"], 10)
         self.assertGreaterEqual(rec_sun["monsters_total"], 50)
 
-        rel_mort = r"已知作者的魔塔\魔公主X10486 - 莫蒂默与魔法城堡"
+        rel_mort = "已知作者的魔塔/魔公主X10486 - 莫蒂默与魔法城堡"
         rec_mort = screen_rmxp_tower(str(CORPUS_ROOT / rel_mort), rel_mort, "known_author")
         self.assertGreater(rec_mort["monster_choice_count"], 100)
         self.assertEqual(rec_mort["tier"], "D_dynamic_or_custom")
 
-        rel_min = r"已知作者的魔塔\0819XBW - 极简塔v1.1"
+        rel_min = "已知作者的魔塔/0819XBW - 极简塔v1.1"
         rec_min = screen_rmxp_tower(str(CORPUS_ROOT / rel_min), rel_min, "known_author")
         self.assertGreater(rec_min["monster_ruby_count"], 0)
         self.assertGreater(rec_min["dark_wall_count"], 0)
@@ -119,13 +179,7 @@ class CorpusScreenTests(unittest.TestCase):
         )
 
         # Verify a concrete S0_pure_static candidate directly
-        s0_rel = r"已知作者的魔塔\笑傲魔塔 - 狩猎：百怪之塔"
-        catalog_path = ROOT / "CORPUS_SCREEN_CATALOG.json"
-        if catalog_path.exists():
-            cat = json.loads(catalog_path.read_text(encoding="utf-8"))
-            s0_items = [r for r in cat["towers"] if r["tier"] == "S0_pure_static" and r["has_ending"]]
-            self.assertGreaterEqual(len(s0_items), 1)
-            s0_rel = s0_items[0]["rel_path"]
+        s0_rel = "已知作者的魔塔/笑傲魔塔 - 狩猎：百怪之塔"
         rec_s0 = screen_rmxp_tower(str(CORPUS_ROOT / s0_rel), s0_rel, "known_author")
         self.assertEqual(rec_s0["tier"], "S0_pure_static")
         self.assertEqual(rec_s0["shops_count"], 0)

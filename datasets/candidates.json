@@ -1,0 +1,195 @@
+{
+  "schema_version": 1,
+  "works": [
+    {
+      "id": "classic-24",
+      "repository": "Tiantian-B/mota24",
+      "revision": "cae37d4050874e29bb4b8cc75f3a3785209dc06f",
+      "files": [
+        {
+          "path": "data.js",
+          "sha256": "f9fba42aed79e5b8b3c0cef2fb7b66fe804b6f2166c295337ae90eb07d1a6db8"
+        }
+      ]
+    },
+    {
+      "id": "classic-50",
+      "repository": "RainbowLand6/MagicTowerPlus",
+      "revision": "93f7fcb2f1608043c1a779f0c8bfa0087ec0529d",
+      "files": [
+        {
+          "path": "data/flash_static_maps.json",
+          "sha256": "c144385f5dc2adb9bc85cb6290e392f8c7b4781be2027e3ed0d9296afc945ea4"
+        },
+        {
+          "path": "data/source_manifest.json",
+          "sha256": "e3fa2d280b2a3c5efc343658f695a196357b3b6abefa0dde424237c6640e4ba3"
+        },
+        {
+          "path": "THIRD_PARTY_LICENSES.md",
+          "sha256": "8538248a4d19968adcb61fa52a4a079a8c59ac5a98fe7cdc8764fbc10abdcf2d"
+        }
+      ]
+    },
+    {
+      "id": "one-step-to-hell",
+      "repository": "FishieJ/OneStepToHell",
+      "revision": "6f6a2305a2d08a3cc13b01181c60b43dcacfc945",
+      "files": [
+        {
+          "path": "project/data.js",
+          "sha256": "830fe1da6e3ae9fe5515e48afbb5f73d9313e5cf3e27682d0157b69a77076c78"
+        },
+        {
+          "path": "project/enemys.js",
+          "sha256": "d9bd23c17eefe64a8ef18642c98b2e1a29d6befa46689afa1bd272c143677d28"
+        },
+        {
+          "path": "project/floors/MT01.js",
+          "sha256": "e65c64a1648583360dc047692dbb4fc5250f7d1881fd4d31d80e97e4dac71f0a"
+        },
+        {
+          "path": "project/floors/MT02.js",
+          "sha256": "7ddebd33d889d43499f7a9fc1f8b7fd5cb9c88346165c10044b170748e56b862"
+        },
+        {
+          "path": "project/floors/MT03.js",
+          "sha256": "8285760cce02fa11d13c55b8a4bc532dc613cee6dc0f4efdf7b68e6554d7c031"
+        },
+        {
+          "path": "project/floors/MT04.js",
+          "sha256": "a5f96cff010fd34d7605ac2512a751bf9ea68e800d1c6dcc7af22fa48e90bf30"
+        },
+        {
+          "path": "project/floors/MT05.js",
+          "sha256": "9ae83d569a50cf62bdc8625cc7db36a91c67b3e4612ef8a8fb11dee55c744127"
+        }
+      ]
+    },
+    {
+      "id": "xphost008",
+      "repository": "xphost008/magic-tower",
+      "revision": "3445fb58a5756a7416ca9f27734d258be53de2b1",
+      "files": [
+        {
+          "path": "level.py",
+          "sha256": "684b22e7904a72b74da3ee01755b67857b37f22d27000951d99e835e663919d4"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "d41079837c453b2d807744e669827c97b413f0a5792c96c4fb1dfa906f9eb3b7"
+        }
+      ]
+    },
+    {
+      "id": "xinxin-remake",
+      "repository": "Sliccic/magic-tower",
+      "revision": "4535d1dc2a23ca105a6ce4443fda47e39f79eb71",
+      "files": [
+        {
+          "path": "README.md",
+          "sha256": "5dabb3e31df44a093d9d2772692d9ba332d704871a850541e098e7d6e344c241"
+        },
+        {
+          "path": "js/maps_xinxin.js",
+          "sha256": "9ad156365681158ea093f9c618ac00ad68d9918bdf6ef2f8bd1b96e83e704ad2"
+        },
+        {
+          "path": "js/config.js",
+          "sha256": "8e50fdc83c47d95cb5aa0a2ead5644ca6be80b14f9eec0ebdbaa0e6616b93034"
+        }
+      ]
+    },
+    {
+      "id": "startower",
+      "repository": "lnys/starTower",
+      "revision": "18f81cb67a33767f64254dde1eebfbdf3e5f7a15",
+      "files": [
+        {
+          "path": "LICENSE",
+          "sha256": "d49e976efa8e6e3e32c0bf6553526cfb7dbb71c69982130fadd7ece679d70b8b"
+        },
+        {
+          "path": "MANIFEST.sha256",
+          "sha256": "47265104d337dae02a4f69a660099a3aeeb957ca78753851fa2f2c94668bdb24"
+        },
+        {
+          "path": "README.md",
+          "sha256": "2c11ad9708263e8e847390b34ac23237c0ec26755d35e767008c8d4ff669e29b"
+        },
+        {
+          "path": "project/README.md",
+          "sha256": "cfe185f4efaf8b5b7ab83440c7af2b94f38615683f346313d36dd9bee6d32e6b"
+        },
+        {
+          "path": "project/docs/star-map-brief.md",
+          "sha256": "a8d25e9b51bc30f4fa08268b465af783b1a09410e98429b01b2fef405d85fb31"
+        },
+        {
+          "path": "project/docs/star-playthrough-result.json",
+          "sha256": "4292fe5cc487311ec0f481a517a1a8bbdda65b1656b0827338832660764b56dc"
+        },
+        {
+          "path": "project/package.json",
+          "sha256": "8afee1615161ed87e2780cb7a60bef8e3b68571dae1d75e63693d18041753f8f"
+        },
+        {
+          "path": "project/src/game/star/data.js",
+          "sha256": "8c597229f10ac8e3335510f742e2eb6188a62b18b174388d830b0405c56bbb9c"
+        },
+        {
+          "path": "project/src/game/star/engine.js",
+          "sha256": "55d29c9f8c180dac878da4652ff346f7c7df2f1feffcf43105aaefb628466d9a"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-01-04.js",
+          "sha256": "c80929b367dbe32381e1343084f21c4915bce536cf8a589dc151bce42dfe7dfe"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-05-15.js",
+          "sha256": "2d15786bbbfa188d206b1b799af300a0150d6f1ff8c0b72415cc45159e96b3ba"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-16-27.js",
+          "sha256": "21361ae0c7d885b7bc9406054f3776adb6b0a669fa502efe730ec1d8d269b2c8"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-28-39.js",
+          "sha256": "7b7efad4c87aa7b0780ca2e39c00e57e885926896097eb0a9d0ab932ab78d4fa"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-29-32.js",
+          "sha256": "edc3cadcdd5476db184b56ad32103b0e4930468e8df5feda889b7f07fc060b82"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-33-36.js",
+          "sha256": "523d3c5def4f468467268f8d6de5be65f6687004b2e44b4a033a7d968fa9a957"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-37-39.js",
+          "sha256": "af351a85c1682bfc0731f5d6457d44ab75546c35c42f75a4aa2acf4e18cf17cd"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-40-50.js",
+          "sha256": "cdc82411f0ad5f631495ec22fcf290333991aadc2dc2fac1a138fa0d797c5bc2"
+        },
+        {
+          "path": "project/src/game/star/rules.js",
+          "sha256": "822d2195ada6f5d0cf4ac5ee65315262e7883e668b54654cb2d31059e22d3066"
+        },
+        {
+          "path": "project/tests/fixtures/star-route.json",
+          "sha256": "f3831f78cbbf4e01b12d0debe6c733f0cbe4e70603589b22e7ab75bbb49c5cf6"
+        },
+        {
+          "path": "project/tests/star-replay.mjs",
+          "sha256": "6ad658c981922e77754389ee23641dd4d3fc8a4b5b4204693347e9bb194bf72a"
+        },
+        {
+          "path": "project/通关测试.md",
+          "sha256": "58a8879f177fe3c1f05458b3edb41303c323ba7377c356291550cfc4c6ed27e3"
+        }
+      ]
+    }
+  ]
+}

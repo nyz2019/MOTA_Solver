@@ -2,11 +2,11 @@
 import argparse
 from collections import Counter, deque
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
 import re
+from stat import S_ISDIR
 from time import perf_counter
 
 from .rgss import load, script_source, string
@@ -57,14 +57,6 @@ BENIGN_RUBY_RE = re.compile(
 )
 
 
-@dataclass(frozen=True)
-class DiscoveredGame:
-    path: str
-    rel_path: str
-    category: str
-    engine: str
-
-
 def _resolve_case_map(directory):
     return {e.name.lower(): Path(e.path) for e in os.scandir(directory)}
 
@@ -102,43 +94,41 @@ def _detect_engine(base_dir):
     return None
 
 
-def discover_corpus(root):
-    """Stage 1: Discover game folders and engine types while skipping asset/tool folders."""
+def validate_corpus_root(root):
     root_path = Path(root)
+    if not S_ISDIR(root_path.stat().st_mode):
+        raise NotADirectoryError(f"Corpus root is not a directory: {root_path}")
+    return root_path
+
+
+def discover_corpus(root):
+    """Detect a single game or the games in a caller-supplied directory tree."""
+    root_path = validate_corpus_root(root)
     rmxp_games = []
     engine_counts = Counter()
     category_counts = Counter()
-    all_entries = []
+    asset_dirs = {"data", "graphics", "audio", "fonts", "save", "movies"}
 
-    if not root_path.exists():
-        return rmxp_games, {"engine_counts": {}, "category_counts": {}, "total_detected": 0}
-
-    skip_dir_names = {"data", "graphics", "audio", "fonts", "save", "movies"}
-
-    for top_entry in sorted(os.scandir(root_path), key=lambda e: e.name):
-        if not top_entry.is_dir() or top_entry.name in SKIP_CATEGORIES:
+    for dirpath, dirnames, _ in os.walk(root_path):
+        engine = _detect_engine(dirpath)
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if name not in SKIP_CATEGORIES
+            and name.lower() != ".git"
+            and (engine is None or name.lower() not in asset_dirs)
+        )
+        if engine is None:
             continue
-        category = CATEGORY_MAP.get(top_entry.name, top_entry.name)
-
-        for dirpath, dirnames, _ in os.walk(top_entry.path):
-            engine = _detect_engine(dirpath)
-            if engine is not None:
-                rel_path = str(Path(dirpath).relative_to(root_path))
-                engine_counts[engine] += 1
-                category_counts[category] += 1
-                item = DiscoveredGame(dirpath, rel_path, category, engine)
-                all_entries.append(item)
-                if engine == "RMXP_unpacked" and category in ("known_author", "unknown_author", "contest"):
-                    rmxp_games.append((dirpath, rel_path, category))
-                dirnames[:] = [
-                    d for d in sorted(dirnames)
-                    if d.lower() not in skip_dir_names
-                ]
-            else:
-                dirnames.sort()
+        rel_path = Path(dirpath).relative_to(root_path)
+        top_entry = rel_path.parts[0] if rel_path.parts else root_path.name
+        category = CATEGORY_MAP.get(top_entry, "uncategorized")
+        engine_counts[engine] += 1
+        category_counts[category] += 1
+        if engine == "RMXP_unpacked" and category not in ("template", "flash", "mobile"):
+            rmxp_games.append((dirpath, rel_path.as_posix(), category))
 
     inventory = {
-        "total_detected": len(all_entries),
+        "total_detected": sum(engine_counts.values()),
         "engine_counts": dict(engine_counts.most_common()),
         "category_counts": dict(category_counts.most_common()),
         "rmxp_candidates": len(rmxp_games),
@@ -863,11 +853,11 @@ def generate_report(summary, catalog):
     """Render concise Markdown summary, Tier x Scale matrix, and curated shortlists."""
     inv = summary["inventory"]
     lines = [
-        "# 魔塔大集合2019 静态魔塔自动筛选报告",
+        "# 静态魔塔自动筛选报告",
         "",
         f"- 筛选耗时：{summary['elapsed_seconds']}s（并行进程：{summary['workers']}）",
         f"- 发现作品/样板总数：**{inv['total_detected']}**",
-        f"- 纳入静态筛选的 RMXP 解包作品（已知作者 + 未知作者 + 比赛塔，不含样板）：**{summary['screened_rmxp_games']}**",
+        f"- 纳入静态筛选的 RMXP 解包作品：**{summary['screened_rmxp_games']}**",
         "",
         "## 一、 引擎与目录全量盘点",
         "",
@@ -982,19 +972,27 @@ def generate_report(summary, catalog):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, default=Path("魔塔大集合/魔塔大集合2019"))
-    parser.add_argument("--json", type=Path, default=Path("CORPUS_SCREEN_CATALOG.json"))
-    parser.add_argument("--report", type=Path, default=Path("CORPUS_SCREEN_REPORT.md"))
-    parser.add_argument("--workers", type=int, default=12)
+    parser.add_argument("--root", type=Path, required=True, help="Game or collection directory")
+    parser.add_argument("--json", type=Path, help="Write the screening catalog to this path")
+    parser.add_argument("--report", type=Path, help="Write the Markdown report to this path")
+    parser.add_argument("--workers", type=int, help="Number of screening processes")
     args = parser.parse_args()
 
-    summary, catalog = screen_corpus(
-        args.root, json_out=args.json, report_out=args.report, workers=args.workers
-    )
+    if args.workers is not None and args.workers < 1:
+        parser.error("--workers must be positive")
+    try:
+        summary, catalog = screen_corpus(
+            args.root, json_out=args.json, report_out=args.report, workers=args.workers
+        )
+    except OSError as exc:
+        parser.error(str(exc))
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     parse_errs = sum(1 for r in catalog if r["parse_error"])
     print(f"Screened {len(catalog)} RMXP games (parse_errors={parse_errs})")
-    print(f"Report written to {args.report}, catalog written to {args.json}")
+    if args.report is not None:
+        print(f"Report written to {args.report}")
+    if args.json is not None:
+        print(f"Catalog written to {args.json}")
 
 
 if __name__ == "__main__":

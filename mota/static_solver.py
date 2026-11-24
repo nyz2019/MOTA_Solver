@@ -15,6 +15,7 @@ from time import perf_counter
 from .lightq_hard import PackedTower, unpack_route
 from .lightq_necropolis import Necropolis, load_entry
 from .lightq_sample import DATA, Node, verify_records
+from .paths import REPLAY_DIR
 from .rgss import load, string
 
 
@@ -2803,7 +2804,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tower", choices=("tip", "necropolis"), required=True)
     parser.add_argument("--difficulty", choices=("hard", "normal", "easy"), default="hard")
-    parser.add_argument("--entry", type=Path, default=Path("LIGHTQ_HARD_ROUTE.json"))
+    parser.add_argument("--entry", type=Path, default=REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json")
     parser.add_argument("--seconds", type=float, default=90.0)
     parser.add_argument("--width", type=int, default=600)
     parser.add_argument("--macros", action="store_true")

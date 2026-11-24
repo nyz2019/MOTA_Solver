@@ -5,6 +5,7 @@ from ..ir import EventIR, StaticTowerIR
 from ..lightq_hard import PackedTower
 from ..lightq_necropolis import Necropolis, load_entry
 from ..lightq_sample import DATA
+from ..paths import REPLAY_DIR
 from ..rgss import load, string
 
 
@@ -66,7 +67,7 @@ def load_lightq_tip(difficulty="hard", objective="full_clear"):
     )
 
 
-def load_lightq_necropolis(entry_path=Path("LIGHTQ_HARD_ROUTE.json"), objective="full_clear"):
+def load_lightq_necropolis(entry_path=REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json", objective="full_clear"):
     """Load 《光明崎岖第二公测版》 死灵之塔 (Hard) into StaticTowerIR."""
     tower = Necropolis(load_entry(Path(entry_path)))
     return _from_packed_tower(

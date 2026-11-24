@@ -18,8 +18,8 @@
 下面第一条命令只读取输入 JSON 中的开门集合，重新搜索完整路线。第二条按导出内容逐步校验动作、战斗、进阶和跨层落点。搜索返回后，还以逐坐标图核对压缩图的可达位置和候选事件。
 
 ```powershell
-python -B -m mota.lightq_hard --width 2500 --target-hp 88 --door-plan LIGHTQ_HARD_ROUTE.json
-python -B -m mota.lightq_sample --replay LIGHTQ_HARD_ROUTE.json
+python -B -m mota.lightq_hard --width 2500 --target-hp 88 --door-plan benchmarks/replays/LIGHTQ_HARD_ROUTE.json
+python -B -m mota.lightq_sample --replay benchmarks/replays/LIGHTQ_HARD_ROUTE.json
 ```
 
 ## 手动操作表

@@ -10,6 +10,7 @@ from .lightq_experiment import (
 )
 from .lightq_hard import PackedTower, hard_priority, unpack_route
 from .lightq_sample import KEYS, verify_records
+from .paths import OUTPUT_DIR, REPLAY_DIR
 
 
 class Necropolis(PackedTower):
@@ -78,13 +79,13 @@ def run(tower, first_seconds, first_width, improve_seconds, width):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--entry", type=Path, default=Path("LIGHTQ_HARD_ROUTE.json"))
+    parser.add_argument("--entry", type=Path, default=REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--first-seconds", type=float, default=90)
     parser.add_argument("--first-width", type=int, default=1500)
     parser.add_argument("--improve-seconds", type=float, default=60)
     parser.add_argument("--width", type=int, default=2500)
-    parser.add_argument("--output", type=Path, default=Path("LIGHTQ_NECROPOLIS_RESULT.json"))
+    parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     tower = Necropolis(load_entry(args.entry))
     if args.replay:
@@ -92,8 +93,12 @@ def main():
         print(verify_records(tower, document["回放"]))
     else:
         result = run(tower, args.first_seconds, args.first_width, args.improve_seconds, args.width)
-        args.output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+"\n",
-                               encoding="utf-8")
+        output = args.output
+        if output is None:
+            OUTPUT_DIR.mkdir(exist_ok=True)
+            output = OUTPUT_DIR / "LIGHTQ_NECROPOLIS_RESULT.json"
+        output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+"\n",
+                          encoding="utf-8")
 
 
 if __name__ == "__main__":
