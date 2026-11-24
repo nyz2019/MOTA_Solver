@@ -41,9 +41,10 @@
 ## 复现
 
 ```powershell
-python -B -m mota.lightq_experiment solve --seconds 90 --output LIGHTQ_PIPELINE_ROUTE.json
-python -B -m mota.lightq_experiment compare --seconds 40 --output LIGHTQ_COMPARISON.json
-python -B -m mota.lightq_sample --replay LIGHTQ_PIPELINE_ROUTE.json
+mkdir -p outputs
+python -B -m mota.lightq_experiment solve --seconds 90 --output outputs/LIGHTQ_PIPELINE_ROUTE.json
+python -B -m mota.lightq_experiment compare --seconds 40 --output outputs/LIGHTQ_COMPARISON.json
+python -B -m mota.lightq_sample --replay outputs/LIGHTQ_PIPELINE_ROUTE.json
 ```
 
-[自动求解的完整回放](LIGHTQ_PIPELINE_ROUTE.json) · [原始对照记录](LIGHTQ_COMPARISON.json)
+[自动求解的完整回放](../../benchmarks/replays/LIGHTQ_PIPELINE_ROUTE.json) · [原始对照记录](../../benchmarks/replays/LIGHTQ_COMPARISON.json)

@@ -6,7 +6,7 @@
 - 普通路线有 667 次步行输入和 147 次事件接触。最低 22 HP，出现在第 76 个事件之后。出塔抵达 Map013 (12,13)，剩 **49 HP、14 攻、12 防、20 魔防**，经验余额 28。击杀总经验为 88，两次进阶分别消耗 20 和 40。
 - 第 48、114 个事件之后发生两次进阶。第 147 个事件前有 905 HP，普通难度下预计头目扣 856 HP。首批实机比对可从第 6 个事件第一次战斗、第 48 个事件第一次进阶和第 50 个事件前的第一次上楼开始。
 - 困难难度已试多组束宽与开门组合，在已试预算内未找到可行解。普通路线是可回放的候选解，尚待实机比对引擎结算。简单难度另有一份模型回放成功的路线，仍满足全清与全部宝石，出塔 362 HP。
-- Python 回放校验命令为 `python -B -m mota.lightq_sample --replay LIGHTQ_NORMAL_ROUTE.json`。要重新搜索可运行 `python -B -m mota.lightq_sample --difficulty normal --width 600`。搜索先用忽略战损的门组合筛选，再做保留具体触发起点的有预算搜索。147 个事件的导出记录包含所有楼梯踏入点及实际落点。
+- Python 回放校验命令为 `python -B -m mota.lightq_sample --replay benchmarks/replays/LIGHTQ_NORMAL_ROUTE.json`。要重新搜索可运行 `python -B -m mota.lightq_sample --difficulty normal --width 600`。搜索先用忽略战损的门组合筛选，再做保留具体触发起点的有预算搜索。147 个事件的导出记录包含所有楼梯踏入点及实际落点。
 
 ## 按顺序操作
 

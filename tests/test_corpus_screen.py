@@ -1,12 +1,14 @@
-from pathlib import Path
 import json
 import unittest
 
 from mota.corpus_screen import classify_tower, screen_rmxp_tower
+from mota.paths import OUTPUT_DIR, resolve_corpus_root
 
 
-ROOT = Path(__file__).resolve().parents[1]
-CORPUS_ROOT = ROOT / "魔塔大集合" / "魔塔大集合2019"
+CORPUS_ROOT = resolve_corpus_root()
+require_legacy_corpus = unittest.skipUnless(
+    CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present"
+)
 
 
 def _base_rec(**overrides):
@@ -88,6 +90,7 @@ class CorpusScreenTests(unittest.TestCase):
         ):
             self.assertEqual(classify_tower(_base_rec(**bad))[0], "D_dynamic_or_custom")
 
+    @require_legacy_corpus
     def test_known_sample_towers_classification(self):
         rel_forest = r"已知作者的魔塔\641_6700417 - 生命之林"
         rec_forest = screen_rmxp_tower(str(CORPUS_ROOT / rel_forest), rel_forest, "known_author")
@@ -120,7 +123,7 @@ class CorpusScreenTests(unittest.TestCase):
 
         # Verify a concrete S0_pure_static candidate directly
         s0_rel = r"已知作者的魔塔\笑傲魔塔 - 狩猎：百怪之塔"
-        catalog_path = ROOT / "CORPUS_SCREEN_CATALOG.json"
+        catalog_path = OUTPUT_DIR / "CORPUS_SCREEN_CATALOG.json"
         if catalog_path.exists():
             cat = json.loads(catalog_path.read_text(encoding="utf-8"))
             s0_items = [r for r in cat["towers"] if r["tier"] == "S0_pure_static" and r["has_ending"]]

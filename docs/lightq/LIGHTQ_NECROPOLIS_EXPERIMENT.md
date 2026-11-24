@@ -29,7 +29,8 @@
 ## 复现
 
 ```powershell
-python -B -m mota.lightq_experiment compare-extra --seconds 40 --output LIGHTQ_EXTRA_DOOR.json
-python -B -m mota.lightq_necropolis --first-width 1500 --first-seconds 95 --improve-seconds 60 --output LIGHTQ_NECROPOLIS_RESULT.json
+mkdir -p outputs
+python -B -m mota.lightq_experiment compare-extra --seconds 40 --output outputs/LIGHTQ_EXTRA_DOOR.json
+python -B -m mota.lightq_necropolis --first-width 1500 --first-seconds 95 --improve-seconds 60 --output outputs/LIGHTQ_NECROPOLIS_RESULT.json
 python -B -m unittest discover -s tests
 ```

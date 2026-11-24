@@ -10,6 +10,7 @@ import re
 from time import perf_counter
 import zlib
 
+from .paths import OUTPUT_DIR, REPORTS_DIR
 from .rgss import load, script_source, string
 
 
@@ -938,14 +939,18 @@ def screen_corpus(root, json_out=None, report_out=None, workers=None):
     }
 
     if json_out is not None:
-        Path(json_out).write_text(
+        json_path = Path(json_out)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(
             json.dumps({"summary": summary, "towers": catalog}, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
 
     if report_out is not None:
         md = generate_report(summary, catalog)
-        Path(report_out).write_text(md, encoding="utf-8")
+        report_path = Path(report_out)
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(md, encoding="utf-8")
 
     return summary, catalog
 
@@ -1084,8 +1089,8 @@ def generate_report(summary, catalog):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path("魔塔大集合/魔塔大集合2019"))
-    parser.add_argument("--json", type=Path, default=Path("CORPUS_SCREEN_CATALOG.json"))
-    parser.add_argument("--report", type=Path, default=Path("CORPUS_SCREEN_REPORT.md"))
+    parser.add_argument("--json", type=Path, default=OUTPUT_DIR / "CORPUS_SCREEN_CATALOG.json")
+    parser.add_argument("--report", type=Path, default=REPORTS_DIR / "CORPUS_SCREEN_REPORT.md")
     parser.add_argument("--workers", type=int, default=12)
     args = parser.parse_args()
 

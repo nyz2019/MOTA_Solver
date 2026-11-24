@@ -9,6 +9,7 @@ from time import perf_counter
 from .adapters import load_lightq_necropolis, load_lightq_tip, load_rmxp_7630
 from .corpus_screen import discover_corpus, screen_rmxp_tower
 from .ir import UnsupportedTowerError
+from .paths import OUTPUT_DIR, REPLAY_DIR, REPORTS_DIR
 from .static_solver import TowerAnalysis, solve_tower, validate_tower_health
 
 
@@ -109,7 +110,7 @@ def _run_lightq_suite(solve_necro=True):
     """Run Unified-IR Tip Hard & Necropolis Hard verification (exact baseline parity)."""
     lightq_rows = []
     tip_ir = load_lightq_tip(difficulty="hard", objective="full_clear")
-    tip_ref_route = json.loads(Path("LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
+    tip_ref_route = json.loads((REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
     tip_ref_final, _, _ = tip_ir.verify_records(tip_ref_route)
     t0 = perf_counter()
     tip_sol, _ = solve_tower(tip_ir, seconds=60.0, width=600)
@@ -139,8 +140,8 @@ def _run_lightq_suite(solve_necro=True):
             "seconds": round(tip_dt, 2),
         })
 
-    necro_ir = load_lightq_necropolis(Path("LIGHTQ_HARD_ROUTE.json"), objective="full_clear")
-    necro_ref_route = json.loads(Path("LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig"))["回放"]
+    necro_ir = load_lightq_necropolis(REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json", objective="full_clear")
+    necro_ref_route = json.loads((REPLAY_DIR / "LIGHTQ_NECROPOLIS_SOLVED.json").read_text(encoding="utf-8-sig"))["回放"]
     necro_ref_final, necro_ref_counts, _ = necro_ir.verify_records(necro_ref_route)
     if solve_necro:
         t0 = perf_counter()
@@ -314,8 +315,8 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
 
 def run_benchmark(
     corpus_root=DEFAULT_ROOT,
-    catalog_path=Path("CORPUS_SCREEN_CATALOG.json"),
-    report_path=Path("S0_BENCHMARK_REPORT.md"),
+    catalog_path=OUTPUT_DIR / "CORPUS_SCREEN_CATALOG.json",
+    report_path=REPORTS_DIR / "S0_BENCHMARK_REPORT.md",
     seconds_per_s0=15.0,
     width_s0=400,
     solve_necro=True,
@@ -354,14 +355,16 @@ def run_benchmark(
 
     md = _render_report(lightq_rows, s0_results)
     if report_path is not None:
-        Path(report_path).write_text(md, encoding="utf-8")
+        out_path = Path(report_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(md, encoding="utf-8")
     return lightq_rows, s0_results
 
 
 def run_shop_benchmark(
     corpus_root=DEFAULT_ROOT,
-    catalog_path=Path("CORPUS_SCREEN_CATALOG.json"),
-    report_path=Path("SHOP_BENCHMARK_REPORT.md"),
+    catalog_path=OUTPUT_DIR / "CORPUS_SCREEN_CATALOG.json",
+    report_path=REPORTS_DIR / "SHOP_BENCHMARK_REPORT.md",
     seconds_per_tower=15.0,
     width=300,
     solve_necro=True,
@@ -429,7 +432,9 @@ def run_shop_benchmark(
 
     md = _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows)
     if report_path is not None:
-        Path(report_path).write_text(md, encoding="utf-8")
+        out_path = Path(report_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(md, encoding="utf-8")
     return lightq_rows, s0_shop_rows, s1_shop_rows
 
 
@@ -572,8 +577,8 @@ def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=DEFAULT_ROOT)
-    parser.add_argument("--catalog", type=Path, default=Path("CORPUS_SCREEN_CATALOG.json"))
-    parser.add_argument("--report", type=Path, default=Path("S0_BENCHMARK_REPORT.md"))
+    parser.add_argument("--catalog", type=Path, default=OUTPUT_DIR / "CORPUS_SCREEN_CATALOG.json")
+    parser.add_argument("--report", type=Path, default=REPORTS_DIR / "S0_BENCHMARK_REPORT.md")
     parser.add_argument("--shop-report", type=Path, default=None)
     parser.add_argument("--seconds", type=float, default=15.0)
     parser.add_argument("--width", type=int, default=400)

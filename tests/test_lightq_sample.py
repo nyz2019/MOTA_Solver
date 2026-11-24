@@ -1,18 +1,23 @@
 import json
 from dataclasses import replace
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-from mota.lightq_sample import SearchExpired, State, Tower, solve, verify_records
+from mota.lightq_sample import DATA, SearchExpired, State, Tower, solve, verify_records
 from mota.lightq_hard import ExitHPBound, PackedTower, unpack_route
 from mota.lightq_necropolis import Necropolis, load_entry
+from mota.paths import REPLAY_DIR
+
+
+require_lightq = unittest.skipUnless(
+    (DATA / "Tileset.rxdata").is_file(), "optional LightQ data unavailable"
+)
 
 
 class LightQSampleTests(unittest.TestCase):
+    @require_lightq
     def test_necropolis_uses_the_previous_exit_and_distinct_stairs(self):
-        root = Path(__file__).resolve().parents[1]
-        tower = Necropolis(load_entry(root / "LIGHTQ_HARD_ROUTE.json"))
+        tower = Necropolis(load_entry(REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json"))
         self.assertEqual(tower.initial, State((13, 12, 13), 88, 14, 12, 20, 28, 2,
                                               (0, 0, 0, 0)))
         for x, y in ((6, 7), (12, 1), (18, 7)):
@@ -29,9 +34,9 @@ class LightQSampleTests(unittest.TestCase):
         opened = tower.resolve(picked, door, (15, 12, 7))
         self.assertEqual((opened.at, opened.keys), ((15, 12, 7), (0, 0, 0, 0)))
 
+    @require_lightq
     def test_necropolis_final_floor_survival_threshold_after_full_clear(self):
-        root = Path(__file__).resolve().parents[1]
-        tower = Necropolis(load_entry(root / "LIGHTQ_HARD_ROUTE.json"))
+        tower = Necropolis(load_entry(REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json"))
         done = sum(1 << i for i, event in enumerate(tower.events) if event.at[0] < 15)
         doors = {i for i, event in enumerate(tower.events) if event.kind == "door"}
         checkpoint = State((15, 12, 7), 2364, 43, 38, 50, 90, 3, (1, 1, 1, 0), done)
@@ -90,6 +95,7 @@ class LightQSampleTests(unittest.TestCase):
         best, _ = solve(tower, 20, {0, 1}, on_solution=lambda node: False)
         self.assertEqual(best.state.hp, 88)
 
+    @require_lightq
     def test_promotion_consumes_current_threshold(self):
         tower = Tower()
         index = next(i for i, e in enumerate(tower.events)
@@ -101,18 +107,18 @@ class LightQSampleTests(unittest.TestCase):
         self.assertEqual((second.xp, second.rank, second.attack, second.defense, second.ward),
                          (0, 2, 22, 2, 5))
 
+    @require_lightq
     def test_exported_normal_route(self):
-        root = Path(__file__).resolve().parents[1]
-        data = json.loads((root / "LIGHTQ_NORMAL_ROUTE.json").read_text(encoding="utf-8-sig"))
+        data = json.loads((REPLAY_DIR / "LIGHTQ_NORMAL_ROUTE.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(data["难度"], "普通")
         final, counts, minimum = verify_records(Tower(difficulty="normal"), data["回放"])
         self.assertEqual(counts, {"monster": 59, "stat": 24})
         self.assertEqual((final.at, final.hp, final.xp, final.rank, minimum),
                          ((13, 12, 13), 49, 28, 2, 22))
 
+    @require_lightq
     def test_exported_hard_route_and_packed_walk_graph(self):
-        root = Path(__file__).resolve().parents[1]
-        data = json.loads((root / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))
+        data = json.loads((REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))
         self.assertEqual(data["难度"], "困难")
         tower = PackedTower()
         final, counts, minimum = verify_records(tower, data["回放"])

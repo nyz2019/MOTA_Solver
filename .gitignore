@@ -6,3 +6,7 @@ __pycache__/
 .pytest_cache/
 *.tmp
 CORPUS_SCREEN_CATALOG.json
+/outputs/
+
+# Local source downloads and generated trajectories.
+/datasets/local/

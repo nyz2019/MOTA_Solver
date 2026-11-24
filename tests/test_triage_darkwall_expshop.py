@@ -14,10 +14,11 @@ from mota.corpus_screen import (
 )
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
 from mota.lightq_sample import Node
+from mota.paths import resolve_corpus_root
 from mota.rgss import load
 
 
-CORPUS_ROOT = Path(__file__).resolve().parents[1] / "魔塔大集合" / "魔塔大集合2019"
+CORPUS_ROOT = resolve_corpus_root()
 KNOWN = Path("已知作者的魔塔")
 UNKNOWN = Path("未知作者的魔塔")
 XIAOMING = KNOWN / "挖出兔宝宝 - 拯救小明"
@@ -178,7 +179,7 @@ class StaticTriageTests(unittest.TestCase):
             self.assertNotEqual(original, fingerprint(toll, changed))
 
 
-@unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+@unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
 class CorpusTriageTests(unittest.TestCase):
     def test_gimmick_and_custom_combat_triage(self):
         for rel, flag in (

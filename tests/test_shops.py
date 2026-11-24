@@ -1,13 +1,15 @@
 import unittest
-from pathlib import Path
 
 from mota.adapters import load_rmxp_7630
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.paths import resolve_corpus_root
 from mota.static_solver import TowerAnalysis, solve_tower
 
 
-ROOT = Path(__file__).resolve().parents[1]
-CORPUS_ROOT = ROOT / "魔塔大集合" / "魔塔大集合2019"
+CORPUS_ROOT = resolve_corpus_root()
+require_legacy_corpus = unittest.skipUnless(
+    CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present"
+)
 
 
 class GoldShopTests(unittest.TestCase):
@@ -259,17 +261,17 @@ class GoldShopTests(unittest.TestCase):
         self.assertGreater(minimum, 0)
         self.assertEqual(counts["shop"], 1)
 
-    @unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+    @require_legacy_corpus
     def test_real_corpus_gold_shop_towers_verified(self):
         # 1) 雪莲魔塔 quit prompt M11 E10 (353 inside choice 102) must NOT become a blocking goal
-        xl_ir, xl_audit = load_rmxp_7630(CORPUS_ROOT / r"未知作者的魔塔\雪莲魔塔", objective="auto")
+        xl_ir, xl_audit = load_rmxp_7630(CORPUS_ROOT / "未知作者的魔塔/雪莲魔塔", objective="auto")
         self.assertEqual(xl_audit["shops_parsed"], 2)
         self.assertEqual(xl_audit["ignored_shops"], 0)
         self.assertEqual(xl_ir.boss_at, (18, 12, 2))
         self.assertIn((11, 7, 10), xl_ir.cells)
 
         # 2) S0 fixed gold shop: 加文斯利 - 杂鱼魔塔
-        zy_ir, zy_audit = load_rmxp_7630(CORPUS_ROOT / r"已知作者的魔塔\加文斯利 - 杂鱼魔塔", objective="auto")
+        zy_ir, zy_audit = load_rmxp_7630(CORPUS_ROOT / "已知作者的魔塔/加文斯利 - 杂鱼魔塔", objective="auto")
         self.assertEqual(zy_audit["shops_parsed"], 1)
         self.assertEqual(zy_audit["ignored_shops"], 0)
         zy_sol, _ = solve_tower(zy_ir, seconds=10.0, width=250)
@@ -282,7 +284,7 @@ class GoldShopTests(unittest.TestCase):
         self.assertTrue(all(r.get("HP变化", 0) == 0 for r in zy_rec if r["类别"] == "shop"))
 
         # 3) S1 CE 14 quadratic gold shop: 魔界迷踪1.1
-        mj_ir, mj_audit = load_rmxp_7630(CORPUS_ROOT / r"未知作者的魔塔\魔界迷踪1.1", objective="auto")
+        mj_ir, mj_audit = load_rmxp_7630(CORPUS_ROOT / "未知作者的魔塔/魔界迷踪1.1", objective="auto")
         self.assertEqual(mj_audit["shops_parsed"], 1)
         self.assertEqual(mj_audit["ignored_shops"], 0)
         self.assertEqual(mj_ir.shops[0].pricing[0], "quadratic")
@@ -295,7 +297,7 @@ class GoldShopTests(unittest.TestCase):
         self.assertEqual(mj_cnt["shop"], 2)
 
         # 4) S1 fixed shop: 地獄魔魂 - 诡计魔塔（陷阱魔塔）
-        gj_ir, gj_audit = load_rmxp_7630(CORPUS_ROOT / r"已知作者的魔塔\地獄魔魂 - 诡计魔塔（陷阱魔塔）", objective="auto")
+        gj_ir, gj_audit = load_rmxp_7630(CORPUS_ROOT / "已知作者的魔塔/地獄魔魂 - 诡计魔塔（陷阱魔塔）", objective="auto")
         self.assertEqual(gj_audit["shops_parsed"], 1)
         self.assertEqual(gj_audit["ignored_shops"], 0)
         gj_sol, _ = solve_tower(gj_ir, seconds=5.0, width=150)

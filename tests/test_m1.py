@@ -1,7 +1,7 @@
 import unittest
 
 from mota.demo import replay
-from mota.maps import opening, read_world
+from mota.maps import DEFAULT_DATA, opening, read_world
 from mota.model import Action, Enemy, Event, Floor, Hero, Shop, State, World
 from mota.simulator import Simulator
 
@@ -204,6 +204,7 @@ class Actions(unittest.TestCase):
         self.run_action(sim,s,"interact","right","unsupported")
 
 
+@unittest.skipUnless((DEFAULT_DATA / "Tilesets.rxdata").is_file(), "optional 炒鸡蛋魔塔 data unavailable")
 class RealGame(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
