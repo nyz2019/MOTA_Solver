@@ -21,10 +21,21 @@ python3 -B -m mota.datasets build --offline
 
 每行 JSON 包含以下字段。
 
-- `work` 对应作品 ID、固定版本、来源仓库和划分。可用作品 ID 回查 `sources.json` 并从相同源文件恢复地图输入。
+- `work` 对应作品 ID、固定版本、来源和划分。来源可记为仓库 `repository` 或发布页 `source_url`。可用作品 ID 回查 `sources.json` 并从相同源文件恢复地图输入。
 - `tower` 包含案例范围、起始状态、目标事件和终止位置。游戏直接弹出胜利状态时，终止位置可以是 IR 的哨兵坐标。
 - `label` 包含通关及最低 HP、终局金币、事件统计和路线。路线沿用 Replay Oracle 的字段名。每条记录包含步行列表、接触方向、事件坐标和结算状态，商店记录还包含选项索引。
 - `search` 记录搜索时间预算和束宽。
+
+## 基准评测
+
+```bash
+python3 -B -m mota.datasets benchmark --offline
+python3 -B -m mota.datasets benchmark --offline --suite regression
+```
+
+用例集合在 `sources.json` 的 `benchmark_suites` 中按作品 ID 声明。默认的 `basic` 用三层《MagicTowerGame》评测完整通关，`regression` 用五条 Mosaico 开局检查点做回归。与 `build` 一样可以用 `--seconds` 和 `--width` 指定每个用例的搜索时间预算和束宽，默认分别为 15 秒和 400。
+
+报告以 JSON 写到标准输出，可重定向到文件。每个用例包含作品版本、划分、目标、状态、终局 HP、最低 HP 和耗时。耗时包含求解和回放，源文件下载及解析在计时前完成。`verified` 表示路线达成目标并通过回放，`unsolved` 表示预算内没有找到完整路线，`replay_error` 表示求解器返回的路线未通过回放。所有用例均通过时退出码为 0，否则为 1。
 
 ## 经典版本与 H5 取样
 
@@ -43,7 +54,9 @@ python3 -B -m mota.datasets fetch-candidates --source classic-50 --offline
 | OneStepToHell | H5 全局配置、怪物表、前五层 | 支持 H5 事件语义后验证通关或明确的楼层目标 | [FishieJ/OneStepToHell](https://github.com/FishieJ/OneStepToHell/tree/6f6a2305a2d08a3cc13b01181c60b43dcacfc945) |
 | xphost008 自制魔塔 | 关卡配置与许可证 | 部分楼层是占位，特殊门和伤害取整需单独适配 | [xphost008/magic-tower](https://github.com/xphost008/magic-tower/tree/3445fb58a5756a7416ca9f27734d258be53de2b1) |
 
-H5 专站有直链时，可以逐部取地图和规则文件，并固定文件哈希。当前云机请求专站直链和百度魔塔吧均被网络代理拦截。经典 50 层已从公开镜像取得静态地图，镜像的来源清单记录了原站校对路径。[H5 经典 50 层楼层直链](https://h5mota.com/games/51/project/floors/MT1.js) · [百度魔塔吧](https://tieba.baidu.com/f?kw=%E9%AD%94%E5%A1%94) · [新新魔塔战斗规则研究](https://github.com/foolishking2/xinxin_damage)
+对 H5 直链或贴吧发布的作品，可在单个文件项中用 `url` 指定 HTTPS 下载地址。`path` 仍指缓存内的相对路径，`sha256` 固定文件内容。作品级 `source_url` 可记录作者发布页，取得文件后可用 `fetch-candidates --offline` 校验缓存。规则审计和路线验算完成后，才将作品加入 `sources.json`。
+
+《5层小塔》《小加点练习小塔》和贴吧参赛作品《万圣夜狂想曲——恶魔舞会》是待取样候选。当前云机请求 H5 和百度魔塔吧返回 HTTP 403。经典 50 层已从公开镜像取得静态地图，镜像的来源清单记录了原站校对路径。[H5《5层小塔》游戏直链](https://h5mota.com/games/wucengxiaota/) · [H5《小加点练习小塔》发布页](https://h5mota.com/tower/?name=jd) · [贴吧发布目录](https://tieba.baidu.com/f/good?cid=0&ie=utf-8&kw=%E9%AD%94%E5%A1%94&pn=150) · [H5 经典 50 层楼层直链](https://h5mota.com/games/51/project/floors/MT1.js) · [新新魔塔战斗规则研究](https://github.com/foolishking2/xinxin_damage)
 
 ### 星穹塔原生回放
 

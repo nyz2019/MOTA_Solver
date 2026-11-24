@@ -10,6 +10,7 @@
 python3 -B -m unittest discover -s tests -v
 python3 -B -m mota.datasets list
 python3 -B -m mota.datasets build
+python3 -B -m mota.datasets benchmark --offline
 ```
 
 数据构建首次使用网络下载固定版本的源文件并校验 SHA-256。默认输出为 `datasets/local/trajectories.jsonl`。缓存齐备后，可运行 `python3 -B -m mota.datasets build --offline`。单独验算一部作品可加 `--source mosaico` 或 `--source gaodebuchou`。
@@ -19,7 +20,7 @@ python3 -B -m mota.datasets build
 ```text
 mota/
   adapters/        已审计的 LightQ 和 RMXP 7630 转换器
-  datasets/        玩家作品导入与训练数据构建
+  datasets/        玩家作品导入、训练数据构建与基准评测
   ir.py            静态地图、事件、商店及回放验算
   static_solver.py 静态路线搜索
   simulator.py     原子动作模拟
@@ -38,6 +39,15 @@ docs/
 初始版本覆盖两部玩家自制作品。五条 Mosaico 开局路线用于训练，三层《MagicTowerGame》的完整通关路线作为独立评测。每条记录带作品版本、起始状态、目标和可验算的行动序列。五条 Mosaico 路线共享开局，属于同一部作品。这个规模适合验证数据管线或做求解器回归。
 
 运行 `python3 -B -m mota.datasets fetch-candidates` 可下载经典 24 层、经典 50 层、新新魔塔、H5 作品和《星穹塔》等候选样例，复现细节见[数据集说明](datasets/README.md)。
+
+## 开发计划与 TODO
+
+用同一个基准入口运行不同用例集合。作品适配器负责将原作地图和规则转换为 IR，求解器搜索路线，Replay Oracle 逐步验算。按作品划分训练和评测，完整通关和开局检查点分别报告。
+
+- [x] **基础基准**以三层《MagicTowerGame》做完整通关评测，用 `--suite regression` 运行 Mosaico 的五条开局回归。报告搜索预算、回放结果、终局 HP、最低 HP 和耗时。[运行方式与报告字段](datasets/README.md#基准评测)
+- [x] **直链下载**支持为候选文件指定 HTTPS 直链和 SHA-256，文件可缓存到 `datasets/local/` 并离线校验。
+- [ ] **新作品收录**优先从 H5 公开直链或百度贴吧作者发布帖选规则较少的玩家作品。固定来源、版本和授权，核对战斗、道具、楼梯和胜利条件，路线通过 Replay Oracle 后再加入测试集。云环境请求原站暂时返回 HTTP 403，候选出处已记在[数据集说明](datasets/README.md#经典版本与-h5-取样)。
+- [ ] **进阶基准**先用现有 IR 覆盖额外的确定性规则，再用《星穹塔》原生回放对照灼域、主动传送和消耗品。逐项扩展需要的新状态和动作，验算通过后加入进阶用例。
 
 ## 分析自己的 RMXP 数据
 

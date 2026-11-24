@@ -1,4 +1,4 @@
-"""Fetch pinned source data and export verified solver trajectories."""
+"""Fetch pinned source data, export trajectories, and benchmark the solver."""
 import argparse
 import hashlib
 from dataclasses import asdict
@@ -7,11 +7,12 @@ import json
 import math
 from pathlib import Path, PurePosixPath
 from tempfile import NamedTemporaryFile
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from urllib.request import urlopen
 
 from ..paths import PROJECT_ROOT
 from ..static_solver import solve_tower
+from .benchmark import run_benchmark
 
 
 MANIFEST = PROJECT_ROOT / "datasets" / "sources.json"
@@ -51,10 +52,16 @@ def cached_file(work, entry, root, *, offline=False):
             raise ValueError(f"SHA-256 mismatch for {path}")
         raise FileNotFoundError(f"Missing cached source {path}")
 
-    url = (
-        f"https://raw.githubusercontent.com/{work['repository']}/"
-        f"{work['revision']}/{quote(relative.as_posix())}"
-    )
+    if "url" in entry:
+        url = entry["url"]
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise ValueError(f"Expected an HTTPS source URL for {relative}")
+    else:
+        url = (
+            f"https://raw.githubusercontent.com/{work['repository']}/"
+            f"{work['revision']}/{quote(relative.as_posix())}"
+        )
     with urlopen(url, timeout=30) as response:
         content = response.read(MAX_SOURCE_BYTES + 1)
     if len(content) > MAX_SOURCE_BYTES:
@@ -78,9 +85,12 @@ def build_record(work, tower, *, seconds, width):
         ]
         route.append(fields)
     final, counts, lowest = tower.verify_records(route)
+    source_fields = tuple(name for name in ("repository", "source_url") if name in work)
+    if not source_fields:
+        raise ValueError(f"Missing source for {work['id']}")
     return {
         "schema_version": 1,
-        "work": {name: work[name] for name in ("id", "title", "repository", "revision", "license", "split")},
+        "work": {name: work[name] for name in ("id", "title", *source_fields, "revision", "license", "split")},
         "tower": {
             "id": tower.name,
             "scope": tower.metadata.get("scope", "full_tower"),
@@ -101,8 +111,7 @@ def build_record(work, tower, *, seconds, width):
     }
 
 
-def build_dataset(works, output, cache, *, seconds, width, offline=False):
-    records = []
+def _iter_towers(works, cache, *, offline):
     for work in works:
         root = cache / work["id"] / work["revision"]
         for entry in work["files"]:
@@ -114,7 +123,15 @@ def build_dataset(works, output, cache, *, seconds, width, offline=False):
             towers = tuple(adapter.load_towers(root))
         if not towers:
             raise ValueError(f"No supported cases for {work['id']}")
-        records.extend(build_record(work, tower, seconds=seconds, width=width) for tower in towers)
+        for tower in towers:
+            yield work, tower
+
+
+def build_dataset(works, output, cache, *, seconds, width, offline=False):
+    records = [
+        build_record(work, tower, seconds=seconds, width=width)
+        for work, tower in _iter_towers(works, cache, offline=offline)
+    ]
     if not records:
         raise ValueError("No dataset records selected")
     encoded = "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
@@ -122,10 +139,19 @@ def build_dataset(works, output, cache, *, seconds, width, offline=False):
     return records
 
 
-def _add_fetch_arguments(parser, cache):
-    parser.add_argument("--source", action="append", metavar="ID", help="Select a work (repeatable)")
+def _add_cache_arguments(parser, cache):
     parser.add_argument("--cache", type=Path, default=cache)
     parser.add_argument("--offline", action="store_true", help="Verify locally cached files")
+
+
+def _add_fetch_arguments(parser, cache):
+    parser.add_argument("--source", action="append", metavar="ID", help="Select a work (repeatable)")
+    _add_cache_arguments(parser, cache)
+
+
+def _add_search_arguments(parser):
+    parser.add_argument("--seconds", type=float, default=15)
+    parser.add_argument("--width", type=int, default=400)
 
 
 def main(argv=None):
@@ -135,26 +161,37 @@ def main(argv=None):
     build = subcommands.add_parser("build", help="Export verified routes as UTF-8 JSON Lines")
     _add_fetch_arguments(build, OUTPUT_DIR / "cache")
     build.add_argument("--output", type=Path, default=OUTPUT_DIR / "trajectories.jsonl")
-    build.add_argument("--seconds", type=float, default=15)
-    build.add_argument("--width", type=int, default=400)
+    _add_search_arguments(build)
+    benchmark = subcommands.add_parser("benchmark", help="Run a player-work suite and print a JSON report")
+    _add_cache_arguments(benchmark, OUTPUT_DIR / "cache")
+    _add_search_arguments(benchmark)
+    benchmark.add_argument("--suite", default="basic", help="Suite from sources.json (default: basic)")
     fetch = subcommands.add_parser("fetch-candidates", help="Download pinned candidate files for research")
     _add_fetch_arguments(fetch, OUTPUT_DIR / "candidates")
     args = parser.parse_args(argv)
 
     fetching = args.command == "fetch-candidates"
-    manifest = CANDIDATE_MANIFEST if fetching else MANIFEST
-    works = json.loads(manifest.read_text(encoding="utf-8"))["works"]
+    manifest_path = CANDIDATE_MANIFEST if fetching else MANIFEST
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    works = manifest["works"]
     if args.command == "list":
         for work in works:
             print(f"{work['id']}\t{work['split']}\t{work['license']}\t{work['title']}")
         return
-    command = fetch if fetching else build
+    command = {"fetch-candidates": fetch, "build": build, "benchmark": benchmark}[args.command]
+    if args.command == "benchmark":
+        suites = manifest["benchmark_suites"]
+        if args.suite not in suites:
+            benchmark.error(f"unknown suite {args.suite!r}; choose from {', '.join(suites)}")
+        sources = suites[args.suite]
+    else:
+        sources = args.source
     by_id = {work["id"]: work for work in works}
-    if args.source:
-        unknown = sorted(set(args.source) - by_id.keys())
+    if sources is not None:
+        unknown = sorted(set(sources) - by_id.keys())
         if unknown:
             command.error(f"unknown source: {', '.join(unknown)}")
-        works = [by_id[source] for source in dict.fromkeys(args.source)]
+        works = [by_id[source] for source in dict.fromkeys(sources)]
 
     try:
         if fetching:
@@ -164,7 +201,14 @@ def main(argv=None):
             print(f"Verified candidate files for {len(works)} works under {args.cache}")
             return
         if not math.isfinite(args.seconds) or args.seconds <= 0 or args.width < 1:
-            build.error("--seconds and --width must be positive")
+            command.error("--seconds and --width must be positive")
+        if args.command == "benchmark":
+            towers = _iter_towers(works, args.cache, offline=args.offline)
+            report = run_benchmark(args.suite, towers, seconds=args.seconds, width=args.width)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            if report["summary"]["verified"] < report["summary"]["cases"]:
+                benchmark.exit(1)
+            return
         records = build_dataset(
             works, args.output, args.cache, seconds=args.seconds, width=args.width, offline=args.offline,
         )
