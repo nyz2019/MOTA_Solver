@@ -1,0 +1,8 @@
+光明崎岖第二公测版/
+炒鸡蛋魔塔/
+魔塔大集合/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.tmp
+CORPUS_SCREEN_CATALOG.json

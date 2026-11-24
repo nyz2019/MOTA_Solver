@@ -1,0 +1,1001 @@
+"""Three-stage automated screening pipeline for Magic Tower corpora (RMXP & siblings)."""
+import argparse
+from collections import Counter, deque
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict, dataclass
+import json
+import os
+from pathlib import Path
+import re
+from time import perf_counter
+
+from .rgss import load, script_source, string
+
+
+SKIP_CATEGORIES = frozenset({"字体", "魔塔素材", "魔塔软件", "魔塔脚本"})
+
+CATEGORY_MAP = {
+    "已知作者的魔塔": "known_author",
+    "未知作者的魔塔": "unknown_author",
+    "比赛用过的魔塔": "contest",
+    "魔塔样板": "template",
+    "flash魔塔及其衍生版本": "flash",
+    "手机魔塔": "mobile",
+}
+
+CORE_STATIC_TRAITS = frozenset({"先攻", "魔攻", "连击", "坚固"})
+EXTENDED_STATIC_TRAITS = frozenset({
+    "破甲", "反击", "净化", "模仿", "吸血", "自爆", "退化", "重剑", "屠龙", "神圣", "魔防",
+})
+
+STANDARD_KEY_NAMES = frozenset({"黄钥匙", "蓝钥匙", "红钥匙", "绿钥匙"})
+KEY_SHORT_COLORS = {"黄": "黄钥匙", "蓝": "蓝钥匙", "红": "红钥匙", "绿": "绿钥匙"}
+STANDARD_DOOR_NAMES = frozenset({"黄门", "蓝门", "红门", "绿门", "铁门"})
+OBSTACLE_KEYWORDS = ("暗墙", "暗门", "网", "岩浆", "路障", "冰")
+ENDING_KEYWORDS = ("结局", "通关", "魔王", "公主")
+
+PASSIVE_ITEM_KEYWORDS = (
+    "手册", "记录册", "传送器", "罗盘", "记事本", "帮助", "存档", "快捷", "指南", "攻略", "说明",
+    "楼层", "飞行图鉴", "图鉴", "风向标", "成就", "未达成",
+)
+SPATIAL_OR_HIGH_TOOLS = (
+    "破墙", "镐", "地震", "炸弹", "飞行", "对称飞", "任意门", "随意门",
+    "圣水", "冰冻", "万能", "大黄门", "穿墙", "跳跃", "时光", "回溯", "魔杖",
+)
+SCRATCH_MAP_KEYWORDS = ("开始地图", "魔塔样板", "空白地图", "素材", "备用", "复制", "测试", "样板")
+STANDARD_SWITCHES = frozenset({2, 9, 10, 46})
+MONSTER_NAME_RE = re.compile(r"^怪物(\d+)$")
+FLOOR_COLON_RE = re.compile(r"^(\d+)\s*[:：]\s*(-?\d+)$")
+FLOOR_V1_RE = re.compile(r"^(\d)([0-9-])(\d{2})$")
+RAND_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])rand\s*\(")
+VANILLA_RMXP_RAND_RE = re.compile(
+    r"@current_action\.speed\b|roulette\[rand|@encounter_count\b|encounter_list\.size"
+    r"|rand\(100\)\s*<\s*(?:eva|4\s*\*|second_hit)|rand\(amp|@wait_count\s*=\s*.*rand\("
+)
+BENIGN_RUBY_RE = re.compile(
+    r"^(?:\$game_variables\[2\]\s*=|\$game_screen\.|\$game_system\.|Audio\.|Graphics\.|\$game_map\.events\[@event_id\]\.erase\b|erase\b)"
+)
+
+
+@dataclass(frozen=True)
+class DiscoveredGame:
+    path: str
+    rel_path: str
+    category: str
+    engine: str
+
+
+def _resolve_case_map(directory):
+    return {e.name.lower(): Path(e.path) for e in os.scandir(directory)}
+
+
+def _detect_engine(base_dir):
+    try:
+        entries = list(os.scandir(base_dir))
+    except OSError:
+        return None
+    names = {e.name.lower(): e for e in entries}
+    data_entry = names.get("data")
+    if data_entry is not None and data_entry.is_dir():
+        try:
+            dnames = {de.name.lower() for de in os.scandir(data_entry.path)}
+        except OSError:
+            dnames = set()
+        if any(n.endswith(".rxdata") for n in dnames):
+            return "RMXP_unpacked"
+        if any(n.endswith(".rvdata") for n in dnames):
+            return "RMVX_unpacked"
+        if any(n.endswith(".rvdata2") for n in dnames):
+            return "RMVXA_unpacked"
+        if "system.json" in dnames and any(n.endswith(".json") for n in dnames):
+            return "RMMV_json"
+    for archive_name in ("game.rgssad", "game.rgss2a", "game.rgss3a"):
+        if archive_name in names:
+            return "RGSS_encrypted"
+    proj = names.get("project")
+    if proj is not None and proj.is_dir() and "index.html" in names:
+        return "HTML5_mota"
+    if any(n.endswith(".swf") for n in names):
+        return "Flash"
+    if "game.exe" in names:
+        return "Other_EXE"
+    return None
+
+
+def discover_corpus(root):
+    """Stage 1: Discover game folders and engine types while skipping asset/tool folders."""
+    root_path = Path(root)
+    rmxp_games = []
+    engine_counts = Counter()
+    category_counts = Counter()
+    all_entries = []
+
+    if not root_path.exists():
+        return rmxp_games, {"engine_counts": {}, "category_counts": {}, "total_detected": 0}
+
+    skip_dir_names = {"data", "graphics", "audio", "fonts", "save", "movies"}
+
+    for top_entry in sorted(os.scandir(root_path), key=lambda e: e.name):
+        if not top_entry.is_dir() or top_entry.name in SKIP_CATEGORIES:
+            continue
+        category = CATEGORY_MAP.get(top_entry.name, top_entry.name)
+
+        for dirpath, dirnames, _ in os.walk(top_entry.path):
+            engine = _detect_engine(dirpath)
+            if engine is not None:
+                rel_path = str(Path(dirpath).relative_to(root_path))
+                engine_counts[engine] += 1
+                category_counts[category] += 1
+                item = DiscoveredGame(dirpath, rel_path, category, engine)
+                all_entries.append(item)
+                if engine == "RMXP_unpacked" and category in ("known_author", "unknown_author", "contest"):
+                    rmxp_games.append((dirpath, rel_path, category))
+                dirnames[:] = [
+                    d for d in sorted(dirnames)
+                    if d.lower() not in skip_dir_names
+                ]
+            else:
+                dirnames.sort()
+
+    inventory = {
+        "total_detected": len(all_entries),
+        "engine_counts": dict(engine_counts.most_common()),
+        "category_counts": dict(category_counts.most_common()),
+        "rmxp_candidates": len(rmxp_games),
+    }
+    return rmxp_games, inventory
+
+
+def _detect_template_family(ce_list):
+    names = [
+        string(ce_list[i].name).strip() if (i < len(ce_list) and ce_list[i] is not None) else ""
+        for i in range(1, 8)
+    ]
+    c1 = names[0] if len(names) > 0 else ""
+    c2 = names[1] if len(names) > 1 else ""
+    c3 = names[2] if len(names) > 2 else ""
+    c4 = names[3] if len(names) > 3 else ""
+    if "战斗" in c1 and "血" in c2 and ("攻防" in c3 or "能力" in c3 or "双人" in c3):
+        if "双人" in c3:
+            return "7630_dual"
+        if "路障" in c4 or "机关" in c4 or "暗" in c4:
+            return "7630_v2"
+        if c4 == "开门":
+            return "7630_v1"
+        return "7630_other"
+    return "other_rmxp"
+
+
+def _has_rand_in_code(src):
+    for raw_line in src.splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if line and RAND_CALL_RE.search(line) and not VANILLA_RMXP_RAND_RE.search(line):
+            return True
+    return False
+
+
+def _detect_combat_rng(ce_list, scripts):
+    if len(ce_list) > 1 and ce_list[1] is not None:
+        cmd_list = getattr(ce_list[1], "list", ()) or ()
+        ruby_lines = []
+        for cmd in cmd_list:
+            if cmd.code in (355, 655) and cmd.parameters:
+                ruby_lines.append(string(cmd.parameters[0]))
+        if ruby_lines and _has_rand_in_code("\n".join(ruby_lines)):
+            return True
+
+    if not scripts:
+        return False
+    vanilla_battle_titles = frozenset({
+        "Game_Battler 2", "Game_Battler 3",
+        "Scene_Battle 1", "Scene_Battle 2", "Scene_Battle 3", "Scene_Battle 4",
+    })
+    combat_keywords = ("伤害", "战斗", "怪物", "EnemyView", "EnemyDate", "Battle", "Battler")
+    for row in scripts:
+        if not isinstance(row, list) or len(row) < 3 or not row[2]:
+            continue
+        title = string(row[1])
+        if title in vanilla_battle_titles or not any(k in title for k in combat_keywords):
+            continue
+        try:
+            src = script_source(row)
+        except Exception:
+            continue
+        if _has_rand_in_code(src):
+            return True
+    return False
+
+
+def _is_benign_ruby(blocks):
+    for line in blocks:
+        stripped = line.split("#", 1)[0].strip()
+        if not stripped:
+            continue
+        if not BENIGN_RUBY_RE.match(stripped):
+            return False
+    return True
+
+
+def _extract_ruby_blocks(cmd_list):
+    blocks = []
+    cur = []
+    for cmd in cmd_list:
+        if cmd.code == 355:
+            if cur:
+                blocks.append("\n".join(cur))
+            cur = [string(cmd.parameters[0])] if cmd.parameters else []
+        elif cmd.code == 655:
+            if cmd.parameters:
+                cur.append(string(cmd.parameters[0]))
+        else:
+            if cur:
+                blocks.append("\n".join(cur))
+                cur = []
+    if cur:
+        blocks.append("\n".join(cur))
+    return blocks
+
+
+def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
+    """Discover reachable playable floor map IDs excluding title/template scratch maps."""
+    name_by_mid = {}
+    name_to_mids = {}
+    for mid, info in sorted(minfos.items()):
+        mname = string(getattr(info, "name", "")).strip()
+        name_by_mid[mid] = mname
+        name_to_mids.setdefault(mname, []).append(mid)
+
+    start_mid = getattr(sys_obj, "start_map_id", 0) or 0
+    ce_list = ce_list or ()
+
+    def _is_scratch(mid):
+        if mid not in minfos:
+            return True
+        mname = name_by_mid[mid]
+        if mid == start_mid and ("开始" in mname or not mname):
+            return True
+        return any(kw in mname for kw in SCRATCH_MAP_KEYWORDS)
+
+    loaded_maps = {}
+
+    def _load_map(mid):
+        if mid in loaded_maps:
+            return loaded_maps[mid]
+        mp = file_map.get(f"map{mid:03d}.rxdata")
+        if mp is None:
+            loaded_maps[mid] = None
+            return None
+        try:
+            mobj = load(mp)
+        except Exception:
+            mobj = None
+        loaded_maps[mid] = mobj
+        return mobj
+
+    seeds = []
+    has_difficulty_choice = False
+    if start_mid in minfos:
+        smap = _load_map(start_mid)
+        if smap is not None and hasattr(smap, "events"):
+            checked_ce = set()
+            for ev in smap.events.values():
+                for pg in getattr(ev, "pages", ()) or ():
+                    for cmd in getattr(pg, "list", ()) or ():
+                        if cmd.code == 102:
+                            has_difficulty_choice = True
+                        elif cmd.code == 201 and cmd.parameters and cmd.parameters[0] == 0:
+                            dst = cmd.parameters[1]
+                            if dst in minfos and not _is_scratch(dst):
+                                seeds.append(dst)
+                        elif cmd.code == 117 and cmd.parameters:
+                            cid = cmd.parameters[0]
+                            if cid not in checked_ce and 0 < cid < len(ce_list) and ce_list[cid] is not None:
+                                checked_ce.add(cid)
+                                for ccmd in getattr(ce_list[cid], "list", ()) or ():
+                                    if ccmd.code == 201 and ccmd.parameters and ccmd.parameters[0] == 0:
+                                        dst = ccmd.parameters[1]
+                                        if dst in minfos and not _is_scratch(dst):
+                                            seeds.append(dst)
+
+    if not seeds:
+        if start_mid in minfos and not _is_scratch(start_mid):
+            seeds.append(start_mid)
+        elif 1 in minfos and not _is_scratch(1):
+            m1_name = name_by_mid.get(1, "")
+            if m1_name.startswith(("00", "OO")) or m1_name in ("0", "0层"):
+                seeds.append(1)
+        if not seeds:
+            for candidate_name in ("1:1", "1001"):
+                for mid in name_to_mids.get(candidate_name, ()):
+                    if not _is_scratch(mid):
+                        seeds.append(mid)
+                        break
+                if seeds:
+                    break
+        if not seeds:
+            for mid, mname in sorted(name_by_mid.items()):
+                if not _is_scratch(mid) and (FLOOR_COLON_RE.match(mname) or FLOOR_V1_RE.match(mname)):
+                    seeds.append(mid)
+                    break
+
+    visited = []
+    seen = set()
+    q = deque()
+    for s in seeds:
+        if s in minfos and s not in seen and not _is_scratch(s):
+            seen.add(s)
+            q.append(s)
+
+    while q:
+        mid = q.popleft()
+        visited.append(mid)
+        mobj = _load_map(mid)
+        if mobj is None or not hasattr(mobj, "events"):
+            continue
+        mname = name_by_mid.get(mid, "")
+        colon_match = FLOOR_COLON_RE.match(mname)
+        v1_match = FLOOR_V1_RE.match(mname) if colon_match is None else None
+        has_up_stair = False
+        has_down_stair = False
+        tower_switches = set()
+
+        for ev in mobj.events.values():
+            ename = string(getattr(ev, "name", "")).strip()
+            for pg in getattr(ev, "pages", ()) or ():
+                cmds = getattr(pg, "list", ()) or ()
+                if not any(c.code for c in cmds):
+                    continue
+                calls_ce7 = False
+                set_sw2_down = False
+                set_sw2_up = False
+                ev_tower_ids = set()
+                for cmd in cmds:
+                    if cmd.code == 201 and cmd.parameters and cmd.parameters[0] == 0:
+                        dst = cmd.parameters[1]
+                        if dst in minfos and dst not in seen and not _is_scratch(dst):
+                            seen.add(dst)
+                            q.append(dst)
+                    elif cmd.code == 117 and cmd.parameters == [7]:
+                        calls_ce7 = True
+                    elif cmd.code == 121 and len(cmd.parameters) >= 3 and cmd.parameters[0] <= 2 <= cmd.parameters[1]:
+                        if cmd.parameters[2] == 0:
+                            set_sw2_down = True
+                        else:
+                            set_sw2_up = True
+                    elif cmd.code == 122 and len(cmd.parameters) >= 5 and cmd.parameters[0] == 3 and cmd.parameters[1] == 3:
+                        if cmd.parameters[2] == 0 and cmd.parameters[3] == 0:
+                            ev_tower_ids.add(str(cmd.parameters[4]))
+
+                if calls_ce7:
+                    tower_switches.update(ev_tower_ids)
+                    if "上楼" in ename or set_sw2_up:
+                        has_up_stair = True
+                    if "下楼" in ename or set_sw2_down:
+                        has_down_stair = True
+                    if not ("上楼" in ename or "下楼" in ename or set_sw2_up or set_sw2_down):
+                        has_up_stair = True
+                        has_down_stair = True
+
+        stair_targets = []
+        if colon_match is not None:
+            t_id, fl = colon_match.group(1), int(colon_match.group(2))
+            if has_up_stair:
+                nxt = fl + 1
+                if nxt == 0:
+                    if 1 in minfos:
+                        stair_targets.append(1)
+                    stair_targets.extend(name_to_mids.get(f"{t_id}:0", ()))
+                    stair_targets.extend(name_to_mids.get(f"{t_id}:1", ()))
+                else:
+                    stair_targets.extend(name_to_mids.get(f"{t_id}:{nxt}", ()))
+            if has_down_stair:
+                prv = fl - 1
+                if prv == 0:
+                    if 1 in minfos:
+                        stair_targets.append(1)
+                    stair_targets.extend(name_to_mids.get(f"{t_id}:0", ()))
+                    stair_targets.extend(name_to_mids.get(f"{t_id}:-1", ()))
+                else:
+                    stair_targets.extend(name_to_mids.get(f"{t_id}:{prv}", ()))
+            for t_sw in tower_switches:
+                stair_targets.extend(name_to_mids.get(f"{t_sw}:1", ()))
+                stair_targets.extend(name_to_mids.get(f"{t_sw}:-1", ()))
+        elif v1_match is not None:
+            t_id, sign_ch, dd = v1_match.group(1), v1_match.group(2), v1_match.group(3)
+            if sign_ch == "-":
+                fl = int(dd)
+                if has_up_stair:
+                    if fl == 1:
+                        if 1 in minfos:
+                            stair_targets.append(1)
+                        stair_targets.extend(name_to_mids.get(f"{t_id}001", ()))
+                    else:
+                        stair_targets.extend(name_to_mids.get(f"{t_id}-{fl - 1:02d}", ()))
+                if has_down_stair:
+                    stair_targets.extend(name_to_mids.get(f"{t_id}-{fl + 1:02d}", ()))
+            else:
+                num = int(sign_ch + dd)
+                if has_up_stair:
+                    stair_targets.extend(name_to_mids.get(f"{t_id}{num + 1:03d}", ()))
+                    if num == 101:
+                        if 1 in minfos:
+                            stair_targets.append(1)
+                        stair_targets.extend(name_to_mids.get(f"{t_id}001", ()))
+                if has_down_stair:
+                    if num == 1:
+                        if 1 in minfos:
+                            stair_targets.append(1)
+                        for key in (f"{t_id}000", f"{t_id}-01", f"{t_id}101"):
+                            stair_targets.extend(name_to_mids.get(key, ()))
+                    else:
+                        stair_targets.extend(name_to_mids.get(f"{t_id}{num - 1:03d}", ()))
+            for t_sw in tower_switches:
+                for key in (f"{t_sw}001", f"{t_sw}101", f"{t_sw}-01", f"{t_sw}:1", f"{t_sw}:-1"):
+                    stair_targets.extend(name_to_mids.get(key, ()))
+        elif mid == 1 or mname.startswith(("00", "OO")):
+            t_ids = {"1"} | tower_switches
+            for t_id in t_ids:
+                if has_up_stair:
+                    for key in (f"{t_id}:1", f"{t_id}001", f"{t_id}01"):
+                        stair_targets.extend(name_to_mids.get(key, ()))
+                if has_down_stair:
+                    for key in (f"{t_id}:-1", f"{t_id}-01", f"{t_id}101", f"{t_id}001"):
+                        stair_targets.extend(name_to_mids.get(key, ()))
+
+        for dst in stair_targets:
+            if dst in minfos and dst not in seen and not _is_scratch(dst):
+                seen.add(dst)
+                q.append(dst)
+
+    return visited, loaded_maps, has_difficulty_choice
+
+
+def _classify_item_name(item_name):
+    if item_name in STANDARD_KEY_NAMES:
+        return "key", item_name
+    if any(kw in item_name for kw in PASSIVE_ITEM_KEYWORDS) and not any(
+        skw in item_name for skw in ("万能", "铁门", "大黄门", "破墙", "地震", "飞行")
+    ):
+        return "passive", item_name
+    return "special", item_name
+
+
+def _assign_scale(monsters_total):
+    if monsters_total < 5:
+        return "empty"
+    if monsters_total <= 40:
+        return "micro"
+    if monsters_total <= 120:
+        return "small"
+    if monsters_total <= 300:
+        return "medium"
+    return "large"
+
+
+def classify_tower(rec):
+    """Assign purity tier (S0/S1/S2/D/X), scale bucket, and reasons from extracted features."""
+    if rec.get("parse_error") or rec.get("playable_maps", 0) == 0 or rec.get("monsters_total", 0) < 5:
+        reasons = []
+        if rec.get("parse_error"):
+            reasons.append(f"parse_error:{rec['parse_error']}")
+        if rec.get("playable_maps", 0) == 0:
+            reasons.append("no_playable_maps")
+        if rec.get("monsters_total", 0) < 5:
+            reasons.append("monsters_lt_5")
+        return "X_invalid_or_empty", _assign_scale(rec.get("monsters_total", 0)), reasons
+
+    scale = _assign_scale(rec["monsters_total"])
+    reasons = []
+    if rec.get("template_family") in ("other_rmxp", "7630_dual"):
+        reasons.append(f"template:{rec['template_family']}")
+    if rec.get("has_combat_rng"):
+        reasons.append("combat_rng")
+    if rec.get("monster_choice_count", 0) > 0:
+        reasons.append(f"monster_choices={rec['monster_choice_count']}")
+    if rec.get("monster_ruby_count", 0) > 0:
+        reasons.append(f"monster_ruby={rec['monster_ruby_count']}")
+    if rec.get("nonstandard_ce_calls", 0) > 3:
+        reasons.append(f"nonstd_ce={rec['nonstandard_ce_calls']}")
+    if rec.get("custom_ruby_events", 0) > 8:
+        reasons.append(f"custom_ruby={rec['custom_ruby_events']}")
+    if reasons:
+        return "D_dynamic_or_custom", scale, reasons
+
+    dyn_traits = rec.get("dynamic_spatial_traits", ())
+    ext_traits = rec.get("extended_static_traits", ())
+    special_tools = rec.get("special_tools", ())
+
+    if (
+        not dyn_traits
+        and not ext_traits
+        and rec.get("shops_count", 0) == 0
+        and not special_tools
+        and rec.get("dark_wall_count", 0) == 0
+        and rec.get("custom_ruby_events", 0) == 0
+        and rec.get("nonstandard_ce_calls", 0) == 0
+        and rec.get("switch_gate_count", 0) <= 2
+    ):
+        return "S0_pure_static", scale, []
+
+    s1_reasons = []
+    if dyn_traits:
+        s1_reasons.append(f"dyn_traits:{','.join(dyn_traits[:4])}")
+    if rec.get("custom_ruby_events", 0) > 3:
+        s1_reasons.append(f"custom_ruby={rec['custom_ruby_events']}")
+    if rec.get("nonstandard_ce_calls", 0) > 1:
+        s1_reasons.append(f"nonstd_ce={rec['nonstandard_ce_calls']}")
+    high_tools = [
+        tool for tool in special_tools
+        if any(kw in tool for kw in SPATIAL_OR_HIGH_TOOLS)
+    ]
+    if high_tools:
+        s1_reasons.append(f"high_tools:{','.join(high_tools[:4])}")
+
+    if not s1_reasons:
+        if ext_traits:
+            reasons.append(f"ext_traits:{','.join(ext_traits[:4])}")
+        if rec.get("shops_count", 0) > 0:
+            reasons.append(f"shops={rec['shops_count']}")
+        if special_tools:
+            reasons.append(f"tools:{','.join(special_tools[:4])}")
+        if rec.get("dark_wall_count", 0) > 0:
+            reasons.append(f"dark_walls={rec['dark_wall_count']}")
+        if rec.get("custom_ruby_events", 0) > 0:
+            reasons.append(f"custom_ruby={rec['custom_ruby_events']}")
+        if rec.get("nonstandard_ce_calls", 0) > 0:
+            reasons.append(f"nonstd_ce={rec['nonstandard_ce_calls']}")
+        if rec.get("switch_gate_count", 0) > 2:
+            reasons.append(f"switches={rec['switch_gate_count']}")
+        return "S1_classic_static", scale, reasons
+
+    return "S2_spatial_or_tool_static", scale, s1_reasons
+
+
+def screen_rmxp_tower(game_dir_str, rel_path, category):
+    """Stage 2: Load core RMXP databases and audit playable maps for one tower."""
+    game_dir = Path(game_dir_str)
+    rec = {
+        "rel_path": rel_path,
+        "name": game_dir.name,
+        "category": category,
+        "parse_error": None,
+        "template_family": "unknown",
+        "has_combat_rng": False,
+        "has_difficulty_choice": False,
+        "total_maps": 0,
+        "playable_maps": 0,
+        "monsters_total": 0,
+        "monster_types": 0,
+        "gems_count": 0,
+        "potions_count": 0,
+        "doors_total": 0,
+        "doors_by_name": {},
+        "keys_total": 0,
+        "keys_by_name": {},
+        "shops_count": 0,
+        "dark_wall_count": 0,
+        "switch_gate_count": 0,
+        "monster_choice_count": 0,
+        "monster_ruby_count": 0,
+        "custom_ruby_events": 0,
+        "nonstandard_ce_calls": 0,
+        "has_ending": False,
+        "enemy_traits_used": [],
+        "core_static_traits": [],
+        "extended_static_traits": [],
+        "dynamic_spatial_traits": [],
+        "special_tools": [],
+        "passive_items": [],
+    }
+
+    try:
+        top_map = _resolve_case_map(game_dir)
+        data_dir = top_map.get("data")
+        if data_dir is None:
+            rec["parse_error"] = "missing_data_dir"
+            tier, scale, reasons = classify_tower(rec)
+            rec.update({"tier": tier, "scale": scale, "tier_reasons": reasons})
+            return rec
+
+        fmap = _resolve_case_map(data_dir)
+        sys_p = fmap.get("system.rxdata")
+        mi_p = fmap.get("mapinfos.rxdata")
+        ce_p = fmap.get("commonevents.rxdata") or fmap.get("commonevent.rxdata")
+        en_p = fmap.get("enemies.rxdata") or fmap.get("enemy.rxdata")
+        it_p = fmap.get("items.rxdata")
+        sc_p = fmap.get("scripts.rxdata") or fmap.get("script.rxdata")
+
+        if not (sys_p and mi_p and ce_p and en_p):
+            rec["parse_error"] = "missing_core_rxdata"
+            tier, scale, reasons = classify_tower(rec)
+            rec.update({"tier": tier, "scale": scale, "tier_reasons": reasons})
+            return rec
+
+        sys_obj = load(sys_p)
+        minfos = load(mi_p)
+        ce_list = load(ce_p) or []
+        enemies = load(en_p) or []
+        items = load(it_p) if it_p else []
+        scripts = load(sc_p) if sc_p else []
+
+        rec["total_maps"] = len(minfos)
+        rec["template_family"] = _detect_template_family(ce_list)
+        rec["has_combat_rng"] = _detect_combat_rng(ce_list, scripts)
+
+        playable_mids, loaded_maps, has_diff = find_playable_maps(
+            fmap, sys_obj, minfos, ce_list
+        )
+        rec["playable_maps"] = len(playable_mids)
+        rec["has_difficulty_choice"] = has_diff
+
+        item_names = {}
+        for idx, it in enumerate(items):
+            if it is not None and hasattr(it, "name"):
+                item_names[idx] = string(it.name).strip()
+
+        elem_names = [string(el).strip() for el in getattr(sys_obj, "elements", ()) or ()]
+        placed_enemy_ids = set()
+        doors_by_name = Counter()
+        keys_by_name = Counter()
+        special_tools = set()
+        passive_items = set()
+
+        for mid in playable_mids:
+            mobj = loaded_maps.get(mid)
+            if mobj is None or not hasattr(mobj, "events"):
+                continue
+            for eid, ev in mobj.events.items():
+                pages = getattr(ev, "pages", ()) or ()
+                if not pages:
+                    continue
+                ename = string(getattr(ev, "name", "")).strip()
+                pg0 = pages[0]
+                cmds0 = getattr(pg0, "list", ()) or ()
+
+                # Skip standard 7630 parallel floor handler boilerplate
+                if getattr(pg0, "trigger", 0) == 4 or eid == 3 and ename == "EV003":
+                    codes_nz = [c.code for c in cmds0 if c.code]
+                    if all(
+                        (c.code == 117 and c.parameters in ([17], [10]))
+                        or (c.code == 121 and len(c.parameters) >= 2 and c.parameters[0] in STANDARD_SWITCHES)
+                        or c.code in (108, 408)
+                        for c in cmds0 if c.code
+                    ):
+                        continue
+
+                all_cmds = []
+                for pg in pages:
+                    all_cmds.extend(getattr(pg, "list", ()) or ())
+                if not any(c.code for c in all_cmds):
+                    continue
+
+                ce_calls = {
+                    c.parameters[0]
+                    for c in all_cmds
+                    if c.code == 117 and c.parameters
+                }
+                codes_present = {c.code for c in all_cmds if c.code}
+                ruby_blocks = _extract_ruby_blocks(all_cmds) if (355 in codes_present or 655 in codes_present) else ()
+                has_non_benign_ruby = bool(ruby_blocks) and not all(
+                    _is_benign_ruby(blk.splitlines()) for blk in ruby_blocks
+                )
+
+                # Identify enemy ID if monster
+                mm = MONSTER_NAME_RE.match(ename)
+                is_monster = bool(mm) or (1 in ce_calls)
+                is_gem = (not is_monster) and ((3 in ce_calls) or (317 in codes_present) or ("宝石" in ename))
+                is_potion = (not is_monster) and ((2 in ce_calls) or (311 in codes_present) or ("血瓶" in ename))
+                is_door = (not is_monster) and ((4 in ce_calls) or (ename in STANDARD_DOOR_NAMES))
+                is_dark = (not is_monster) and ((15 in ce_calls) or any(kw in ename for kw in OBSTACLE_KEYWORDS))
+                is_shop = (14 in ce_calls) or ("商店" in ename)
+
+                if is_monster:
+                    rec["monsters_total"] += 1
+                    enemy_id = int(mm.group(1)) if mm else None
+                    if enemy_id is None:
+                        for c in all_cmds:
+                            if c.code == 122 and len(c.parameters) >= 5 and c.parameters[0] == 4 and c.parameters[1] == 4:
+                                enemy_id = c.parameters[4]
+                                break
+                    if enemy_id is not None and 0 < enemy_id < len(enemies) and enemies[enemy_id] is not None:
+                        placed_enemy_ids.add(enemy_id)
+                    if 102 in codes_present:
+                        rec["monster_choice_count"] += 1
+                    if has_non_benign_ruby:
+                        rec["monster_ruby_count"] += 1
+
+                if is_gem:
+                    rec["gems_count"] += 1
+                    if has_non_benign_ruby:
+                        rec["monster_ruby_count"] += 1
+
+                if is_potion:
+                    rec["potions_count"] += 1
+
+                if is_door:
+                    dname = ename if ename in STANDARD_DOOR_NAMES else "其他门"
+                    doors_by_name[dname] += 1
+                    rec["doors_total"] += 1
+
+                if is_dark:
+                    rec["dark_wall_count"] += 1
+
+                if is_shop:
+                    rec["shops_count"] += 1
+
+                if (12 in ce_calls) or (354 in codes_present) or any(kw in ename for kw in ENDING_KEYWORDS):
+                    rec["has_ending"] = True
+
+                # Direct 126 item grants + 7630 CE 11 V[20] grants
+                gained_item_ids = []
+                last_v20 = None
+                for c in all_cmds:
+                    if c.code == 126 and len(c.parameters) >= 2 and c.parameters[1] == 0:
+                        gained_item_ids.append(c.parameters[0])
+                    elif c.code == 122 and len(c.parameters) >= 5 and c.parameters[0] == 20 and c.parameters[1] == 20:
+                        if c.parameters[2] == 0 and c.parameters[3] == 0:
+                            last_v20 = c.parameters[4]
+                    elif c.code == 117 and c.parameters == [11] and last_v20 is not None:
+                        gained_item_ids.append(last_v20)
+                        last_v20 = None
+
+                counted_std_key = False
+                for iid in gained_item_ids:
+                    iname = item_names.get(iid, f"item_{iid}")
+                    if not iname:
+                        continue
+                    kind, label = _classify_item_name(iname)
+                    if kind == "key":
+                        keys_by_name[label] += 1
+                        rec["keys_total"] += 1
+                        counted_std_key = True
+                    elif kind == "passive":
+                        passive_items.add(label)
+                    else:
+                        special_tools.add(label)
+
+                if not counted_std_key and ename in STANDARD_KEY_NAMES and not is_monster and not is_door:
+                    keys_by_name[ename] += 1
+                    rec["keys_total"] += 1
+
+                # Custom Ruby outside monster/gem/potion/door events
+                if not (is_monster or is_gem) and has_non_benign_ruby:
+                    rec["custom_ruby_events"] += 1
+
+                # Nonstandard CE calls (> 17)
+                nonstd = sum(1 for cid in ce_calls if cid > 17)
+                rec["nonstandard_ce_calls"] += nonstd
+
+                # Non-boilerplate switch gates (code == 121 outside STANDARD_SWITCHES)
+                has_custom_sw = any(
+                    c.code == 121
+                    and len(c.parameters) >= 2
+                    and any(sw not in STANDARD_SWITCHES for sw in range(c.parameters[0], c.parameters[1] + 1))
+                    for c in all_cmds
+                )
+                if has_custom_sw:
+                    rec["switch_gate_count"] += 1
+
+        used_traits = set()
+        for enemy_id in placed_enemy_ids:
+            en = enemies[enemy_id]
+            eranks = getattr(getattr(en, "element_ranks", None), "values", None)
+            if not eranks:
+                continue
+            for ei, rank in enumerate(eranks):
+                if 0 < ei < len(elem_names) and rank == 1 and elem_names[ei]:
+                    used_traits.add(elem_names[ei])
+
+        rec["monster_types"] = len(placed_enemy_ids)
+        rec["doors_by_name"] = dict(doors_by_name)
+        rec["keys_by_name"] = dict(keys_by_name)
+        rec["special_tools"] = sorted(special_tools)
+        rec["passive_items"] = sorted(passive_items)
+        rec["enemy_traits_used"] = sorted(used_traits)
+        rec["core_static_traits"] = sorted(t for t in used_traits if t in CORE_STATIC_TRAITS)
+        rec["extended_static_traits"] = sorted(t for t in used_traits if t in EXTENDED_STATIC_TRAITS)
+        rec["dynamic_spatial_traits"] = sorted(
+            t for t in used_traits if t not in CORE_STATIC_TRAITS and t not in EXTENDED_STATIC_TRAITS
+        )
+
+    except Exception as exc:
+        rec["parse_error"] = f"{type(exc).__name__}:{str(exc)[:80]}"
+
+    tier, scale, reasons = classify_tower(rec)
+    rec["tier"] = tier
+    rec["scale"] = scale
+    rec["tier_reasons"] = reasons
+    return rec
+
+
+def _worker_star(args):
+    return screen_rmxp_tower(*args)
+
+
+def screen_corpus(root, json_out=None, report_out=None, workers=None):
+    """Run Stage 1 discovery -> parallel Stage 2 feature audit -> Stage 3 classification & report."""
+    t0 = perf_counter()
+    rmxp_games, inventory = discover_corpus(root)
+    worker_count = workers or min(max((os.cpu_count() or 4) // 2, 1), 16)
+
+    if worker_count > 1 and len(rmxp_games) > 20:
+        with ProcessPoolExecutor(max_workers=worker_count) as pool:
+            catalog = list(pool.map(_worker_star, rmxp_games, chunksize=8))
+    else:
+        catalog = [screen_rmxp_tower(*g) for g in rmxp_games]
+
+    elapsed = perf_counter() - t0
+    tier_counts = Counter(r["tier"] for r in catalog)
+    family_counts = Counter(r["template_family"] for r in catalog)
+
+    summary = {
+        "elapsed_seconds": round(elapsed, 2),
+        "workers": worker_count,
+        "inventory": inventory,
+        "screened_rmxp_games": len(catalog),
+        "tier_counts": dict(tier_counts.most_common()),
+        "template_family_counts": dict(family_counts.most_common()),
+    }
+
+    if json_out is not None:
+        Path(json_out).write_text(
+            json.dumps({"summary": summary, "towers": catalog}, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if report_out is not None:
+        md = generate_report(summary, catalog)
+        Path(report_out).write_text(md, encoding="utf-8")
+
+    return summary, catalog
+
+
+def _shortlist_key(rec):
+    return (
+        1 if rec["has_ending"] else 0,
+        1 if (rec["doors_total"] > 0 and rec["gems_count"] > 0) else 0,
+        -abs(rec["monsters_total"] - 70),
+        rec["rel_path"],
+    )
+
+
+def generate_report(summary, catalog):
+    """Render concise Markdown summary, Tier x Scale matrix, and curated shortlists."""
+    inv = summary["inventory"]
+    lines = [
+        "# 魔塔大集合2019 静态魔塔自动筛选报告",
+        "",
+        f"- 筛选耗时：{summary['elapsed_seconds']}s（并行进程：{summary['workers']}）",
+        f"- 发现作品/样板总数：**{inv['total_detected']}**",
+        f"- 纳入静态筛选的 RMXP 解包作品（已知作者 + 未知作者 + 比赛塔，不含样板）：**{summary['screened_rmxp_games']}**",
+        "",
+        "## 一、 引擎与目录全量盘点",
+        "",
+        "| 引擎签名 | 数量 | 目录分类 | 数量 |",
+        "| :--- | ---: | :--- | ---: |",
+    ]
+    eng_items = list(inv["engine_counts"].items())
+    cat_items = list(inv["category_counts"].items())
+    for i in range(max(len(eng_items), len(cat_items))):
+        e_k, e_v = eng_items[i] if i < len(eng_items) else ("", "")
+        c_k, c_v = cat_items[i] if i < len(cat_items) else ("", "")
+        lines.append(f"| `{e_k}` | {e_v} | `{c_k}` | {c_v} |")
+
+    lines.extend([
+        "",
+        "## 二、 RMXP 样板家族分布",
+        "",
+        "| 样板家族 | 作品数 | 说明 |",
+        "| :--- | ---: | :--- |",
+    ])
+    fam_desc = {
+        "7630_v2": "7630 样板（含开门/路障/机关判断）",
+        "7630_v1": "7630 早期样板（基础开门）",
+        "7630_dual": "双人/特殊 7630 改版",
+        "7630_other": "其他 7630 衍生变体",
+        "other_rmxp": "非 7630 魔塔样板",
+    }
+    for fam, cnt in summary["template_family_counts"].items():
+        lines.append(f"| `{fam}` | {cnt} | {fam_desc.get(fam, fam)} |")
+
+    tiers = [
+        "S0_pure_static",
+        "S1_classic_static",
+        "S2_spatial_or_tool_static",
+        "D_dynamic_or_custom",
+        "X_invalid_or_empty",
+    ]
+    scales = ["micro", "small", "medium", "large", "empty"]
+    matrix = Counter((r["tier"], r["scale"]) for r in catalog)
+
+    lines.extend([
+        "",
+        "## 三、 静态纯净度 × 规模分布矩阵",
+        "",
+        "| 层级 \\ 怪数量规模 | micro (5–40) | small (41–120) | medium (121–300) | large (>300) | empty (<5) | 合计 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for t in tiers:
+        row_vals = [matrix[(t, s)] for s in scales]
+        lines.append(
+            f"| `{t}` | {row_vals[0]} | {row_vals[1]} | {row_vals[2]} | {row_vals[3]} | {row_vals[4]} | **{sum(row_vals)}** |"
+        )
+
+    def _append_shortlist(title, tier_name, limit_per_scale=10):
+        lines.extend(["", f"## {title}", ""])
+        for sc in ("micro", "small", "medium", "large"):
+            sub = [r for r in catalog if r["tier"] == tier_name and r["scale"] == sc]
+            sub.sort(key=_shortlist_key, reverse=True)
+            lines.append(f"### `{sc}`（共 {len(sub)} 座，列出前 {min(len(sub), limit_per_scale)} 座）")
+            if not sub:
+                lines.append("")
+                lines.append("_无_")
+                lines.append("")
+                continue
+            lines.extend([
+                "",
+                "| 相对路径 | 可达层 | 怪总数/种 | 门/钥匙/宝石/血瓶 | 特性 | 说明/特性备注 |",
+                "| :--- | ---: | ---: | :--- | :--- | :--- |",
+            ])
+            for r in sub[:limit_per_scale]:
+                traits = ",".join(r["enemy_traits_used"]) or "无"
+                note = "有结局" if r["has_ending"] else "无显式结局"
+                if r["tier_reasons"]:
+                    note += "; " + ", ".join(r["tier_reasons"][:3])
+                stats_str = f"{r['doors_total']}门/{r['keys_total']}匙/{r['gems_count']}gem/{r['potions_count']}hp"
+                lines.append(
+                    f"| `{r['rel_path']}` | {r['playable_maps']}/{r['total_maps']} | {r['monsters_total']}/{r['monster_types']} | {stats_str} | {traits} | {note} |"
+                )
+            lines.append("")
+
+    _append_shortlist("四、 S0 纯净基础静态塔推荐候选", "S0_pure_static", limit_per_scale=12)
+    _append_shortlist("五、 S1 经典静态塔（含商店/暗墙/常见扩展）推荐候选", "S1_classic_static", limit_per_scale=10)
+
+    # Feature frequencies for IR design
+    trait_freq = Counter()
+    tool_freq = Counter()
+    reason_freq = Counter()
+    for r in catalog:
+        for tr in r["enemy_traits_used"]:
+            trait_freq[tr] += 1
+        for tl in r["special_tools"]:
+            tool_freq[tl] += 1
+        for rs in r["tier_reasons"]:
+            reason_freq[rs.split("=")[0].split(":")[0]] += 1
+
+    lines.extend([
+        "## 六、 实装特性与道具高频统计（供统一 IR 设计参考）",
+        "",
+        "| 高频怪物属性（实装上塔） | 出现塔数 | 高频地图道具 | 出现塔数 |",
+        "| :--- | ---: | :--- | ---: |",
+    ])
+    tr_top = trait_freq.most_common(25)
+    tl_top = tool_freq.most_common(25)
+    for i in range(max(len(tr_top), len(tl_top))):
+        tk, tv = tr_top[i] if i < len(tr_top) else ("", "")
+        dk, dv = tl_top[i] if i < len(tl_top) else ("", "")
+        lines.append(f"| `{tk}` | {tv} | `{dk}` | {dv} |")
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path("魔塔大集合/魔塔大集合2019"))
+    parser.add_argument("--json", type=Path, default=Path("CORPUS_SCREEN_CATALOG.json"))
+    parser.add_argument("--report", type=Path, default=Path("CORPUS_SCREEN_REPORT.md"))
+    parser.add_argument("--workers", type=int, default=12)
+    args = parser.parse_args()
+
+    summary, catalog = screen_corpus(
+        args.root, json_out=args.json, report_out=args.report, workers=args.workers
+    )
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    parse_errs = sum(1 for r in catalog if r["parse_error"])
+    print(f"Screened {len(catalog)} RMXP games (parse_errors={parse_errs})")
+    print(f"Report written to {args.report}, catalog written to {args.json}")
+
+
+if __name__ == "__main__":
+    main()

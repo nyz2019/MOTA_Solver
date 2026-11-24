@@ -1,0 +1,310 @@
+import unittest
+from pathlib import Path
+
+from mota.adapters import load_rmxp_7630
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.static_solver import TowerAnalysis, solve_tower
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CORPUS_ROOT = ROOT / "魔塔大集合" / "魔塔大集合2019"
+
+
+class GoldShopTests(unittest.TestCase):
+    def test_fixed_shop_burst_atk_and_preboss_hp_cashout(self):
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (40, 20, 11, 0, 0, 0, 1, 0, 100), "怪物001", "铁皮守卫"),
+            EventIR(2, (1, 2, 0), "monster", (30, 45, 19, 0, 0, 0, 1, 0, 0), "怪物002", "黑铁魔王"),
+        ]
+        shop = ShopIR(
+            id=1,
+            at=(1, 0, 1),
+            name="力量祭坛",
+            currency="gold",
+            pricing=("fixed",),
+            counter_id=-1,
+            options=(
+                ShopOption("加5攻", 50, attack=5),
+                ShopOption("加5防", 50, defense=5),
+                ShopOption("加200血", 50, hp=200),
+            ),
+        )
+        s0 = IRState((1, 0, 0), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=100)
+        ir = StaticTowerIR(
+            name="synthetic_burst_atk_cashout",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 2, 0),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(shop,),
+        )
+
+        sol, _ = solve_tower(ir, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        final, counts, minimum = ir.verify_records(records)
+        self.assertEqual(final.at, ir.exit_at)
+        self.assertEqual(final.hp, 40)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(counts["shop"], 4)
+
+        hp_indices = [i for i, r in enumerate(records) if r["类别"] == "shop" and r.get("HP变化", 0) > 0]
+        boss_idx = next(i for i, r in enumerate(records) if r["事件"] == "怪物002")
+        self.assertEqual(len(hp_indices), 1)
+        self.assertLess(hp_indices[0], boss_idx)
+        # No speculative HP buy before clearing the first guard
+        guard_idx = next(i for i, r in enumerate(records) if r["事件"] == "怪物001")
+        self.assertGreater(hp_indices[0], guard_idx)
+
+    def test_fixed_shop_burst_def_beats_atk_on_high_hp_enemy(self):
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (400, 18, 5, 0, 0, 0, 1, 0, 0), "怪物010", "厚甲巨龟"),
+        ]
+        shop = ShopIR(
+            id=1,
+            at=(1, 0, 1),
+            name="防具商人",
+            currency="gold",
+            pricing=("fixed",),
+            counter_id=-1,
+            options=(
+                ShopOption("加5攻", 50, attack=5),
+                ShopOption("加5防", 50, defense=5),
+                ShopOption("加40血", 50, hp=40),
+            ),
+        )
+        s0 = IRState((1, 0, 0), 200, 25, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=100)
+        ir = StaticTowerIR(
+            name="synthetic_burst_def",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 1, 0),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(shop,),
+        )
+
+        sol, _ = solve_tower(ir, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        final, counts, minimum = ir.verify_records(records)
+        self.assertEqual(final.hp, 48)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(counts["shop"], 2)
+        self.assertEqual(final.defense, 10)
+        self.assertEqual(final.attack, 25)
+
+    def test_quadratic_ce14_pricing_and_higher_shop_dominance(self):
+        sh_low = ShopIR(
+            id=1,
+            at=(1, 0, 1),
+            name="1层祭坛",
+            currency="gold",
+            pricing=("quadratic", 20, 20),
+            counter_id=0,
+            options=(
+                ShopOption("加2攻", None, attack=2),
+                ShopOption("加2防", None, defense=2),
+                ShopOption("加400血", None, hp=400),
+            ),
+        )
+        sh_high = ShopIR(
+            id=2,
+            at=(1, 2, 1),
+            name="高阶祭坛",
+            currency="gold",
+            pricing=("quadratic", 20, 20),
+            counter_id=0,
+            options=(
+                ShopOption("加6攻", None, attack=6),
+                ShopOption("加6防", None, defense=6),
+                ShopOption("加800血", None, hp=800),
+            ),
+        )
+        self.assertEqual([sh_low.price(0, (k,)) for k in range(5)], [20, 40, 80, 140, 220])
+
+        cells = {(1, 1, 1), (1, 0, 1), (1, 2, 1), (1, 1, 2)}
+        events = [
+            EventIR(1, (1, 1, 2), "monster", (120, 30, 15, 0, 0, 0, 1, 0, 0), "怪物020", "深渊骑士"),
+        ]
+        # Gold=60 allows 2 shared quadratic purchases: 20 + 40 = 60.
+        # Buying 2x +6 ATK at sh_high yields atk=22, strike=7 -> 17*30 = 510 dmg < 550 HP.
+        # Buying at sh_low would only reach atk=14 <= 15 (unbreakable).
+        s0 = IRState((1, 1, 1), 550, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0,))
+        ir = StaticTowerIR(
+            name="synthetic_ce14_dominance",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 1, 2),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(sh_low, sh_high),
+        )
+
+        sol, _ = solve_tower(ir, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        final, counts, minimum = ir.verify_records(records)
+        self.assertEqual(final.hp, 40)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(final.shop_counts, (2,))
+        self.assertEqual(counts["shop"], 2)
+        shop_events = [r["事件"] for r in records if r["类别"] == "shop"]
+        self.assertTrue(all(ev == "高阶祭坛" for ev in shop_events))
+
+    def test_linear_shop_and_rmxp_302_key_shop_unlocks_door(self):
+        cells = {(1, 1, 1), (1, 0, 1), (1, 2, 1), (1, 1, 2), (1, 1, 3)}
+        events = [
+            EventIR(1, (1, 1, 2), "door", 0, "黄门", "黄门"),
+            EventIR(2, (1, 1, 3), "monster", (80, 25, 20, 0, 0, 0, 1, 0, 0), "怪物030", "守门将"),
+        ]
+        linear_shop = ShopIR(
+            id=1,
+            at=(1, 0, 1),
+            name="递增商店",
+            currency="gold",
+            pricing=("linear", 10, 10),
+            counter_id=0,
+            options=(ShopOption("加4攻", None, attack=4),),
+        )
+        key_shop = ShopIR(
+            id=2,
+            at=(1, 2, 1),
+            name="钥匙商",
+            currency="gold",
+            pricing=("fixed",),
+            counter_id=-1,
+            options=(ShopOption("买黄钥匙", 20, keys=((0, 1),)),),
+        )
+        # 50G = 20G key + 10G (+4 ATK) + 20G (+4 ATK) -> atk=28, strike=8, (80-1)//8=9 -> 9*20=180 dmg < 200 HP
+        s0 = IRState((1, 1, 1), 200, 20, 5, 0, 0, 0, (0, 0, 0, 0), 0, gold=50, shop_counts=(0,))
+        ir = StaticTowerIR(
+            name="synthetic_linear_plus_key_shop",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 1, 3),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(linear_shop, key_shop),
+        )
+
+        ta = TowerAnalysis(ir)
+        self.assertIn(0, ta.buyable_key_colors)
+        self.assertIsNotNone(ta.keys_spare(ir.initial))
+
+        sol, _ = solve_tower(ir, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        final, counts, minimum = ir.verify_records(records)
+        self.assertEqual(final.hp, 20)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(final.shop_counts, (2,))
+        self.assertEqual(sum(1 for r in records if r["类别"] == "door"), 1)
+        self.assertEqual(counts["shop"], 3)
+
+    def test_survival_hp_rescue_before_lethal_magic_guard(self):
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (100, 60, 0, 0, 0, True, 1, 0, 0), "怪物040", "魔攻卫士"),
+            EventIR(2, (1, 2, 0), "goal", False, "通关门", "通关门"),
+        ]
+        shop = ShopIR(
+            id=1,
+            at=(1, 0, 1),
+            name="救急商店",
+            currency="gold",
+            pricing=("fixed",),
+            counter_id=-1,
+            options=(
+                ShopOption("加1攻", 50, attack=1),
+                ShopOption("加1防", 50, defense=1),
+                ShopOption("加80血", 50, hp=80),
+            ),
+        )
+        # 50 HP cannot survive 60 magic dmg even after +1 ATK or +1 DEF; only buying +80 HP rescues.
+        s0 = IRState((1, 0, 0), 50, 50, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=50)
+        ir = StaticTowerIR(
+            name="synthetic_survival_rescue",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=s0,
+            boss_at=(1, 2, 0),
+            exit_at=(-1, -1, -1),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(shop,),
+        )
+
+        sol, _ = solve_tower(ir, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        final, counts, minimum = ir.verify_records(records)
+        self.assertEqual(final.hp, 70)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(counts["shop"], 1)
+
+    @unittest.skipUnless(CORPUS_ROOT.exists(), "Corpus directory not present")
+    def test_real_corpus_gold_shop_towers_verified(self):
+        # 1) 雪莲魔塔 quit prompt M11 E10 (353 inside choice 102) must NOT become a blocking goal
+        xl_ir, xl_audit = load_rmxp_7630(CORPUS_ROOT / r"未知作者的魔塔\雪莲魔塔", objective="auto")
+        self.assertEqual(xl_audit["shops_parsed"], 2)
+        self.assertEqual(xl_audit["ignored_shops"], 0)
+        self.assertEqual(xl_ir.boss_at, (18, 12, 2))
+        self.assertIn((11, 7, 10), xl_ir.cells)
+
+        # 2) S0 fixed gold shop: 加文斯利 - 杂鱼魔塔
+        zy_ir, zy_audit = load_rmxp_7630(CORPUS_ROOT / r"已知作者的魔塔\加文斯利 - 杂鱼魔塔", objective="auto")
+        self.assertEqual(zy_audit["shops_parsed"], 1)
+        self.assertEqual(zy_audit["ignored_shops"], 0)
+        zy_sol, _ = solve_tower(zy_ir, seconds=10.0, width=250)
+        self.assertIsNotNone(zy_sol)
+        zy_rec = zy_ir.unpack_route(zy_sol)
+        zy_fin, zy_cnt, zy_min = zy_ir.verify_records(zy_rec)
+        self.assertGreaterEqual(zy_fin.hp, 6000)
+        self.assertGreater(zy_min, 0)
+        self.assertGreater(zy_cnt["shop"], 10)
+        self.assertTrue(all(r.get("HP变化", 0) == 0 for r in zy_rec if r["类别"] == "shop"))
+
+        # 3) S1 CE 14 quadratic gold shop: 魔界迷踪1.1
+        mj_ir, mj_audit = load_rmxp_7630(CORPUS_ROOT / r"未知作者的魔塔\魔界迷踪1.1", objective="auto")
+        self.assertEqual(mj_audit["shops_parsed"], 1)
+        self.assertEqual(mj_audit["ignored_shops"], 0)
+        self.assertEqual(mj_ir.shops[0].pricing[0], "quadratic")
+        mj_sol, _ = solve_tower(mj_ir, seconds=8.0, width=200)
+        self.assertIsNotNone(mj_sol)
+        mj_rec = mj_ir.unpack_route(mj_sol)
+        mj_fin, mj_cnt, mj_min = mj_ir.verify_records(mj_rec)
+        self.assertEqual(mj_fin.hp, 13400)
+        self.assertGreater(mj_min, 0)
+        self.assertEqual(mj_cnt["shop"], 2)
+
+        # 4) S1 fixed shop: 地獄魔魂 - 诡计魔塔（陷阱魔塔）
+        gj_ir, gj_audit = load_rmxp_7630(CORPUS_ROOT / r"已知作者的魔塔\地獄魔魂 - 诡计魔塔（陷阱魔塔）", objective="auto")
+        self.assertEqual(gj_audit["shops_parsed"], 1)
+        self.assertEqual(gj_audit["ignored_shops"], 0)
+        gj_sol, _ = solve_tower(gj_ir, seconds=5.0, width=150)
+        self.assertIsNotNone(gj_sol)
+        gj_rec = gj_ir.unpack_route(gj_sol)
+        gj_fin, _, gj_min = gj_ir.verify_records(gj_rec)
+        self.assertGreaterEqual(gj_fin.hp, 2000)
+        self.assertGreater(gj_min, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
