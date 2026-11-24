@@ -16,7 +16,7 @@ class EventIR:
 
     id: int
     at: tuple
-    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "goal" | "talk"
+    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "toll" | "goal" | "talk"
     value: object
     name: str
     display_name: str = ""
@@ -105,7 +105,12 @@ class StaticTowerIR:
         self.sentry_events = frozenset(sentry_events)
         self.metadata = dict(metadata or {})
 
+        self.events = list(events)
         self.shops = tuple(shops)
+        tolls = [event for event in self.events if event.kind == "toll"]
+        if any(type(event.value) is not int or event.value < 1 for event in tolls):
+            raise ValueError("Toll cost must be a positive integer")
+        self.uses_gold_state = bool(self.shops or tolls)
         self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
 
         max_counter = max((s.counter_id for s in self.shops), default=-1)
@@ -113,7 +118,7 @@ class StaticTowerIR:
         if len(default_counts) <= max_counter:
             default_counts = default_counts + (0,) * (max_counter + 1 - len(default_counts))
 
-        if self.shops and not isinstance(initial, IRState):
+        if self.uses_gold_state and not isinstance(initial, IRState):
             self.initial = IRState(
                 at=initial.at,
                 hp=initial.hp,
@@ -146,8 +151,8 @@ class StaticTowerIR:
 
         self.cells = set(cells) - (self.shop_at.keys() - {self.initial.at})
         self.cells.add(self.initial.at)
+        self.cells.update(event.at for event in tolls)
         self.portals = dict(portals)
-        self.events = list(events)
         self.event_at = {e.at: i for i, e in enumerate(self.events)}
 
         if self.objective == "full_clear":
@@ -369,6 +374,10 @@ class StaticTowerIR:
             hp += value
         elif event.kind == "gold":
             gold_gain = int(value)
+        elif event.kind == "toll":
+            if state.done & (1 << index) or getattr(state, "gold", 0) < value:
+                return None
+            gold_gain = -value
         elif event.kind == "key":
             color_idx, qty = (value, 1) if isinstance(value, int) else value
             count = keys[color_idx] + qty
@@ -378,7 +387,7 @@ class StaticTowerIR:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
 
-        if self.shops or isinstance(state, IRState):
+        if self.uses_gold_state or isinstance(state, IRState):
             return IRState(
                 at,
                 hp,
@@ -532,9 +541,12 @@ class StaticTowerIR:
                     "钥匙": result.keys,
                     "结算落点": result.at,
                 }
-                if self.shops:
+                if self.uses_gold_state or isinstance(state, IRState):
                     rec["金币"] = result.gold
                     rec["商店计数"] = result.shop_counts
+                if event.kind == "toll":
+                    rec["花费"] = event.value
+                    rec["货币"] = "gold"
                 if event.kind == "monster" and event.display_name:
                     rec["怪物名"] = event.display_name
             yield rec
@@ -618,8 +630,13 @@ class StaticTowerIR:
                     or (target, record["接触方向"]) not in self.neighbors[position]
                     or (state.done & (1 << index))
                     or self.events[index].id != record["事件ID"]
+                    or self.events[index].kind != record["类别"]
                 ):
                     raise ValueError((step, "invalid event input", target))
+                if self.events[index].kind == "toll" and (
+                    record.get("花费"), record.get("货币")
+                ) != (self.events[index].value, "gold"):
+                    raise ValueError((step, "toll payment differs", target))
                 state = self.resolve(state, index, position)
 
             if state is None or (
@@ -645,9 +662,9 @@ class StaticTowerIR:
             ):
                 raise ValueError((step, "event result differs", target))
 
-            if self.shops:
+            if self.uses_gold_state or isinstance(state, IRState):
                 if (state.gold, state.shop_counts) != (record["金币"], tuple(record["商店计数"])):
-                    raise ValueError((step, "shop state result differs", target))
+                    raise ValueError((step, "currency state result differs", target))
 
             kind = "shop" if record["类别"] == "shop" else self.events[index].kind
             if kind in counts:

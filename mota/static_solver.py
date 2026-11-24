@@ -5,6 +5,7 @@ pruning, 100% free-door beam search, cross-door destroy-and-repair, and LNS.
 import argparse
 from collections import deque
 from dataclasses import asdict
+from fractions import Fraction
 from functools import lru_cache
 from heapq import heappop, heappush
 import json
@@ -85,7 +86,7 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
             rem ^= ebit
             index = ebit.bit_length() - 1
             event = events[index]
-            if event.kind in ("door", "goal") or event.at == boss_at:
+            if event.kind in ("door", "goal", "toll") or event.at == boss_at:
                 continue
             if event.kind == "monster":
                 loss = tower.battle_loss(event.value, s.attack, s.defense, s.ward)
@@ -156,7 +157,9 @@ class TowerAnalysis:
                 self.door_indices.append(i)
 
         self.req_monster_mask = self.monster_mask & ~self.boss_mask
-        self.work_mask = (self.monster_mask | self.door_mask) & ~self.boss_mask
+        self.toll_mask = sum(1 << i for i, e in enumerate(tower.events) if e.kind == "toll")
+        self.has_tolls = bool(self.toll_mask)
+        self.work_mask = (self.monster_mask | self.door_mask | self.toll_mask) & ~self.boss_mask
         self.total_work = self.work_mask.bit_count()
 
         self.event_group = [tower.parts.get(e.at, -1) for e in tower.events]
@@ -173,6 +176,9 @@ class TowerAnalysis:
 
         self.shops = tuple(getattr(tower, "shops", ()))
         self.has_shops = bool(self.shops)
+        self.has_xp_shops = any(sh.currency == "xp" for sh in self.shops)
+        self.has_gold_shops = any(sh.currency == "gold" for sh in self.shops)
+        self.best_hp_per_xp = 0.0
         if self.has_shops:
             shop_adj = [[] for _ in range(len(self.shops))]
             group_shop = [0] * max(len(tower.contacts), len(tower.shop_contacts))
@@ -191,15 +197,16 @@ class TowerAnalysis:
             buyable_keys = set()
             best_hp_g = 0.0
             for sh in self.shops:
-                if sh.currency != "gold":
-                    continue
                 for opt in sh.options:
                     min_c = opt.cost if opt.cost is not None else sh.pricing[1]
                     if opt.keys:
                         for c_i, _ in opt.keys:
                             buyable_keys.add(c_i)
                     elif min_c > 0 and opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
-                        best_hp_g = max(best_hp_g, opt.hp / min_c)
+                        if sh.currency == "xp":
+                            self.best_hp_per_xp = max(self.best_hp_per_xp, opt.hp / min_c)
+                        else:
+                            best_hp_g = max(best_hp_g, opt.hp / min_c)
             self.buyable_key_colors = frozenset(buyable_keys)
             self.best_hp_per_gold = best_hp_g
         else:
@@ -371,6 +378,7 @@ class TowerAnalysis:
                 pairs = (e.value,) if isinstance(e.value[0], int) else e.value
                 for stat, gain in pairs:
                     stats[stat] += gain
+        total_xp = xp
         for threshold, da, dd, dw in tower.growth[init.rank:]:
             if xp < threshold:
                 break
@@ -386,11 +394,13 @@ class TowerAnalysis:
                     total_gold += int(e.value)
                 elif e.kind == "monster" and len(e.value) > 8:
                     total_gold += e.value[8]
-            if total_gold > 0:
+            for currency, budget in (("gold", total_gold), ("xp", total_xp if self.has_xp_shops else 0)):
+                if budget <= 0:
+                    continue
                 best_atk = None
                 best_def = None
                 for sh in self.shops:
-                    if sh.currency != "gold":
+                    if sh.currency != currency:
                         continue
                     for oidx, opt in enumerate(sh.options):
                         c0 = max(sh.price(oidx, getattr(init, "shop_counts", ())), 1)
@@ -404,8 +414,8 @@ class TowerAnalysis:
                                 best_def = (rate, sh, oidx, opt)
                 sc_init = list(getattr(init, "shop_counts", ()))
                 for budget_share, best_entry, target_stat in (
-                    (int(total_gold * 0.6), best_atk, 2),
-                    (int(total_gold * 0.4), best_def, 3),
+                    (int(budget * 0.6), best_atk, 2),
+                    (int(budget * 0.4), best_def, 3),
                 ):
                     if best_entry is None:
                         continue
@@ -795,7 +805,7 @@ class TowerAnalysis:
     def is_unlocking(self, done, visited_groups, contact_mask, idx):
         """True if resolving event idx can expand visited cells or reveal contacts."""
         bit = 1 << idx
-        if bit & self.tower.sentries:
+        if bit & (self.tower.sentries | self.toll_mask):
             return True
         g = self.event_group[idx]
         if g < 0:
@@ -828,6 +838,124 @@ class TowerAnalysis:
                 strata.append((f"color{c}_no_opt", all_doors - opt_set))
                 return strata
         return []
+
+
+def _shop_balance(state, currency):
+    return state.xp if currency == "xp" else getattr(state, "gold", 0)
+
+
+def _has_shop_funds(analysis, state):
+    return ((analysis.has_gold_shops and _shop_balance(state, "gold") > 0)
+            or (analysis.has_xp_shops and state.xp > 0))
+
+
+def _max_shop_attack(shops, currency, budget, counts):
+    """Upper-bound ATK with fractional purchases and independent option counters."""
+    tiers = []
+    for shop in shops:
+        if shop.currency != currency:
+            continue
+        for oi, opt in enumerate(shop.options):
+            if opt.attack <= 0:
+                continue
+            cost = shop.price(oi, counts)
+            escalates = opt.cost is None and shop.counter_id >= 0 and shop.pricing[2] != 0
+            if cost <= 0 or (escalates and shop.pricing[2] < 0):
+                return math.inf
+            if cost <= budget:
+                heappush(tiers, (-Fraction(opt.attack, cost), len(tiers), cost, 0,
+                                 shop, oi, tuple(counts) if escalates else ()))
+
+    remaining = budget
+    attack = 0
+    while tiers and remaining > 0:
+        ratio, uid, cost, spent, shop, oi, counter = heappop(tiers)
+        if remaining < cost:
+            # The relaxed optimum can buy a fraction of the last tier.
+            return attack + int(-ratio * remaining)
+        gain = shop.options[oi].attack
+        if not counter:
+            purchases = remaining // cost
+            attack += purchases * gain
+            remaining -= purchases * cost
+            if remaining and not tiers:
+                break
+            if remaining:
+                return attack + int(-ratio * remaining)
+            break
+        attack += gain
+        remaining -= cost
+        next_counts = list(counter)
+        next_counts[shop.counter_id] += 1
+        next_cost = shop.price(oi, next_counts)
+        if spent + cost + next_cost <= budget:
+            heappush(tiers, (-Fraction(gain, next_cost), uid, next_cost, spent + cost,
+                             shop, oi, tuple(next_counts)))
+    return attack
+
+
+def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
+    """Identify a disconnected goal, a dead opening, or insufficient attainable ATK."""
+    if analysis is None:
+        analysis = TowerAnalysis(tower)
+    init = tower.initial
+    _, contacts, _ = analysis.init_reach(analysis.all_events_mask & ~analysis.boss_mask, init.at)
+    if not (contacts & analysis.boss_mask):
+        return False, "goal_unreachable"
+
+    node, vis, contacts, _ = collect_free(tower, analysis, Node(init), *analysis.init_reach(init.done, init.at))
+    state = node.state
+    actionable = False
+    for idx, event in enumerate(tower.events):
+        if not (contacts & ~state.done & (1 << idx)):
+            continue
+        if event.kind in ("monster", "door", "toll", "goal"):
+            origin = analysis.pick_origin(vis, idx)
+            if origin is not None and tower.resolve(state, idx, origin) is not None:
+                actionable = True
+                break
+    if not actionable:
+        for si, shop in enumerate(analysis.shops):
+            origin = analysis.pick_shop_origin(vis, si)
+            if origin is not None and any(
+                tower.resolve_shop(state, si, oi, origin) is not None
+                for oi in range(len(shop.options))
+            ):
+                actionable = True
+                break
+    if not actionable:
+        return False, "opening_deadlock"
+
+    boss = tower.events[analysis.boss_index]
+    if boss.kind == "monster":
+        attack = init.attack
+        gold = getattr(init, "gold", 0)
+        xp = init.xp
+        for idx, event in enumerate(tower.events):
+            if init.done & (1 << idx) or idx == analysis.boss_index:
+                continue
+            if event.kind == "stat":
+                pairs = (event.value,) if isinstance(event.value[0], int) else event.value
+                attack += sum(gain for stat, gain in pairs if stat == 2 and gain > 0)
+            elif event.kind == "monster":
+                xp += max(0, event.value[3])
+                if len(event.value) > 8:
+                    gold += max(0, event.value[8])
+            elif event.kind == "gold":
+                gold += max(0, event.value)
+        # Allow both rank gains and full XP spending in this optimistic bound.
+        rank_xp = xp
+        for threshold, gain, _, _ in tower.growth[init.rank:]:
+            if rank_xp < threshold:
+                break
+            rank_xp -= threshold
+            attack += max(0, gain)
+        counts = getattr(init, "shop_counts", ())
+        attack += _max_shop_attack(analysis.shops, "gold", gold, counts)
+        attack += _max_shop_attack(analysis.shops, "xp", xp, counts)
+        if attack <= boss.value[2]:
+            return False, "boss_unbreakable"
+    return True, None
 
 
 class DynamicHeuristic:
@@ -1164,40 +1292,24 @@ class DynamicHeuristic:
                         key_bonus += 0.2 * self.key_scale * avg_excess * min(useful_hand, 3)
 
         score = s.hp + a.rem_potions(s.done) - est_rem_loss + xp_bonus + key_bonus
-        if a.has_shops and getattr(s, "gold", 0) > 0:
-            score += self._gold_shadow_bonus(s, full_clear=True)
+        if a.has_shops and _has_shop_funds(a, s):
+            score += self._shop_shadow_bonus(s)
         if self.opt_door_penalty is not None:
             for c, pen in enumerate(self.opt_door_penalty):
                 if pen:
                     score -= pen * (s.done & self._opt_door_masks[c]).bit_count()
         return score
 
-    def _gold_shadow_bonus(self, s, full_clear=False):
+    def _shop_shadow_bonus(self, s):
         a = self.analysis
-        gold = getattr(s, "gold", 0)
-        if gold <= 0 or not a.has_shops:
-            return 0.0
-
         sa = s.attack
         sd = s.defense
         sw = s.ward if a.use_ward else 0
         rem_m = a.req_monster_mask & ~s.done
-        mand_m = a.mandatory_monsters & ~s.done
         blend = self._fast_blend_loss
-        if not full_clear:
-            fa, fd, fw = a.final_stats
-            pa = sa + 0.35 * (fa - sa)
-            pd = sd + 0.35 * (fd - sd)
-            pw = (sw + 0.35 * (fw - sw)) if a.use_ward else 0.0
-            non_mand_total = (rem_m & ~mand_m).bit_count()
-            non_mand_w = min(6.0, 0.25 * non_mand_total) / max(non_mand_total, 1)
 
         def _eval_loss(v, da=0, dd=0, dw=0):
-            if full_clear:
-                return blend(v, sa + da, sd + dd, sw + dw)
-            return 0.5 * blend(v, sa + da, sd + dd, sw + dw) + 0.5 * blend(
-                v, pa + 0.65 * da, pd + 0.65 * dd, (pw + 0.65 * dw) if a.use_ward else 0.0
-            )
+            return blend(v, sa + da, sd + dd, sw + dw)
 
         base_loss = 0.0
         atk_save = 0.0
@@ -1207,11 +1319,7 @@ class DynamicHeuristic:
             rcnt = (rem_m & mt.mask).bit_count()
             if not rcnt:
                 continue
-            if full_clear:
-                w = float(rcnt)
-            else:
-                mcnt = (mand_m & mt.mask).bit_count()
-                w = mcnt + non_mand_w * (rcnt - mcnt)
+            w = float(rcnt)
             val = mt.value
             l0 = _eval_loss(val)
             base_loss += w * l0
@@ -1246,28 +1354,36 @@ class DynamicHeuristic:
         if rem_m.bit_count() * 2 >= total_req:
             atk_save *= 1.05
 
-        best_rate = 0.0
-        sc = getattr(s, "shop_counts", ())
-        for sh in a.shops:
-            if sh.currency != "gold":
-                continue
-            for oidx, opt in enumerate(sh.options):
-                if opt.keys:
-                    continue
-                cost = max(sh.price(oidx, sc), 1)
-                val = (
-                    opt.hp
-                    + opt.attack * atk_save
-                    + opt.defense * def_save
-                    + (opt.ward * ward_save if a.use_ward else 0.0)
-                )
-                rate = val / cost
-                if rate > best_rate:
-                    best_rate = rate
+        return self._currency_shadow(s, base_loss, atk_save, def_save, ward_save)
 
-        hp_rate = a.best_hp_per_gold
-        stat_cap = base_loss + gold * hp_rate
-        return max(gold * hp_rate * 0.98, self.gold_discount * min(gold * best_rate, stat_cap))
+    def _currency_shadow(self, s, base_loss, atk_save, def_save, ward_save):
+        a = self.analysis
+        bonus = 0.0
+        sc = getattr(s, "shop_counts", ())
+        for currency, enabled, hp_rate in (
+            ("gold", a.has_gold_shops, a.best_hp_per_gold),
+            ("xp", a.has_xp_shops, a.best_hp_per_xp),
+        ):
+            if not enabled:
+                continue
+            funds = _shop_balance(s, currency)
+            if funds <= 0:
+                continue
+            best_rate = 0.0
+            for sh in a.shops:
+                if sh.currency != currency:
+                    continue
+                for oi, opt in enumerate(sh.options):
+                    if opt.keys:
+                        continue
+                    cost = max(sh.price(oi, sc), 1)
+                    value = opt.hp + opt.attack * atk_save + opt.defense * def_save
+                    if a.use_ward:
+                        value += opt.ward * ward_save
+                    best_rate = max(best_rate, value / cost)
+            bonus += max(funds * hp_rate * 0.98,
+                         self.gold_discount * min(funds * best_rate, base_loss + funds * hp_rate))
+        return bonus
 
     def _score_reach_goal(self, s, spares):
         a = self.analysis
@@ -1322,37 +1438,10 @@ class DynamicHeuristic:
                     scarcity = 1.0 + 0.5 * min(rem_doors / max(avail, 1), 2.0)
                     key_bonus += 0.5 * self.key_scale * scale * useful * scarcity
 
-            gold = getattr(s, "gold", 0)
-            gold_bonus = 0.0
-            if gold > 0:
-                total_req = max(a.req_monster_mask.bit_count(), 1)
-                eff_atk_save = atk_save * (1.05 if rem_m.bit_count() * 2 >= total_req else 1.0)
-                best_rate = 0.0
-                sc = getattr(s, "shop_counts", ())
-                for sh in a.shops:
-                    if sh.currency != "gold":
-                        continue
-                    for oidx, opt in enumerate(sh.options):
-                        if opt.keys:
-                            continue
-                        cost = max(sh.price(oidx, sc), 1)
-                        val = (
-                            opt.hp
-                            + opt.attack * eff_atk_save
-                            + opt.defense * def_save
-                            + (opt.ward * ward_save if self._use_ward else 0.0)
-                        )
-                        rate = val / cost
-                        if rate > best_rate:
-                            best_rate = rate
-                hp_rate = a.best_hp_per_gold
-                stat_cap = est_loss + gold * hp_rate
-                gold_bonus = max(
-                    gold * hp_rate * 0.98,
-                    self.gold_discount * min(gold * best_rate, stat_cap),
-                )
-
-            score = s.hp - est_loss + key_bonus + gold_bonus
+            if rem_m.bit_count() * 2 >= max(a.req_monster_mask.bit_count(), 1):
+                atk_save *= 1.05
+            spend_bonus = self._currency_shadow(s, est_loss, atk_save, def_save, ward_save)
+            score = s.hp - est_loss + key_bonus + spend_bonus
             if self.atk_pref != 1.0:
                 init_st = tower.initial
                 score += (self.atk_pref - 1.0) * (
@@ -1633,15 +1722,14 @@ def _find_rank_up_macro(tower, state, contact_mask, allowed_mask=None):
 
 
 def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
-    """Spend remaining gold at reachable shops to maximize post-boss HP."""
+    """Spend remaining currency at reachable shops to maximize post-boss HP."""
     best_exit = None
     direct = tower.resolve(node.state, boss_idx, boss_origin)
     if direct is not None:
         best_exit = Node(direct, node, boss_idx)
 
     s0 = node.state
-    gold0 = getattr(s0, "gold", 0)
-    if gold0 <= 0:
+    if not _has_shop_funds(analysis, s0):
         return best_exit
 
     r_shops = [si for si in range(len(analysis.shops)) if vis & analysis.shop_vis_mask[si]]
@@ -1649,10 +1737,10 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
         return best_exit
 
     shop_opts = []
-    best_hp_opt = None  # (rate, si, oi, origin)
+    best_hp_opts = {}
     for si in r_shops:
         sh = analysis.shops[si]
-        if sh.currency != "gold":
+        if _shop_balance(s0, sh.currency) <= 0:
             continue
         origin = analysis.pick_shop_origin(vis, si)
         if origin is None:
@@ -1662,10 +1750,13 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
                 continue
             shop_opts.append((si, oi, opt, origin))
             if opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
-                c0 = max(sh.price(oi, getattr(s0, "shop_counts", ())), 1)
-                rate = opt.hp / c0
-                if best_hp_opt is None or rate > best_hp_opt[0]:
-                    best_hp_opt = (rate, si, oi, origin)
+                cost = sh.price(oi, s0.shop_counts)
+                if cost > _shop_balance(s0, sh.currency):
+                    continue
+                rate = opt.hp / max(cost, 1)
+                prev = best_hp_opts.get(sh.currency)
+                if prev is None or rate > prev[0]:
+                    best_hp_opts[sh.currency] = (rate, si, oi, origin)
 
     if not shop_opts:
         return best_exit
@@ -1675,12 +1766,14 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
     boss_is_monster = tower.events[boss_idx].kind == "monster"
 
     def _est_score(st):
+        hp = (st.hp + st.gold * analysis.best_hp_per_gold
+              + st.xp * analysis.best_hp_per_xp)
         if boss_is_monster:
             bl = tower.battle_loss(boss_val, st.attack, st.defense, st.ward)
             if bl is not None:
-                return st.hp + getattr(st, "gold", 0) * analysis.best_hp_per_gold - bl
-            return st.hp + getattr(st, "gold", 0) * analysis.best_hp_per_gold - 10**6 + st.attack * 20
-        return st.hp + getattr(st, "gold", 0) * analysis.best_hp_per_gold
+                return hp - bl
+            return hp - 10**6 + st.attack * 20
+        return hp
 
     pq = [(-_est_score(s0), 0, -1, node)]
     visited = {}
@@ -1696,18 +1789,17 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
         if b_try is not None and (best_exit is None or b_try.hp > best_exit.state.hp):
             best_exit = Node(b_try, cur_node, boss_idx)
 
-        if best_hp_opt is not None and getattr(cst, "gold", 0) > 0:
-            _, h_si, h_oi, h_orig = best_hp_opt
-            hp_cur = cur_node
+        hp_cur = cur_node
+        for _, h_si, h_oi, h_orig in best_hp_opts.values():
             for _ in range(200):
                 nxt_hp = tower.resolve_shop(hp_cur.state, h_si, h_oi, h_orig)
                 if nxt_hp is None:
                     break
                 hp_cur = Node(nxt_hp, hp_cur, ("shop", h_si, h_oi))
-            if hp_cur is not cur_node:
-                b_hp = tower.resolve(hp_cur.state, boss_idx, boss_origin)
-                if b_hp is not None and (best_exit is None or b_hp.hp > best_exit.state.hp):
-                    best_exit = Node(b_hp, hp_cur, boss_idx)
+        if hp_cur is not cur_node:
+            b_hp = tower.resolve(hp_cur.state, boss_idx, boss_origin)
+            if b_hp is not None and (best_exit is None or b_hp.hp > best_exit.state.hp):
+                best_exit = Node(b_hp, hp_cur, boss_idx)
 
         for p_idx in range(max(last_pair_idx, 0), len(shop_opts)):
             si, oi, opt, origin = shop_opts[p_idx]
@@ -1719,6 +1811,8 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
             if nxt is None:
                 continue
             key = (nxt.attack, nxt.defense, nxt.ward, nxt.shop_counts)
+            if analysis.has_xp_shops:
+                key += (nxt.xp, p_idx)
             prev = visited.get(key)
             if prev is not None and prev[0] >= nxt.hp and prev[1] >= nxt.gold:
                 continue
@@ -1730,6 +1824,35 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
     return best_exit
 
 
+def _retain_currency_pareto(entries, candidate, use_xp):
+    def resources(entry):
+        state = entry[0].state
+        return (state.hp, state.gold, state.xp) if use_xp else (state.hp, state.gold)
+
+    def dominates(left, right):
+        return all(a >= b for a, b in zip(left, right))
+
+    funds = resources(candidate)
+    kept = []
+    for entry in entries:
+        prior = resources(entry)
+        if dominates(prior, funds):
+            return entries
+        if not dominates(funds, prior):
+            kept.append((prior, entry))
+    kept.append((funds, candidate))
+    dimensions = len(funds)
+    if len(kept) <= (4 if use_xp else 2):
+        return [entry for _, entry in kept]
+    extrema = [
+        max(range(len(kept)), key=lambda i: (kept[i][0][axis], kept[i][0]))
+        for axis in range(dimensions)
+    ]
+    if use_xp:
+        extrema.append(max(range(len(kept)), key=lambda i: sum(kept[i][0])))
+    return [kept[i][1] for i in dict.fromkeys(extrema)]
+
+
 def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn):
     """Expand intra-bucket reachable shop purchases (0-buy hoard, bursts, needed keys)."""
     shops = analysis.shops
@@ -1739,93 +1862,50 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
     def _keep(entry):
         st = entry[0].state
         k = (st.done, entry[1], st.attack, st.defense, st.ward, st.keys, getattr(st, "shop_counts", ()))
-        plist = dedup.get(k)
-        if plist is None:
-            dedup[k] = [entry]
-            return
-        ng = getattr(st, "gold", 0)
-        if any(p[0].state.hp >= st.hp and getattr(p[0].state, "gold", 0) >= ng for p in plist):
-            return
-        kept = [
-            p for p in plist
-            if not (st.hp >= p[0].state.hp and ng >= getattr(p[0].state, "gold", 0))
-        ]
-        kept.append(entry)
-        if len(kept) > 2:
-            by_hp = max(kept, key=lambda p: (p[0].state.hp, getattr(p[0].state, "gold", 0)))
-            by_gold = max(kept, key=lambda p: (getattr(p[0].state, "gold", 0), p[0].state.hp))
-            kept = [by_hp] if by_hp is by_gold else [by_hp, by_gold]
-        dedup[k] = kept
+        if analysis.has_xp_shops:
+            k += (st.rank,)
+        dedup[k] = _retain_currency_pareto(dedup.get(k, ()), entry, analysis.has_xp_shops)
 
     for entry in beam:
         _keep(entry)
         node, vis, rc, blk, _ = entry
         s = node.state
-        gold = getattr(s, "gold", 0)
-        if gold <= 0:
+        if not _has_shop_funds(analysis, s):
             continue
 
         r_shops = [si for si in range(len(shops)) if vis & vis_masks[si]]
         if not r_shops:
             continue
 
-        # Cross-shop dominance for shared counter IDs (higher floor store dominates lower floor)
-        best_by_cid = {}
-        kept_shops = []
-        for si in r_shops:
-            sh = shops[si]
-            if sh.currency != "gold":
-                continue
-            if sh.counter_id < 0:
-                kept_shops.append(si)
-            else:
-                score_s = (
-                    max((o.attack for o in sh.options), default=0),
-                    max((o.defense for o in sh.options), default=0),
-                    max((o.hp for o in sh.options), default=0),
-                )
-                prev = best_by_cid.get(sh.counter_id)
-                if prev is None or score_s > prev[0]:
-                    best_by_cid[sh.counter_id] = (score_s, si)
-        for _, si in best_by_cid.values():
-            kept_shops.append(si)
-
         sc = getattr(s, "shop_counts", ())
         stat_cands = []
         key_cands = []
-        best_pure_rate = {"atk": 0.0, "def": 0.0, "ward": 0.0}
-        for si in kept_shops:
+        for si in r_shops:
             sh = shops[si]
+            funds = _shop_balance(s, sh.currency)
             origin = analysis.pick_shop_origin(vis, si)
             if origin is None:
                 continue
             for oi, opt in enumerate(sh.options):
                 cost = sh.price(oi, sc)
-                if cost <= 0 or cost > gold:
+                if cost <= 0 or cost > funds:
                     continue
                 if opt.keys:
                     key_cands.append((si, oi, opt, origin))
                 elif opt.attack > 0 or opt.defense > 0 or opt.ward > 0:
-                    stat_cands.append((si, oi, opt, cost, sh.counter_id < 0, origin))
-                    if opt.hp == 0 and sh.counter_id < 0:
-                        if opt.attack > 0 and opt.defense == 0 and opt.ward == 0:
-                            best_pure_rate["atk"] = max(best_pure_rate["atk"], opt.attack / cost)
-                        elif opt.defense > 0 and opt.attack == 0 and opt.ward == 0:
-                            best_pure_rate["def"] = max(best_pure_rate["def"], opt.defense / cost)
-                        elif opt.ward > 0 and opt.attack == 0 and opt.defense == 0:
-                            best_pure_rate["ward"] = max(best_pure_rate["ward"], opt.ward / cost)
+                    pricing = () if opt.cost is not None else sh.pricing
+                    price_group = (sh.currency, sh.counter_id, pricing)
+                    rewards = (opt.hp, opt.attack, opt.defense, opt.ward)
+                    stat_cands.append((si, oi, cost, origin, price_group, rewards))
 
-        for si, oi, opt, cost, is_fixed, origin in stat_cands:
-            if is_fixed and opt.hp == 0:
-                if opt.attack > 0 and opt.defense == 0 and opt.ward == 0:
-                    if opt.attack / cost < best_pure_rate["atk"] - 1e-9:
-                        continue
-                elif opt.defense > 0 and opt.attack == 0 and opt.ward == 0:
-                    if opt.defense / cost < best_pure_rate["def"] - 1e-9:
-                        continue
-                elif opt.ward > 0 and opt.attack == 0 and opt.defense == 0:
-                    if opt.ward / cost < best_pure_rate["ward"] - 1e-9:
-                        continue
+        for si, oi, cost, origin, price_group, rewards in stat_cands:
+            if analysis.is_symmetric and any(
+                group2 == price_group and cost2 <= cost
+                and all(a >= b for a, b in zip(rewards2, rewards))
+                and (cost2 < cost or rewards2 != rewards or (si2, oi2) < (si, oi))
+                for si2, oi2, cost2, _, group2, rewards2 in stat_cands
+            ):
+                continue
 
             steps = []
             cur = node
@@ -1900,6 +1980,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     sentries = tower.sentries
     gate_bit = getattr(analysis, "gate_group_bit", 0)
     has_shops = getattr(analysis, "has_shops", False)
+    has_tolls = getattr(analysis, "has_tolls", False)
+    toll_mask = getattr(analysis, "toll_mask", 0)
+    has_xp_shops = getattr(analysis, "has_xp_shops", False)
+    has_gold_shops = getattr(analysis, "has_gold_shops", has_shops)
+    has_gold_sink = has_gold_shops or has_tolls
+    can_spend_gold = has_shops or has_tolls
     use_lazy = (
         lazy_hp
         and getattr(analysis, "is_symmetric", False)
@@ -1918,7 +2004,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     def _classify_reach(idx, nxt, loss, ebit, xp_val):
         nonlocal max_unlocking_loss
         nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
-        if not use_lazy or (ebit & sentries):
+        if not use_lazy or (ebit & (sentries | toll_mask)):
             if loss > max_unlocking_loss:
                 max_unlocking_loss = loss
             unlocking_out.append(
@@ -1974,7 +2060,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if (s.done & required) == required:
                 origin = analysis.pick_origin(vis, idx)
                 if origin is not None:
-                    if has_shops and getattr(s, "gold", 0) > 0:
+                    if has_shops and _has_shop_funds(analysis, s):
                         best_boss = _cashout_before_boss(tower, analysis, node, vis, idx, origin)
                         if best_boss is not None:
                             yield best_boss, 0, 0, 0
@@ -1996,6 +2082,15 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if nxt is None or analysis.keys_spare(nxt) is None:
                 continue
             _classify_reach(idx, nxt, 0, ebit, -1)
+            continue
+
+        if e.kind == "toll":
+            if s.gold >= e.value:
+                origin = analysis.pick_origin(vis, idx)
+                if origin is not None:
+                    nxt = tower.resolve(s, idx, origin)
+                    if nxt is not None:
+                        _classify_reach(idx, nxt, 0, ebit, -1)
             continue
 
         if e.kind == "monster":
@@ -2023,7 +2118,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     for out in unlocking_out:
         yield out
 
-    if has_shops and not has_unlocking and unaffordable_unlock_monsters and getattr(s, "gold", 0) > 0:
+    if has_shops and not has_unlocking and unaffordable_unlock_monsters and _has_shop_funds(analysis, s):
         loss_m, m_idx = min(unaffordable_unlock_monsters, key=lambda item: item[0])
         m_origin = analysis.pick_origin(vis, m_idx)
         if m_origin is not None:
@@ -2031,7 +2126,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if not (vis & analysis.shop_vis_mask[si]):
                     continue
                 sh = analysis.shops[si]
-                if sh.currency != "gold":
+                if _shop_balance(s, sh.currency) <= 0:
                     continue
                 sh_orig = analysis.pick_shop_origin(vis, si)
                 if sh_orig is None:
@@ -2094,7 +2189,9 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     if hp_pocket_monsters:
         need_hp = not has_unlocking or has_unaffordable_unlocking
         for ratio, loss, net_hp, gold_val, cand, cv, crc, cblk in hp_pocket_monsters:
-            if not is_full_clear and net_hp <= 0 and not can_rank and not (has_shops and gold_val > 0):
+            earns_currency = ((has_gold_sink and gold_val > 0)
+                              or (has_xp_shops and cand.state.xp > s.xp))
+            if not is_full_clear and net_hp <= 0 and not can_rank and not earns_currency:
                 continue
             if need_hp or (net_hp > 0 and s.hp <= max_unlocking_loss + loss):
                 yield cand, cv, crc, cblk
@@ -2128,25 +2225,27 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                         if nxt is not None:
                             nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
                             yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
-        elif has_shops:
-            gold_cands = []
+        elif can_spend_gold:
+            currency_cands = []
             low_hp_cap = s.hp // 4
             stuck_mode = (not has_unlocking) or bool(unaffordable_unlock_monsters)
             for _, loss, idx in non_unlocking_monsters:
                 ev = events[idx].value
                 g_drop = ev[8] if len(ev) > 8 else 0
-                if g_drop <= 0:
+                reward = max(g_drop if has_gold_sink else 0, ev[3] if has_xp_shops else 0)
+                if reward <= 0:
                     continue
                 if stuck_mode or loss == 0 or loss <= low_hp_cap:
-                    gold_cands.append((loss / g_drop, loss, idx, None))
+                    currency_cands.append((loss / reward, loss, idx, None))
             for _, loss, g_drop, cand, cv, crc, cblk in extra_non_unlock:
-                if g_drop <= 0:
+                reward = max(g_drop if has_gold_sink else 0, cand.state.xp - s.xp if has_xp_shops else 0)
+                if reward <= 0:
                     continue
                 if stuck_mode or loss == 0 or loss <= low_hp_cap:
-                    gold_cands.append((loss / g_drop, loss, -1, (cand, cv, crc, cblk)))
-            gold_cands.sort(key=lambda item: (item[0], item[1]))
+                    currency_cands.append((loss / reward, loss, -1, (cand, cv, crc, cblk)))
+            currency_cands.sort(key=lambda item: (item[0], item[1]))
             limit = 3 if stuck_mode else 2
-            for _, _, idx, cached in gold_cands[:limit]:
+            for _, _, idx, cached in currency_cands[:limit]:
                 if cached is not None:
                     yield cached
                 else:
@@ -2220,26 +2319,26 @@ def bucketed_beam_search(
     extra_mask = (analysis.door_mask & ~door_mask) if extra_doors > 0 else 0
     sig_mask = door_mask | extra_mask
     has_shops = getattr(analysis, "has_shops", False)
+    has_tolls = getattr(analysis, "has_tolls", False)
+    has_xp_shops = getattr(analysis, "has_xp_shops", False)
+    use_currency_pareto = has_shops or has_tolls
 
     sig_fn = None
     if has_shops:
         init_atk = tower.initial.attack
         init_def = tower.initial.defense
-        min_sh_cost = min(
-            (
-                opt.cost if opt.cost is not None else sh.pricing[1]
-                for sh in analysis.shops
-                for opt in sh.options
-                if (opt.cost is not None and opt.cost > 0) or (len(sh.pricing) > 1 and sh.pricing[1] > 0)
-            ),
-            default=20,
-        )
+        min_cost = {}
+        for sh in analysis.shops:
+            for oi in range(len(sh.options)):
+                cost = sh.price(oi, tower.initial.shop_counts)
+                if cost > 0:
+                    min_cost[sh.currency] = min(cost, min_cost.get(sh.currency, cost))
 
         def _shop_sig(item):
             st = item[0].state
             diff_ad = (st.attack - init_atk) - (st.defense - init_def)
             bias = 1 if diff_ad > 3 else (-1 if diff_ad < -3 else 0)
-            hoard = 1 if getattr(st, "gold", 0) >= 2 * min_sh_cost else 0
+            hoard = any(_shop_balance(st, currency) >= 2 * cost for currency, cost in min_cost.items())
             return (st.done & sig_mask, bias, hoard)
 
         sig_fn = _shop_sig
@@ -2249,7 +2348,7 @@ def bucketed_beam_search(
         if extra_doors == 0
         else 0
     )
-    if target_done is None and accept_fn is None and not analysis.relaxed_keys and not has_shops:
+    if target_done is None and accept_fn is None and not analysis.relaxed_keys and not use_currency_pareto:
         if getattr(analysis, "is_full_clear", True) or (
             getattr(analysis, "boss_final_loss", 0) < 10**9
             and analysis.exit_hp_bound(root.state, unreachable_hp) >= 1
@@ -2272,9 +2371,11 @@ def bucketed_beam_search(
     buckets = {}
     b0 = (root.state.done & work_mask).bit_count()
     root_entry = (root, vis0, rc0, blk0, spares0)
-    if has_shops:
+    if use_currency_pareto:
         rs = root.state
         rk = (rs.done, vis0, rs.attack, rs.defense, rs.ward, rs.keys, getattr(rs, "shop_counts", ()))
+        if has_xp_shops:
+            rk += (rs.rank,)
         buckets[b0] = {rk: [root_entry]}
     else:
         buckets[b0] = {(root.state.done, vis0): root_entry}
@@ -2289,10 +2390,11 @@ def bucketed_beam_search(
         bucket = buckets.pop(b, None)
         if not bucket:
             continue
-        if has_shops:
+        if use_currency_pareto:
             raw_entries = [item for plist in bucket.values() for item in plist]
             beam = select_diverse_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
-            beam = _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn)
+            if has_shops:
+                beam = _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn)
         else:
             beam = select_diverse_beam(list(bucket.values()), width, sig_mask, priority_fn)
 
@@ -2340,28 +2442,16 @@ def bucketed_beam_search(
                     dest_b = b + 1
                 dest_bucket = buckets.setdefault(dest_b, {})
                 cand_entry = (cand, cand_vis, cand_rc, cand_blk, spares)
-                if has_shops:
+                if use_currency_pareto:
                     k = (
                         new.done, cand_vis, new.attack, new.defense,
                         new.ward, new.keys, getattr(new, "shop_counts", ()),
                     )
-                    plist = dest_bucket.get(k)
-                    if plist is None:
-                        dest_bucket[k] = [cand_entry]
-                    else:
-                        ngold = getattr(new, "gold", 0)
-                        if any(p[0].state.hp >= new.hp and getattr(p[0].state, "gold", 0) >= ngold for p in plist):
-                            continue
-                        kept = [
-                            p for p in plist
-                            if not (new.hp >= p[0].state.hp and ngold >= getattr(p[0].state, "gold", 0))
-                        ]
-                        kept.append(cand_entry)
-                        if len(kept) > 2:
-                            by_hp = max(kept, key=lambda p: (p[0].state.hp, getattr(p[0].state, "gold", 0)))
-                            by_gold = max(kept, key=lambda p: (getattr(p[0].state, "gold", 0), p[0].state.hp))
-                            kept = [by_hp] if by_hp is by_gold else [by_hp, by_gold]
-                        dest_bucket[k] = kept
+                    if has_xp_shops:
+                        k += (new.rank,)
+                    dest_bucket[k] = _retain_currency_pareto(
+                        dest_bucket.get(k, ()), cand_entry, has_xp_shops
+                    )
                 else:
                     k = (new.done, cand_vis)
                     old = dest_bucket.get(k)

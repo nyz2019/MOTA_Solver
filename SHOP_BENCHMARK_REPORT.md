@@ -1,59 +1,62 @@
-# 第一阶段金币商店（Phase 1 Gold Shop）回归与专项实测报告
+# 金币与 EXP 商店回归与专项实测报告
 
 ## 一、 LightQ 基准回归（经 Unified IR 重算与验算）
 
 | 塔 | 目标模式 | 参考最优HP | IR重算HP | 最低HP | 怪/宝石 | 耗时(s) | 独立验算 | 核心战损 |
 | :--- | :--- | ---: | ---: | ---: | :---: | ---: | :---: | :--- |
-| 尖角塔 (困难) | `full_clear` | 88 | 88 | 21 | 59/24 | 44.4 | PASS | 黑莱姆x7=1649, 尖角莱姆x1=892, 粉莱姆x7=363, 红莱姆x9=244 |
-| 死灵之塔 (困难) | `full_clear` | 26 | 26 | 14 | 49/24 | 90.0 | PASS | 雷电法师x1=1380, 青色牙蝠x1=814, 骷髅队长x1=694, 见习法师x9=654 |
+| 尖角塔 (困难) | `full_clear` | 88 | 88 | 21 | 59/24 | 57.04 | PASS | 黑莱姆x7=1649, 尖角莱姆x1=892, 粉莱姆x7=363, 红莱姆x9=244 |
+| 死灵之塔 (困难) | `full_clear` | 26 | 26 | 14 | 49/24 | 90.07 | PASS | 雷电法师x1=1380, 青色牙蝠x1=814, 骷髅队长x1=694, 见习法师x9=654 |
 
 ## 二、 S0 独立商店塔专项汇总
 
-- 覆盖 S0 独立商店塔：**7**（商店解析 100%，`ignored_shops = 0`）
-- 完整通关并经 Replay Oracle 验算：**1 / 7**
+- 覆盖 S0 独立商店塔 **6**
+- 历史基线（完整通关／原分母） **1/7**
+- 分诊后完整通关且回放验算／有效静态塔 **1 / 6**
+- EXP 店／收费门／开放纯装饰暗墙合计 **0/0/0**
 
-| 相对路径 | 商店数/机制 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损说明 |
-| :--- | :---: | :--- | :---: | :---: | :--- | ---: | :--- |
-| `已知作者的魔塔\大油肉球 - 一个多小时盖的10层塔` | 2 (`fixed`) | `1000/10/10/0` | **unsolved** | - | - | 15.0 | goal=explicit_goal, near_prog=68, near_hp=2382, reach_shops=[0], near_stats=19/18/130G |
-| `已知作者的魔塔\加文斯利 - 杂鱼魔塔` | 1 (`fixed`) | `1000/10/10/0` | **solved** (PASS) | 6639 (182) | +1攻x29 | 2.87 | goal=explicit_boss; shops=1/0; 购:+1攻x29; 魔神x1=2230, 骑士x1=1738, 高级岩浆骑士x1=1642, 水银法师:64:512x5=1275 |
-| `已知作者的魔塔\结界卫兵 - 雪山魔塔` | 2 (`fixed+key`) | `1000/5/5/0` | **unsolved** | - | - | 15.0 | goal=explicit_goal, near_prog=132, near_hp=1341, reach_shops=[0, 1], near_stats=69/51/271G |
-| `未知作者的魔塔\小亮闯魔塔` | 1 (`fixed`) | `1000/10/10/0` | **unsolved** | - | - | 7.46 | goal=explicit_goal, near_prog=66, near_hp=25, reach_shops=[0], near_stats=32/27/79G, ign_lv=4 |
-| `未知作者的魔塔\逃出魔塔` | 2 (`fixed+key`) | `1000/10/10/0` | **unsolved** | - | - | 2.58 | goal=explicit_goal, near_prog=50, near_hp=1292, reach_shops=[0, 1], near_stats=30/30/23G, ign_lv=9 |
-| `未知作者的魔塔\风雨魔塔2` | 2 (`fixed`) | `1000/10/10/0` | **unsolved** | - | - | 15.0 | goal=explicit_goal, near_prog=95, near_hp=917, reach_shops=[0], near_stats=32/30/173G |
-| `未知作者的魔塔\雪莲魔塔` | 2 (`fixed+key`) | `1000/10/10/0` | **unsolved** | - | - | 15.0 | goal=explicit_boss, near_prog=94, near_hp=922, reach_shops=[0, 1], near_stats=39/30/154G |
+| 相对路径 | 商店数/机制 | EXP店/收费门/开放暗墙 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损说明 |
+| :--- | :---: | :---: | :--- | :---: | :---: | :--- | ---: | :--- |
+| `已知作者的魔塔\加文斯利 - 杂鱼魔塔` | 1 (`gold/fixed`) | 0/0/0 | `1000/10/10/0` | **solved** (PASS) | 6639 (182) | +1攻x29 | 4.07 | goal=explicit_boss; shops=1/0; 购:+1攻x29; 魔神x1=2230, 骑士x1=1738, 高级岩浆骑士x1=1642, 水银法师:64:512x5=1275 |
+| `已知作者的魔塔\结界卫兵 - 雪山魔塔` | 2 (`gold/fixed+key`) | 0/0/0 | `1000/5/5/0` | **unsolved** | - | - | 15.0 | goal=explicit_goal, near_prog=113, near_hp=1320, reach_shops=[0, 1], near_stats=61/45/255G/0XP |
+| `未知作者的魔塔\小亮闯魔塔` | 1 (`gold/fixed`) | 0/0/0 | `1000/10/10/0` | **unsolved** | - | - | 10.14 | goal=explicit_goal, near_prog=66, near_hp=25, reach_shops=[0], near_stats=32/27/79G/0XP, ign_lv=4 |
+| `未知作者的魔塔\逃出魔塔` | 2 (`gold/fixed+key`) | 0/0/0 | `1000/10/10/0` | **unsolved** | - | - | 4.1 | goal=explicit_goal, near_prog=50, near_hp=1292, reach_shops=[0, 1], near_stats=30/30/23G/0XP, ign_lv=9 |
+| `未知作者的魔塔\风雨魔塔2` | 2 (`gold/fixed`) | 0/0/0 | `1000/10/10/0` | **unsolved** | - | - | 15.0 | goal=explicit_goal, near_prog=73, near_hp=658, reach_shops=[0], near_stats=28/20/59G/0XP |
+| `未知作者的魔塔\雪莲魔塔` | 2 (`gold/fixed+key`) | 0/0/0 | `1000/10/10/0` | **unsolved** | - | - | 15.02 | goal=explicit_boss, near_prog=73, near_hp=1241, reach_shops=[0, 1], near_stats=38/26/32G/0XP |
 
-## 三、 S1 典型金币商店塔抽样（覆盖二次递增 `CE 14` / 手写定额与线性 / 钥匙商店）
+## 三、 S1 典型商店塔抽样
 
-- 覆盖 S1 抽样：**11**，完整通关并经 Replay Oracle 验算：**2 / 11**
+- 覆盖 S1 抽样 **11**
+- 历史基线（完整通关／原分母） **2/11**
+- 分诊后完整通关且回放验算／有效静态塔 **2 / 9**
+- EXP 店／收费门／开放纯装饰暗墙合计 **5/1/7**
 
-| 相对路径 | 商店数/机制 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损与阻塞机制 |
-| :--- | :---: | :--- | :---: | :---: | :--- | ---: | :--- |
-| `未知作者的魔塔\魔界迷踪1.1` | 1 (`quadratic`) | `10000/3000/1000/100` | **solved** (PASS) | 13400 (10000) | +400血x2 | 0.12 | goal=strongest_top_floor; shops=1/0; 购:+400血x2 |
-| `已知作者的魔塔\地獄魔魂 - 诡计魔塔（陷阱魔塔）` | 1 (`fixed+key`) | `2000/20/20/20` | **solved** (PASS) | 2000 (2000) | - | 0.06 | goal=explicit_goal; shops=1/0 |
-| `已知作者的魔塔\挖出兔宝宝 - 拯救小明` | 2 (`fixed+key`) | `1000/10/10/0` | **unsolved** | - | - | 14.7 | goal=explicit_goal, near_prog=75, near_hp=196, reach_shops=[0, 1], near_stats=40/19/18G |
-| `已知作者的魔塔\结界卫兵 - 结界卫兵拯救神隐之风` | 3 (`fixed+key`) | `1000/10/10/0` | **unsolved** | - | - | 14.7 | goal=explicit_boss, near_prog=100, near_hp=792, reach_shops=[0, 1], near_stats=62/57/43G, shops_ignored=1 |
-| `已知作者的魔塔\逆徊十六天 - ETD改塔v1.0（红海）` | 3 (`fixed+key`) | `500/15/10/0` | **unsolved** | - | - | 15.04 | goal=strongest_top_floor, near_prog=76, near_hp=9652, reach_shops=[0, 1, 2], near_stats=126/115/19G |
-| `已知作者的魔塔\魔羊羊1 - 兔魔塔\魔羊羊1 - 兔魔塔` | 1 (`linear`) | `100/1/1/0` | **unsolved** | - | - | 15.02 | goal=strongest_top_floor, near_prog=52, near_hp=325, reach_shops=[0], near_stats=6/5/69G, dw=1 |
-| `已知作者的魔塔\数码宝贝51 - 魔塔水潭` | 2 (`fixed+quadratic`) | `1000/12/12/10` | **unsolved** | - | - | 15.01 | goal=explicit_goal, near_prog=124, near_hp=5191, reach_shops=[0], near_stats=54/60/92G, dw=7 |
-| `已知作者的魔塔\红魔圣帝 - 七彩vs中级` | 1 (`quadratic`) | `500/200/100/1000` | **unsolved** | - | - | 15.03 | goal=strongest_top_floor, near_prog=90, near_hp=4025, reach_shops=[], near_stats=207/110/231G, dw=3 |
-| `未知作者的魔塔\AA魔塔10层正式版` | 3 (`fixed+key`) | `1000/10/10/0` | **unsolved** | - | - | 14.7 | goal=explicit_goal, near_prog=92, near_hp=544, reach_shops=[0, 1], near_stats=52/42/12G, ign_lv=8 |
-| `未知作者的魔塔\寻死之路` | 1 (`fixed+key`) | `1000/10/10/10` | **unsolved** | - | - | 8.82 | goal=explicit_goal, near_prog=176, near_hp=181258, reach_shops=[], near_stats=226/246/244G |
-| `已知作者的魔塔\herbsmog - 魔塔——恶魔刀锋10层测试版` | 2 (`fixed+quadratic+key`) | `1000/10/10/0` | **unsolved** | - | - | 4.79 | goal=strongest_top_floor, near_prog=33, near_hp=52, reach_shops=[], near_stats=12/20/37G, dw=11 |
+| 相对路径 | 商店数/机制 | EXP店/收费门/开放暗墙 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损与阻塞机制 |
+| :--- | :---: | :---: | :--- | :---: | :---: | :--- | ---: | :--- |
+| `未知作者的魔塔\魔界迷踪1.1` | 1 (`gold/quadratic`) | 0/0/0 | `10000/3000/1000/100` | **solved** (PASS) | 13400 (10000) | +400血x2 | 0.2 | goal=strongest_top_floor; shops=1/0; 购:+400血x2 |
+| `已知作者的魔塔\地獄魔魂 - 诡计魔塔（陷阱魔塔）` | 1 (`gold/fixed+key`) | 0/0/0 | `2000/20/20/20` | **solved** (PASS) | 2000 (2000) | - | 0.05 | goal=explicit_goal; shops=1/0 |
+| `已知作者的魔塔\挖出兔宝宝 - 拯救小明` | 3 (`gold/fixed+xp/fixed+key`) | 1/0/0 | `1000/10/10/0` | **unsolved** | - | - | 15.0 | goal=explicit_goal, near_prog=65, near_hp=555, reach_shops=[0, 2], near_stats=46/25/77G/45XP |
+| `已知作者的魔塔\结界卫兵 - 结界卫兵拯救神隐之风` | 5 (`gold/fixed+xp/fixed+key`) | 2/1/0 | `1000/10/10/0` | **unsolved** | - | - | 15.03 | goal=explicit_boss, near_prog=65, near_hp=1434, reach_shops=[0], near_stats=42/39/70G/135XP |
+| `已知作者的魔塔\逆徊十六天 - ETD改塔v1.0（红海）` | 3 (`gold/fixed+key`) | 0/0/0 | `500/15/10/0` | **unsolved** | - | - | 15.02 | goal=strongest_top_floor, near_prog=73, near_hp=9300, reach_shops=[0, 1, 2], near_stats=123/112/18G/0XP |
+| `已知作者的魔塔\魔羊羊1 - 兔魔塔\魔羊羊1 - 兔魔塔` | 1 (`gold/linear`) | 0/0/0 | `100/1/1/0` | **unsolved** | - | - | 15.0 | goal=strongest_top_floor, near_prog=49, near_hp=295, reach_shops=[0], near_stats=6/5/65G/65XP, dw=1 |
+| `已知作者的魔塔\数码宝贝51 - 魔塔水潭` | 2 (`gold/fixed+gold/quadratic`) | 0/0/7 | `1000/12/12/10` | **unsolved** | - | - | 15.01 | goal=explicit_goal, near_prog=85, near_hp=4889, reach_shops=[0], near_stats=42/47/18G/43XP, dw=7 |
+| `已知作者的魔塔\红魔圣帝 - 七彩vs中级` | 1 (`gold/quadratic`) | 0/0/0 | `500/200/100/1000` | **unsolved** | - | - | 15.03 | goal=strongest_top_floor, near_prog=84, near_hp=3350, reach_shops=[], near_stats=208/110/216G/63XP, dw=3 |
+| `未知作者的魔塔\AA魔塔10层正式版` | 5 (`gold/fixed+xp/fixed+key`) | 2/0/0 | `1000/10/10/0` | **unsolved** | - | - | 15.01 | goal=explicit_goal, near_prog=62, near_hp=219, reach_shops=[0, 2], near_stats=41/26/131G/15XP, ign_lv=8 |
+| `未知作者的魔塔\寻死之路` | 0 (`-`) | 0/0/0 | `-` | **unsupported** | - | - | 0.0 | Non-standard tower gimmick: forced_death_objective |
+| `已知作者的魔塔\herbsmog - 魔塔——恶魔刀锋10层测试版` | 2 (`gold/fixed+gold/quadratic+key`) | 0/0/0 | `1000/10/10/0` | **invalid_static** | - | - | 0.0 | health_check:goal_unreachable |
 
-## 四、 未解样本诊断（不引入 Phase 2 机制前提下的诚实边界）
+## 四、 未解与分诊详情
 
-- `已知作者的魔塔\大油肉球 - 一个多小时盖的10层塔` (`fixed`): goal=explicit_goal, near_prog=68, near_hp=2382, reach_shops=[0], near_stats=19/18/130G
-- `已知作者的魔塔\结界卫兵 - 雪山魔塔` (`fixed+key`): goal=explicit_goal, near_prog=132, near_hp=1341, reach_shops=[0, 1], near_stats=69/51/271G
-- `未知作者的魔塔\小亮闯魔塔` (`fixed`): goal=explicit_goal, near_prog=66, near_hp=25, reach_shops=[0], near_stats=32/27/79G, ign_lv=4
-- `未知作者的魔塔\逃出魔塔` (`fixed+key`): goal=explicit_goal, near_prog=50, near_hp=1292, reach_shops=[0, 1], near_stats=30/30/23G, ign_lv=9
-- `未知作者的魔塔\风雨魔塔2` (`fixed`): goal=explicit_goal, near_prog=95, near_hp=917, reach_shops=[0], near_stats=32/30/173G
-- `未知作者的魔塔\雪莲魔塔` (`fixed+key`): goal=explicit_boss, near_prog=94, near_hp=922, reach_shops=[0, 1], near_stats=39/30/154G
-- `已知作者的魔塔\挖出兔宝宝 - 拯救小明` (`fixed+key`): goal=explicit_goal, near_prog=75, near_hp=196, reach_shops=[0, 1], near_stats=40/19/18G
-- `已知作者的魔塔\结界卫兵 - 结界卫兵拯救神隐之风` (`fixed+key`): goal=explicit_boss, near_prog=100, near_hp=792, reach_shops=[0, 1], near_stats=62/57/43G, shops_ignored=1
-- `已知作者的魔塔\逆徊十六天 - ETD改塔v1.0（红海）` (`fixed+key`): goal=strongest_top_floor, near_prog=76, near_hp=9652, reach_shops=[0, 1, 2], near_stats=126/115/19G
-- `已知作者的魔塔\魔羊羊1 - 兔魔塔\魔羊羊1 - 兔魔塔` (`linear`): goal=strongest_top_floor, near_prog=52, near_hp=325, reach_shops=[0], near_stats=6/5/69G, dw=1
-- `已知作者的魔塔\数码宝贝51 - 魔塔水潭` (`fixed+quadratic`): goal=explicit_goal, near_prog=124, near_hp=5191, reach_shops=[0], near_stats=54/60/92G, dw=7
-- `已知作者的魔塔\红魔圣帝 - 七彩vs中级` (`quadratic`): goal=strongest_top_floor, near_prog=90, near_hp=4025, reach_shops=[], near_stats=207/110/231G, dw=3
-- `未知作者的魔塔\AA魔塔10层正式版` (`fixed+key`): goal=explicit_goal, near_prog=92, near_hp=544, reach_shops=[0, 1], near_stats=52/42/12G, ign_lv=8
-- `未知作者的魔塔\寻死之路` (`fixed+key`): goal=explicit_goal, near_prog=176, near_hp=181258, reach_shops=[], near_stats=226/246/244G
-- `已知作者的魔塔\herbsmog - 魔塔——恶魔刀锋10层测试版` (`fixed+quadratic+key`): goal=strongest_top_floor, near_prog=33, near_hp=52, reach_shops=[], near_stats=12/20/37G, dw=11
+- `已知作者的魔塔\结界卫兵 - 雪山魔塔` (`unsolved`, `gold/fixed+key`): goal=explicit_goal, near_prog=113, near_hp=1320, reach_shops=[0, 1], near_stats=61/45/255G/0XP
+- `未知作者的魔塔\小亮闯魔塔` (`unsolved`, `gold/fixed`): goal=explicit_goal, near_prog=66, near_hp=25, reach_shops=[0], near_stats=32/27/79G/0XP, ign_lv=4
+- `未知作者的魔塔\逃出魔塔` (`unsolved`, `gold/fixed+key`): goal=explicit_goal, near_prog=50, near_hp=1292, reach_shops=[0, 1], near_stats=30/30/23G/0XP, ign_lv=9
+- `未知作者的魔塔\风雨魔塔2` (`unsolved`, `gold/fixed`): goal=explicit_goal, near_prog=73, near_hp=658, reach_shops=[0], near_stats=28/20/59G/0XP
+- `未知作者的魔塔\雪莲魔塔` (`unsolved`, `gold/fixed+key`): goal=explicit_boss, near_prog=73, near_hp=1241, reach_shops=[0, 1], near_stats=38/26/32G/0XP
+- `已知作者的魔塔\挖出兔宝宝 - 拯救小明` (`unsolved`, `gold/fixed+xp/fixed+key`): goal=explicit_goal, near_prog=65, near_hp=555, reach_shops=[0, 2], near_stats=46/25/77G/45XP
+- `已知作者的魔塔\结界卫兵 - 结界卫兵拯救神隐之风` (`unsolved`, `gold/fixed+xp/fixed+key`): goal=explicit_boss, near_prog=65, near_hp=1434, reach_shops=[0], near_stats=42/39/70G/135XP
+- `已知作者的魔塔\逆徊十六天 - ETD改塔v1.0（红海）` (`unsolved`, `gold/fixed+key`): goal=strongest_top_floor, near_prog=73, near_hp=9300, reach_shops=[0, 1, 2], near_stats=123/112/18G/0XP
+- `已知作者的魔塔\魔羊羊1 - 兔魔塔\魔羊羊1 - 兔魔塔` (`unsolved`, `gold/linear`): goal=strongest_top_floor, near_prog=49, near_hp=295, reach_shops=[0], near_stats=6/5/65G/65XP, dw=1
+- `已知作者的魔塔\数码宝贝51 - 魔塔水潭` (`unsolved`, `gold/fixed+gold/quadratic`): goal=explicit_goal, near_prog=85, near_hp=4889, reach_shops=[0], near_stats=42/47/18G/43XP, dw=7
+- `已知作者的魔塔\红魔圣帝 - 七彩vs中级` (`unsolved`, `gold/quadratic`): goal=strongest_top_floor, near_prog=84, near_hp=3350, reach_shops=[], near_stats=208/110/216G/63XP, dw=3
+- `未知作者的魔塔\AA魔塔10层正式版` (`unsolved`, `gold/fixed+xp/fixed+key`): goal=explicit_goal, near_prog=62, near_hp=219, reach_shops=[0, 2], near_stats=41/26/131G/15XP, ign_lv=8
+- `未知作者的魔塔\寻死之路` (`unsupported`, `-`): Non-standard tower gimmick: forced_death_objective
+- `已知作者的魔塔\herbsmog - 魔塔——恶魔刀锋10层测试版` (`invalid_static`, `gold/fixed+gold/quadratic+key`): health_check:goal_unreachable

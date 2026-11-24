@@ -1,14 +1,15 @@
-"""Batch Unified-IR benchmark runner over LightQ regression, S0, and gold-shop corpora."""
+"""Batch Unified-IR benchmark runner over LightQ regression, S0, and shop corpora."""
 import argparse
 from collections import Counter
 import json
 from pathlib import Path
+import re
 from time import perf_counter
 
 from .adapters import load_lightq_necropolis, load_lightq_tip, load_rmxp_7630
 from .corpus_screen import discover_corpus, screen_rmxp_tower
 from .ir import UnsupportedTowerError
-from .static_solver import TowerAnalysis, solve_tower
+from .static_solver import TowerAnalysis, solve_tower, validate_tower_health
 
 
 DEFAULT_ROOT = Path("魔塔大集合/魔塔大集合2019")
@@ -30,6 +31,8 @@ CURATED_S1_SHOP_RELS = (
 
 def _tower_fingerprint(ir):
     sample_events = tuple((e.at, e.kind, e.value, e.name) for e in ir.events[:15])
+    shops = tuple((sh.at, sh.currency, sh.pricing, sh.counter_id, sh.options) for sh in ir.shops)
+    tolls = tuple((e.at, e.value) for e in ir.events if e.kind == "toll")
     return (
         len(ir.events),
         len(ir.cells),
@@ -40,7 +43,10 @@ def _tower_fingerprint(ir):
         ir.initial.ward,
         ir.initial.keys,
         getattr(ir.initial, "gold", 0),
-        len(getattr(ir, "shops", ())),
+        ir.initial.xp,
+        getattr(ir.initial, "shop_counts", ()),
+        shops,
+        tolls,
         ir.boss_at,
         ir.objective,
         sample_events,
@@ -53,6 +59,8 @@ def _format_monster_losses(records):
     for rec in records:
         if rec["类别"] == "monster":
             label = rec.get("怪物名") or rec["事件"]
+            if not label or re.fullmatch(r"怪物\s*\d+", label):
+                continue
             dmg_by_name[label] = dmg_by_name.get(label, 0) - rec["HP变化"]
             cnt_by_name[label] = cnt_by_name.get(label, 0) + 1
     parts = [
@@ -91,7 +99,7 @@ def _format_shop_buys(ir, records):
 def _summarize_pricing(ir):
     if not getattr(ir, "shops", ()):
         return "-"
-    kinds = sorted({sh.pricing[0] for sh in ir.shops})
+    kinds = sorted({f"{sh.currency}/{sh.pricing[0]}" for sh in ir.shops})
     if any(opt.keys for sh in ir.shops for opt in sh.options):
         kinds.append("key")
     return "+".join(kinds)
@@ -191,6 +199,9 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
         "init_stats": "-",
         "monsters_map": 0,
         "shops_parsed": 0,
+        "exp_shops_parsed": 0,
+        "tolls_parsed": 0,
+        "pure_dark_walls_opened": 0,
         "shops_ignored": 0,
         "pricing": "-",
         "ignored_level_items": 0,
@@ -223,6 +234,8 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
     entry["use_ward"] = ir.use_ward
     entry["monsters_map"] = sum(1 for e in ir.events if e.kind == "monster")
     entry["shops_parsed"] = audit.get("shops_parsed", len(ir.shops))
+    for counter in ("exp_shops_parsed", "tolls_parsed", "pure_dark_walls_opened"):
+        entry[counter] = audit.get(counter, 0)
     entry["shops_ignored"] = audit.get("ignored_shops", 0)
     entry["pricing"] = _summarize_pricing(ir)
     entry["ignored_level_items"] = audit.get("ignored_level_items", 0)
@@ -235,6 +248,12 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
             entry["note"] = f"同构镜像于 `{seen_fp[fp]}`"
             return entry, ir
         seen_fp[fp] = rel
+
+    healthy, reason = validate_tower_health(ir)
+    if not healthy:
+        entry["status"] = "invalid_static"
+        entry["note"] = f"health_check:{reason}"
+        return entry, ir
 
     t0 = perf_counter()
     sol, meta = solve_tower(ir, seconds=seconds, width=width)
@@ -255,7 +274,7 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
         ]
         if ir.shops:
             parts.append(f"reach_shops={reach_shops}")
-            parts.append(f"near_stats={st.get('attack')}/{st.get('defense')}/{st.get('gold', 0)}G")
+            parts.append(f"near_stats={st.get('attack')}/{st.get('defense')}/{st.get('gold', 0)}G/{st.get('xp', 0)}XP")
         if entry["shops_ignored"]:
             parts.append(f"shops_ignored={entry['shops_ignored']}")
         if entry["ignored_level_items"]:
@@ -348,7 +367,7 @@ def run_shop_benchmark(
     solve_necro=True,
     lightq_rows=None,
 ):
-    """Verify LightQ parity and benchmark Phase 1 Gold Shop towers across S0 & clean S1."""
+    """Verify LightQ parity and benchmark shop towers across S0 and curated S1."""
     root = Path(corpus_root)
     if lightq_rows is None:
         lightq_rows = _run_lightq_suite(solve_necro=solve_necro)
@@ -430,12 +449,24 @@ def _render_lightq_section(lines, lightq_rows):
         )
 
 
+def _valid_static_rows(rows):
+    return [r for r in rows if r["status"] in ("solved", "unsolved", "verify_error")]
+
+
+def _audit_counts(rows):
+    return "/".join(str(sum(r.get(field, 0) for r in rows)) for field in (
+        "exp_shops_parsed", "tolls_parsed", "pure_dark_walls_opened",
+    ))
+
+
 def _render_report(lightq_rows, s0_results):
     unique = [r for r in s0_results if r["status"] != "duplicate"]
     supported = [r for r in unique if r["status"] not in ("unsupported", "parse_error")]
-    solved = [r for r in supported if r["status"] == "solved" and r["verified"]]
+    valid = _valid_static_rows(supported)
+    solved = [r for r in valid if r["status"] == "solved" and r["verified"]]
+    invalid = [r for r in supported if r["status"] == "invalid_static"]
     unsup = [r for r in unique if r["status"] == "unsupported"]
-    unsolved = [r for r in supported if r["status"] != "solved"]
+    unsolved = [r for r in valid if r["status"] != "solved"]
     total_shops_parsed = sum(r["shops_parsed"] for r in supported)
     total_shops_ignored = sum(r["shops_ignored"] for r in supported)
 
@@ -447,11 +478,13 @@ def _render_report(lightq_rows, s0_results):
         "",
         f"- 发现 S0 候选条目：**{len(s0_results)}**（去重后独立作品：**{len(unique)}**，跳过镜像重复：{len(s0_results) - len(unique)}）",
         f"- 拒绝不支持机制（`UnsupportedTowerError`，如自主移动怪）：**{len(unsup)}**",
-        f"- 成功转为 `StaticTowerIR` 独立塔：**{len(supported)}**（累计解析金币商店：**{total_shops_parsed}**，忽略未支持商店：{total_shops_ignored}）",
-        f"- **求得完整通关解并通过 Replay Oracle 验算**：**{len(solved)} / {len(supported)}**",
+        f"- 成功转为 `StaticTowerIR` 独立塔 **{len(supported)}**（商店解析 {total_shops_parsed}，忽略 {total_shops_ignored}）",
+        f"- EXP 店／收费门／开放纯装饰暗墙合计 **{_audit_counts(supported)}**",
+        "- 历史基线（完整通关／原分母） **8/23**",
+        f"- 分诊后完整通关且回放验算／有效静态塔 **{len(solved)} / {len(valid)}**（`invalid_static` {len(invalid)}）",
         "",
-        "| 相对路径 | 样板 | 规模 | 初始(HP/攻/防/魔) | 目标模式 | 商店(解析/购) | 地图怪数 | 出塔HP (最低) | 步数/杀怪 | 耗时(s) | 状态 / 战损与审计说明 |",
-        "| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :---: | :---: | ---: | :--- |",
+        "| 相对路径 | 样板 | 规模 | 初始(HP/攻/防/魔) | 目标模式 | 商店(解析/购) | EXP店/收费门/开放暗墙 | 地图怪数 | 出塔HP (最低) | 步数/杀怪 | 耗时(s) | 状态 / 战损与审计说明 |",
+        "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | ---: | :---: | :---: | ---: | :--- |",
     ])
     for r in s0_results:
         hp_col = f"{r['solved_hp']} ({r['min_hp']})" if r["solved_hp"] is not None else "-"
@@ -463,13 +496,13 @@ def _render_report(lightq_rows, s0_results):
         )
         lines.append(
             f"| `{r['rel_path']}` | `{r['family']}` | `{r['scale']}` | `{r['init_stats']}` | `{r['objective'] or '-'}` | "
-            f"{sh_col} | {r['monsters_map']} | {hp_col} | {sk_col} | {r['seconds']} | "
+            f"{sh_col} | {_audit_counts((r,))} | {r['monsters_map']} | {hp_col} | {sk_col} | {r['seconds']} | "
             f"**{r['status']}**: {r['note']} |"
         )
 
-    if unsolved or unsup:
+    if invalid or unsolved or unsup:
         lines.extend(["", "## 三、 未解或拒绝详情分析", ""])
-        for r in unsolved:
+        for r in invalid + unsolved:
             lines.append(f"- `{r['rel_path']}` (`{r['status']}`): {r['note']}")
         for r in unsup:
             lines.append(f"- `{r['rel_path']}` (`unsupported`): {r['note']}")
@@ -482,48 +515,55 @@ def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows):
     all_rows = s0_shop_rows + s1_shop_rows
     solved_s0 = sum(1 for r in s0_shop_rows if r["status"] == "solved" and r["verified"])
     solved_s1 = sum(1 for r in s1_shop_rows if r["status"] == "solved" and r["verified"])
-    lines = ["# 第一阶段金币商店（Phase 1 Gold Shop）回归与专项实测报告", ""]
+    valid_s0 = len(_valid_static_rows(s0_shop_rows))
+    valid_s1 = len(_valid_static_rows(s1_shop_rows))
+    lines = ["# 金币与 EXP 商店回归与专项实测报告", ""]
     _render_lightq_section(lines, lightq_rows)
     lines.extend([
         "",
         "## 二、 S0 独立商店塔专项汇总",
         "",
-        f"- 覆盖 S0 独立商店塔：**{len(s0_shop_rows)}**（商店解析 100%，`ignored_shops = 0`）",
-        f"- 完整通关并经 Replay Oracle 验算：**{solved_s0} / {len(s0_shop_rows)}**",
+        f"- 覆盖 S0 独立商店塔 **{len(s0_shop_rows)}**",
+        "- 历史基线（完整通关／原分母） **1/7**",
+        f"- 分诊后完整通关且回放验算／有效静态塔 **{solved_s0} / {valid_s0}**",
+        f"- EXP 店／收费门／开放纯装饰暗墙合计 **{_audit_counts(s0_shop_rows)}**",
         "",
-        "| 相对路径 | 商店数/机制 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损说明 |",
-        "| :--- | :---: | :--- | :---: | :---: | :--- | ---: | :--- |",
+        "| 相对路径 | 商店数/机制 | EXP店/收费门/开放暗墙 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损说明 |",
+        "| :--- | :---: | :---: | :--- | :---: | :---: | :--- | ---: | :--- |",
     ])
     for r in s0_shop_rows:
         hp_col = f"{r['solved_hp']} ({r['min_hp']})" if r["solved_hp"] is not None else "-"
         lines.append(
-            f"| `{r['rel_path']}` | {r['shops_parsed']} (`{r['pricing']}`) | `{r['init_stats']}` | "
+            f"| `{r['rel_path']}` | {r['shops_parsed']} (`{r['pricing']}`) | {_audit_counts((r,))} | `{r['init_stats']}` | "
             f"**{r['status']}**{' (PASS)' if r['verified'] else ''} | {hp_col} | {r['shop_detail']} | "
             f"{r['seconds']} | {r['note']} |"
         )
 
     lines.extend([
         "",
-        "## 三、 S1 典型金币商店塔抽样（覆盖二次递增 `CE 14` / 手写定额与线性 / 钥匙商店）",
+        "## 三、 S1 典型商店塔抽样",
         "",
-        f"- 覆盖 S1 抽样：**{len(s1_shop_rows)}**，完整通关并经 Replay Oracle 验算：**{solved_s1} / {len(s1_shop_rows)}**",
+        f"- 覆盖 S1 抽样 **{len(s1_shop_rows)}**",
+        "- 历史基线（完整通关／原分母） **2/11**",
+        f"- 分诊后完整通关且回放验算／有效静态塔 **{solved_s1} / {valid_s1}**",
+        f"- EXP 店／收费门／开放纯装饰暗墙合计 **{_audit_counts(s1_shop_rows)}**",
         "",
-        "| 相对路径 | 商店数/机制 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损与阻塞机制 |",
-        "| :--- | :---: | :--- | :---: | :---: | :--- | ---: | :--- |",
+        "| 相对路径 | 商店数/机制 | EXP店/收费门/开放暗墙 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损与阻塞机制 |",
+        "| :--- | :---: | :---: | :--- | :---: | :---: | :--- | ---: | :--- |",
     ])
     for r in s1_shop_rows:
         hp_col = f"{r['solved_hp']} ({r['min_hp']})" if r["solved_hp"] is not None else "-"
         lines.append(
-            f"| `{r['rel_path']}` | {r['shops_parsed']} (`{r['pricing']}`) | `{r['init_stats']}` | "
+            f"| `{r['rel_path']}` | {r['shops_parsed']} (`{r['pricing']}`) | {_audit_counts((r,))} | `{r['init_stats']}` | "
             f"**{r['status']}**{' (PASS)' if r['verified'] else ''} | {hp_col} | {r['shop_detail']} | "
             f"{r['seconds']} | {r['note']} |"
         )
 
     unsolved_all = [r for r in all_rows if r["status"] != "solved"]
     if unsolved_all:
-        lines.extend(["", "## 四、 未解样本诊断（不引入 Phase 2 机制前提下的诚实边界）", ""])
+        lines.extend(["", "## 四、 未解与分诊详情", ""])
         for r in unsolved_all:
-            lines.append(f"- `{r['rel_path']}` (`{r['pricing']}`): {r['note']}")
+            lines.append(f"- `{r['rel_path']}` (`{r['status']}`, `{r['pricing']}`): {r['note']}")
 
     lines.append("")
     return "\n".join(lines)
@@ -553,7 +593,7 @@ def main():
     )
     print("LightQ Unified-IR results:", json.dumps(lightq_rows, ensure_ascii=False))
     solved = sum(1 for r in s0_results if r["status"] == "solved")
-    supported = sum(1 for r in s0_results if r["status"] not in ("duplicate", "unsupported", "parse_error"))
+    supported = len(_valid_static_rows(s0_results))
     print(f"S0 unique solved & verified: {solved}/{supported} (total rows={len(s0_results)})")
     print(f"Report written to {args.report}")
 
@@ -568,8 +608,8 @@ def main():
             lightq_rows=lightq_rows,
         )
         print(
-            f"Shop benchmark: S0 solved={sum(1 for r in s0_shop_rows if r['status'] == 'solved')}/{len(s0_shop_rows)}, "
-            f"S1 solved={sum(1 for r in s1_shop_rows if r['status'] == 'solved')}/{len(s1_shop_rows)}"
+            f"Shop benchmark: S0 solved={sum(1 for r in s0_shop_rows if r['status'] == 'solved')}/{len(_valid_static_rows(s0_shop_rows))}, "
+            f"S1 solved={sum(1 for r in s1_shop_rows if r['status'] == 'solved')}/{len(_valid_static_rows(s1_shop_rows))}"
         )
         print(f"Shop report written to {args.shop_report}")
 

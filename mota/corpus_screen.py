@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 from time import perf_counter
+import zlib
 
 from .rgss import load, script_source, string
 
@@ -204,6 +205,91 @@ def _detect_combat_rng(ce_list, scripts):
         if _has_rand_in_code(src):
             return True
     return False
+
+
+def _event_messages(cmd_list):
+    """Yield complete RMXP messages, joining only consecutive continuation lines."""
+    lines = []
+    for cmd in cmd_list:
+        if cmd.code == 401 and cmd.parameters and lines:
+            lines.append(string(cmd.parameters[0]))
+            continue
+        if lines:
+            yield "".join(lines)
+            lines = []
+        if cmd.code == 101 and cmd.parameters:
+            lines.append(string(cmd.parameters[0]))
+    if lines:
+        yield "".join(lines)
+
+
+def _detect_nonstandard_gimmick(maps, common_events, scripts_data):
+    command_lists = [
+        page.list
+        for mid in (1, 2)
+        if getattr(maps.get(mid), "events", None)
+        for event in maps[mid].events.values()
+        for page in event.pages
+    ]
+    if len(common_events) > 1 and common_events[1] is not None:
+        command_lists.append(common_events[1].list)
+
+    def detect(message):
+        message = re.sub(r"\s+", "", message)
+        if "双方轮流" in message or "两名玩家A与B" in message or re.search(r"一名玩家[^。！？]*另一名玩家[^。！？]*轮流", message):
+            return "two_player_alternating_turns"
+        if re.search(r"本游戏要求勇士(?:必须)?死|(?<![不非])(?:自杀|死亡)通关", message):
+            return "forced_death_objective"
+        return None
+
+    for commands in command_lists:
+        for message in _event_messages(commands):
+            if reason := detect(message):
+                return reason
+    for row in scripts_data or ():
+        if not isinstance(row, list) or len(row) < 3 or not row[2]:
+            continue
+        try:
+            source = script_source(row)
+        except (ValueError, zlib.error):
+            continue
+        for literal in re.findall(r'["\x27]([^"\x27\r\n]+)["\x27]', source):
+            if reason := detect(literal):
+                return reason
+    return None
+
+
+def _detect_custom_combat_formula(scripts_data):
+    """Find non-template variable inputs to hero/enemy combat arithmetic."""
+    standard_vars = {1, 42, 44, 45, 46, 47, 53, 54, 55, 57, 58, 60, 70, 71, 104, 111, 116}
+    combat_value = re.compile(
+        r"@(?:ma|md|ea|ed|mhp|ehp|mmd|epdef|eatk|magicatk|edam|edamage|eatimes|reatk|purge)\b"
+        r"|\.(?:atk|pdef|str|dex|damage)\b|\b(?:atk|attack|defense|damage)\b",
+        re.I,
+    )
+    for row in scripts_data or ():
+        if not isinstance(row, list) or len(row) < 3 or not row[2]:
+            continue
+        title = string(row[1])
+        if not re.search(r"enemy[ _]property|战斗|伤害|combat|damage", title, re.I):
+            continue
+        try:
+            source = script_source(row)
+        except (ValueError, zlib.error):
+            continue
+        for raw_line in source.splitlines():
+            line = raw_line.split("#", 1)[0]
+            if not combat_value.search(line):
+                continue
+            for match in re.finditer(r"\$game_variables\[\s*(\d+)\s*\]", line):
+                var = int(match.group(1))
+                # Template indices and variable assignments are not formula inputs.
+                if var in standard_vars or re.match(r"\s*(?:[+\-*/%]?=(?!=))", line[match.end():]):
+                    continue
+                operand = re.escape(match[0])
+                if re.search(rf"[+\-*/%]\s*\(?\s*{operand}|{operand}\s*\)?\s*[+\-*/%]", line):
+                    return f"{title.strip()}: V[{var}] in combat formula"
+    return None
 
 
 def _is_benign_ruby(blocks):
@@ -447,6 +533,8 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
                 seen.add(dst)
                 q.append(dst)
 
+    for mid in (1, 2):
+        _load_map(mid)  # Intro text can live outside the playable floor set.
     return visited, loaded_maps, has_difficulty_choice
 
 
@@ -474,6 +562,15 @@ def _assign_scale(monsters_total):
 
 def classify_tower(rec):
     """Assign purity tier (S0/S1/S2/D/X), scale bucket, and reasons from extracted features."""
+    scale = _assign_scale(rec.get("monsters_total", 0))
+    gimmick_reasons = [
+        f"{flag}:{rec[flag]}"
+        for flag in ("nonstandard_gimmick", "custom_combat_formula")
+        if rec.get(flag)
+    ]
+    if gimmick_reasons and not rec.get("parse_error"):
+        return "S2_gimmick_or_unsupported", scale, gimmick_reasons
+
     if rec.get("parse_error") or rec.get("playable_maps", 0) == 0 or rec.get("monsters_total", 0) < 5:
         reasons = []
         if rec.get("parse_error"):
@@ -482,9 +579,7 @@ def classify_tower(rec):
             reasons.append("no_playable_maps")
         if rec.get("monsters_total", 0) < 5:
             reasons.append("monsters_lt_5")
-        return "X_invalid_or_empty", _assign_scale(rec.get("monsters_total", 0)), reasons
-
-    scale = _assign_scale(rec["monsters_total"])
+        return "X_invalid_or_empty", scale, reasons
     reasons = []
     if rec.get("template_family") in ("other_rmxp", "7630_dual"):
         reasons.append(f"template:{rec['template_family']}")
@@ -561,6 +656,8 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         "parse_error": None,
         "template_family": "unknown",
         "has_combat_rng": False,
+        "nonstandard_gimmick": None,
+        "custom_combat_formula": None,
         "has_difficulty_choice": False,
         "total_maps": 0,
         "playable_maps": 0,
@@ -627,6 +724,9 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         )
         rec["playable_maps"] = len(playable_mids)
         rec["has_difficulty_choice"] = has_diff
+        rec["nonstandard_gimmick"] = _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
+        if not rec.get("custom_script"):
+            rec["custom_combat_formula"] = _detect_custom_combat_formula(scripts)
 
         item_names = {}
         for idx, it in enumerate(items):
@@ -902,6 +1002,7 @@ def generate_report(summary, catalog):
         "S0_pure_static",
         "S1_classic_static",
         "S2_spatial_or_tool_static",
+        "S2_gimmick_or_unsupported",
         "D_dynamic_or_custom",
         "X_invalid_or_empty",
     ]
