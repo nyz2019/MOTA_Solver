@@ -1,7 +1,9 @@
+from contextlib import ExitStack
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zlib
 
 from mota import static_solver
@@ -17,7 +19,7 @@ from mota.corpus_screen import (
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
 from mota.lightq_sample import Node
 from mota.paths import resolve_corpus_root
-from mota.rgss import load
+from mota.rgss import Table, load
 
 
 CORPUS_ROOT = resolve_corpus_root()
@@ -36,6 +38,11 @@ LEVEL_POINT_TOWERS = (
     (UNKNOWN / "小亮闯魔塔", 4),
     (UNKNOWN / "逃出魔塔", 9),
     (UNKNOWN / "AA魔塔10层正式版", 8),
+)
+P1_TOWERS = (
+    (KNOWN / "641_6700417 - 勇士中毒死了", "death_disabled_on_combat"),
+    (UNKNOWN / "死塔", "forced_death_objective"),
+    (UNKNOWN / "魔塔——DJ", "unfinished_top_floor"),
 )
 
 
@@ -65,6 +72,169 @@ def _toll_tower(gold=0, farming=False):
 
 def _script(title, source):
     return [1, title.encode(), zlib.compress(source.encode())]
+
+
+def _cmd(code, *params, indent=0):
+    return SimpleNamespace(code=code, parameters=list(params), indent=indent)
+
+
+def _event(x, *cmds, name="", trigger=0):
+    page = SimpleNamespace(
+        list=cmds, move_type=0, trigger=trigger, through=False,
+        graphic=SimpleNamespace(tile_id=0, character_name=b"item"),
+        condition=SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                  variable_valid=False, self_switch_valid=False),
+    )
+    return SimpleNamespace(x=x, y=0, name=name, pages=[page])
+
+
+def _rmxp_fixture(*, start=(), floor=(), top=None, extra=None, common=None, overlay=0):
+    def map_data(events, upper_tile=0):
+        tiles = Table((12, 1, 3), (384,) * 12 + (upper_tile,) + (0,) * 23)
+        return SimpleNamespace(width=12, height=1, tileset_id=0, data=tiles,
+                               events=dict(enumerate(events, 1)))
+
+    ce = [None] * 18
+    for cid, commands in (common or {}).items():
+        ce[cid] = SimpleNamespace(name="", list=commands)
+    names = {2: "开始地图", 4: "1:1"}
+    db = {
+        "system.rxdata": SimpleNamespace(start_map_id=2, elements=[]),
+        "commonevents.rxdata": ce,
+        "enemies.rxdata": [None, SimpleNamespace(name="守卫", maxhp=5, atk=1)],
+        "items.rxdata": [None, SimpleNamespace(name="黄钥匙"), None, None,
+                         SimpleNamespace(name="手册")],
+        "tilesets.rxdata": [None],
+        "map002.rxdata": map_data([_event(0, *start, _cmd(201, 0, 4, 0, 0))]),
+        "map004.rxdata": map_data([_event(11, _cmd(117, 1), name="怪物001"), *floor]),
+    }
+    if top is not None:
+        names[5] = "1:2"
+        db["map005.rxdata"] = map_data(top, overlay)
+    if extra is not None:
+        names[8] = "备用"
+        db["map008.rxdata"] = map_data(extra)
+    db["mapinfos.rxdata"] = {mid: SimpleNamespace(name=name) for mid, name in names.items()}
+    return db
+
+
+def _fixture_loader(db):
+    def files(directory):
+        return {name: name for name in db} if Path(directory).name == "Data" else {"data": Path("Data")}
+
+    stack = ExitStack()
+    for module in ("mota.corpus_screen", "mota.adapters.rmxp_7630"):
+        stack.enter_context(patch(f"{module}._resolve_case_map", files))
+        stack.enter_context(patch(f"{module}.load", db.__getitem__))
+    return stack
+
+
+class RmxpCommandTriageTests(unittest.TestCase):
+    def _assert_p1(self, db, reason):
+        with _fixture_loader(db):
+            rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
+            self.assertIsNone(rec["parse_error"])
+            self.assertEqual(rec["nonstandard_gimmick"], reason)
+            if reason:
+                self.assertEqual(rec["tier"], "S2_gimmick_or_unsupported")
+                self.assertIn(f"nonstandard_gimmick:{reason}", rec["tier_reasons"])
+                with self.assertRaisesRegex(UnsupportedTowerError, reason):
+                    load_rmxp_7630("synthetic")
+            else:
+                self.assertTrue(load_rmxp_7630("synthetic")[0].events)
+
+    def test_battle_loss_call_and_ce12_true_branch(self):
+        guard = _cmd(111, 1, 19, 0, 2, 0)
+        end = _cmd(354, indent=1)
+        close = _cmd(412)
+        loss = (_cmd(122, 19, 19, 0, 0, 1), _cmd(117, 12))
+        for ce12, combat, reason in (
+            ((guard, end, close), loss, "death_disabled_on_combat"),
+            ((guard, end, close, _cmd(353)), loss, None),
+            ((guard, end, _cmd(411), end, close), loss, None),
+            ((guard, end, close, _cmd(111, 1, 19, 0, 1, 0), close), loss, None),
+            ((guard, end, close), (_cmd(117, 12), loss[0]), None),
+            ((guard, end, close), (loss[0], _cmd(122, 19, 19, 0, 0, 2), loss[1]), None),
+        ):
+            with self.subTest(ce12=ce12, combat=combat):
+                self._assert_p1(_rmxp_fixture(common={1: [_cmd(117, 2)], 2: combat, 12: ce12}), reason)
+
+    def test_forced_death_requires_battle_then_ending_on_same_page(self):
+        battle = _cmd(117, 1)
+        choice = _cmd(101, "赢或输都是死！")
+        ending = (_cmd(101, "结局MAX："), _cmd(401, "勇士死喽。"), _cmd(354))
+        split = _event(3, battle, choice, name="怪物001")
+        split.pages.extend(_event(3, *ending).pages)
+        for event, reason in (
+            (_event(3, battle, choice, *ending, name="怪物001"), "forced_death_objective"),
+            (_event(3, battle, *ending, name="怪物001"), None),
+            (_event(3, battle, choice, ending[-1], name="怪物001"), None),
+            (_event(3, choice, *ending, battle, name="怪物001"), None),
+            (split, None),
+        ):
+            with self.subTest(event=event):
+                self._assert_p1(_rmxp_fixture(floor=[event]), reason)
+
+    def test_unfinished_floor_requires_blank_template_and_missing_ending(self):
+        up = _event(1, _cmd(121, 2, 2, 1), _cmd(117, 7), name="上楼")
+        down = _event(2, _cmd(121, 2, 2, 0), _cmd(117, 7), name="下楼")
+        top = [up, down, _event(3, _cmd(117, 17), trigger=4),
+               _event(4, _cmd(241), _cmd(116), trigger=3)]
+        self._assert_p1(_rmxp_fixture(floor=[up], top=top), "unfinished_top_floor")
+        for kwargs in (
+            {"top": [*top, _event(5, _cmd(126, 1, 0, 0, 1))]},
+            {"top": top[1:]},
+            {"overlay": 385},
+            {"extra": [_event(5, _cmd(353))]},
+            {"start": [_cmd(117, 12)]},
+            {"floor": [up, _event(5, _cmd(101, "恭喜通关！"))]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self._assert_p1(_rmxp_fixture(**({"floor": [up], "top": top} | kwargs)), None)
+
+    def test_ce11_modes_in_start_shop_map_and_screen(self):
+        def call(iid, category):
+            return (_cmd(122, 20, 20, 0, 0, iid), _cmd(122, 78, 78, 0, 0, category),
+                    _cmd(117, 11))
+
+        category = [
+            cmd for index, kind in enumerate(("item", "weapon", "armor"), 1)
+            for cmd in (_cmd(111, 1, 78, 0, index, 0),
+                        _cmd(355, f"$game_party.gain_{kind}($game_variables[20],", indent=1),
+                        _cmd(655, " +1)", indent=1), _cmd(412))
+        ]
+        explicit = _cmd(126, 1, 0, 0, 5)
+        rewards = (*call(1, 1), *call(1, 2), *call(1, 3), explicit)
+        for ce11, yellow, ignored in (
+            (category, (1, 0, 0, 5), 7),
+            ([_cmd(355, "$game_party.gain_item($game_variables[20], 1)")], (1, 1, 1, 5), 0),
+            ([_cmd(108, "$game_party.gain_item($game_variables[20], +1)")], (0, 0, 0, 5), 0),
+        ):
+            with self.subTest(ce11=ce11):
+                shop = _event(6, _cmd(102, ["购买"], 0), _cmd(402, 0),
+                              _cmd(125, 1, 0, 1, indent=1),
+                              *(_cmd(c.code, *c.parameters, indent=1) for c in rewards), _cmd(404),
+                              name="商店")
+                floor = [
+                    _event(1, *call(1, 1)), _event(2, *call(1, 2), name="黄钥匙"),
+                    _event(3, *call(1, 3)), _event(4, explicit),
+                    _event(5, *call(4, 2)), shop,
+                ]
+                db = _rmxp_fixture(start=rewards, floor=floor, common={11: ce11})
+                with _fixture_loader(db):
+                    ir, audit = load_rmxp_7630("synthetic")
+                    rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
+                self.assertEqual(ir.initial.keys, (sum(yellow), 0, 0, 0))
+                self.assertEqual({e.at[1]: e.value for e in ir.events if e.kind == "key"},
+                                 {x: (0, q) for x, q in enumerate(yellow, 1) if q})
+                self.assertEqual(ir.shops[0].options[0].keys, ((0, sum(yellow)),))
+                self.assertEqual(audit["ignored_equip_items"], ignored)
+                self.assertEqual(audit["ignored_passive_items"], int(yellow[1] != 0))
+                if ignored:
+                    self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
+                    self.assertTrue({(4, x, 0) for x in (2, 3, 5)} <= ir.cells)
+                self.assertIsNone(rec["parse_error"])
+                self.assertEqual(rec["keys_by_name"], {"黄钥匙": 2 * sum(yellow)})
 
 
 class StaticTriageTests(unittest.TestCase):
@@ -347,13 +517,54 @@ class CorpusTriageTests(unittest.TestCase):
                     load_rmxp_7630(CORPUS_ROOT / rel)
 
         for rel in (
-            KNOWN / "641_6700417 - 勇士中毒死了",
             KNOWN / "地獄魔魂 - 诡计魔塔（陷阱魔塔）",
             KNOWN / "xxxxxxxxxxxl7 - 24层改版",
         ):
             with self.subTest(tower=rel):
                 ir, _ = load_rmxp_7630(CORPUS_ROOT / rel)
                 self.assertTrue(ir.events)
+
+    def test_p1_triage_and_playable_controls(self):
+        for rel, reason in P1_TOWERS:
+            with self.subTest(tower=rel):
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertEqual(rec["tier"], "S2_gimmick_or_unsupported")
+                self.assertIn(f"nonstandard_gimmick:{reason}", rec["tier_reasons"])
+                with self.assertRaisesRegex(UnsupportedTowerError, reason):
+                    load_rmxp_7630(CORPUS_ROOT / rel)
+        for rel in (
+            KNOWN / "641_6700417 - 雨", KNOWN / "阻激夹域 - RGB魔塔",
+            KNOWN / "鑿嘂鵽 - 魔魔塔塔我的家", KNOWN / "时光无限停止 - 剑域",
+            KNOWN / "暗de回廊 - 某塔", UNKNOWN / "夺回我的塔",
+        ):
+            with self.subTest(tower=rel):
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertIsNone(rec["parse_error"])
+                self.assertNotIn(rec["nonstandard_gimmick"], {reason for _, reason in P1_TOWERS})
+                self.assertTrue(load_rmxp_7630(CORPUS_ROOT / rel)[0].events)
+
+        rel = UNKNOWN / "拯救死刑者测试版"
+        rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+        self.assertEqual(rec["tier"], "S1_classic_static")
+        self.assertIsNone(rec["nonstandard_gimmick"])
+        with self.assertRaisesRegex(UnsupportedTowerError, "autonomous moving events"):
+            load_rmxp_7630(CORPUS_ROOT / rel)
+
+    def test_ce11_equipment_collision_in_corpus(self):
+        for rel, positions, keys in (
+            (KNOWN / "130_709 - 刘氏十层塔", {(15, 12, 11), (15, 14, 11)},
+             {"黄钥匙": 27, "蓝钥匙": 8, "红钥匙": 1}),
+            (UNKNOWN / "雪莲魔塔", {(9, 7, 2), (10, 17, 7), (14, 11, 12), (15, 7, 2)},
+             {"黄钥匙": 30, "蓝钥匙": 4}),
+        ):
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
+                self.assertFalse(positions & {event.at for event in ir.events if event.kind == "key"})
+                self.assertTrue(positions <= ir.cells)
+                self.assertEqual(audit["ignored_equip_items"], len(positions))
+                self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertEqual(rec["keys_by_name"], keys)
 
     def test_cosmetic_dark_walls_open_and_gated_events_stay_blocked(self):
         for rel, opened, points, walkable in (

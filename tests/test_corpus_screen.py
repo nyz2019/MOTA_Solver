@@ -1,8 +1,7 @@
-import json
 import unittest
 
 from mota.corpus_screen import classify_tower, screen_rmxp_tower
-from mota.paths import OUTPUT_DIR, resolve_corpus_root
+from mota.paths import resolve_corpus_root
 
 
 CORPUS_ROOT = resolve_corpus_root()
@@ -121,14 +120,8 @@ class CorpusScreenTests(unittest.TestCase):
             all("成就" not in t and "未达成" not in t for t in rec_min["special_tools"])
         )
 
-        # Verify a concrete S0_pure_static candidate directly
+        # Check a fixed S0 fixture so classification is independent of catalog refreshes.
         s0_rel = r"已知作者的魔塔\笑傲魔塔 - 狩猎：百怪之塔"
-        catalog_path = OUTPUT_DIR / "CORPUS_SCREEN_CATALOG.json"
-        if catalog_path.exists():
-            cat = json.loads(catalog_path.read_text(encoding="utf-8"))
-            s0_items = [r for r in cat["towers"] if r["tier"] == "S0_pure_static" and r["has_ending"]]
-            self.assertGreaterEqual(len(s0_items), 1)
-            s0_rel = s0_items[0]["rel_path"]
         rec_s0 = screen_rmxp_tower(str(CORPUS_ROOT / s0_rel), s0_rel, "known_author")
         self.assertEqual(rec_s0["tier"], "S0_pure_static")
         self.assertEqual(rec_s0["shops_count"], 0)

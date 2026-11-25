@@ -9,10 +9,16 @@ from ..corpus_screen import (
     OBSTACLE_KEYWORDS,
     STANDARD_KEY_NAMES,
     STANDARD_SWITCHES,
+    VICTORY_TEXT_RE,
+    _ce11_grant_kind,
+    _ce11_mode,
     _detect_custom_combat_formula,
     _detect_nonstandard_gimmick,
+    _detect_p1_gimmick,
     _event_messages,
+    _item_grants,
     _resolve_case_map,
+    _update_ce11_args,
     find_playable_maps,
 )
 from ..ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
@@ -46,7 +52,6 @@ RUBY_V49_RE = re.compile(r"\$game_variables\[49\]\s*=\s*(\d+)")
 
 EXP_MIN_RE = re.compile(r"\$game_actors\[\s*1\s*\]\.exp\s*>=\s*(\d+)")
 EXP_COST_RE = re.compile(r"\$game_actors\[\s*1\s*\]\.exp\s*-=\s*(\d+)")
-VICTORY_TEXT_RE = re.compile(r"恭喜[^。！？]*通关|你(?:已经)?通关了|你赢了|勇士消灭了|游戏胜利|(?:完美|最终|普通|隐藏|真正)结局")
 
 
 def _extract_cmds_selected_branch(cmds):
@@ -104,6 +109,9 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
     start_keys = [0, 0, 0, 0]
     start_gold = 0
     start_transfer = None
+    ce11_mode = _ce11_mode(ce_list)
+    ce11_args = {}
+    ignored_equip_items = 0
 
     item_names = {}
     item_prices = {}
@@ -124,22 +132,17 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
     executed_ces = set()
 
     def _scan_cmds(cmds, depth=0):
-        nonlocal start_transfer, start_gold
-        last_v20 = None
-        last_v78 = 1
+        nonlocal start_transfer, start_gold, ignored_equip_items
         for cmd in _extract_cmds_selected_branch(cmds):
             if cmd.code == 121 and len(cmd.parameters) >= 3:
                 val = cmd.parameters[2] == 0
                 for sw in range(cmd.parameters[0], cmd.parameters[1] + 1):
                     sw_state[sw] = val
             elif cmd.code == 122 and len(cmd.parameters) >= 5:
+                _update_ce11_args(ce11_args, cmd.parameters)
                 v0, v1, op, src, val = cmd.parameters[:5]
                 if v0 == v1 and op == 0 and src == 0:
                     vars_init[v0] = val
-                    if v0 == 20:
-                        last_v20 = val
-                    elif v0 == 78:
-                        last_v78 = val
             elif cmd.code == 125 and len(cmd.parameters) >= 3:
                 op, src, amt = cmd.parameters[:3]
                 if src == 0:
@@ -154,10 +157,14 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
                     start_transfer = (dst_mid, dst_x, dst_y)
             elif cmd.code == 117 and cmd.parameters:
                 cid = cmd.parameters[0]
-                if cid == 11 and last_v20 is not None:
-                    _add_key_item(last_v20, last_v78)
-                    last_v20 = None
-                    last_v78 = 1
+                if cid == 11:
+                    iid = ce11_args.get(20)
+                    if iid and iid > 0:
+                        kind = _ce11_grant_kind(ce11_mode, ce11_args.get(78))
+                        if kind == "item":
+                            _add_key_item(iid, 1)
+                        elif kind in ("weapon", "armor"):
+                            ignored_equip_items += 1
                 elif (
                     cid not in NON_INIT_CES
                     and cid not in active_ces
@@ -183,6 +190,8 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
                     vid = int(m.group(1))
                     raw_num = m.group(2)
                     vars_init[vid] = float(raw_num) if "." in raw_num else int(raw_num)
+                    if vid in (20, 78):
+                        ce11_args[vid] = int(raw_num) if "." not in raw_num else None
                 for m in SW_ASSIGN_RE.finditer(line):
                     sw_state[int(m.group(1))] = m.group(2) == "true"
                 for m in GAIN_ITEM_RE.finditer(line):
@@ -247,6 +256,8 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
         "start_at": start_transfer,
         "item_names": item_names,
         "item_prices": item_prices,
+        "ce11_mode": ce11_mode,
+        "ignored_equip_items": ignored_equip_items,
     }
 
 
@@ -921,8 +932,6 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                 d_def = 0
                 d_ward = 0
                 key_gains = {}
-                last_v20 = None
-                last_v78 = 1
                 bad_exp_cost = False
 
                 for bc in b_cmds:
@@ -937,11 +946,6 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                         v0, v1, op, src, val = bc.parameters[:5]
                         if v0 == v1 and op == 1 and src == 0:
                             step_vars[v0] = step_vars.get(v0, 0) + int(val)
-                        elif v0 == v1 and op == 0 and src == 0:
-                            if v0 == 20:
-                                last_v20 = int(val)
-                            elif v0 == 78:
-                                last_v78 = int(val)
                     elif bc.code == 317 and len(bc.parameters) >= 5 and bc.parameters[2] == 0 and bc.parameters[3] == 0:
                         sc, gain = int(bc.parameters[1]), int(bc.parameters[4])
                         if sc == 2:
@@ -952,18 +956,11 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                             d_ward += gain
                     elif bc.code == 311 and len(bc.parameters) >= 4 and bc.parameters[1] == 0 and bc.parameters[2] == 0:
                         d_hp += int(bc.parameters[3])
-                    elif bc.code == 126 and len(bc.parameters) >= 4 and bc.parameters[1] == 0 and bc.parameters[2] == 0:
-                        iname = item_names.get(int(bc.parameters[0]), "")
-                        if iname in KEY_COLOR_MAP:
-                            c_i = KEY_COLOR_MAP[iname]
-                            key_gains[c_i] = key_gains.get(c_i, 0) + int(bc.parameters[3])
-                    elif bc.code == 117 and bc.parameters == [11] and last_v20 is not None:
-                        iname = item_names.get(last_v20, "")
-                        if iname in KEY_COLOR_MAP:
-                            c_i = KEY_COLOR_MAP[iname]
-                            key_gains[c_i] = key_gains.get(c_i, 0) + last_v78
-                        last_v20 = None
-                        last_v78 = 1
+
+                for kind, iid, qty in _item_grants(b_cmds, init_info["ce11_mode"]):
+                    if kind == "item" and (iname := item_names.get(iid)) in KEY_COLOR_MAP:
+                        c_i = KEY_COLOR_MAP[iname]
+                        key_gains[c_i] = key_gains.get(c_i, 0) + qty
 
                 for block in _join_scripts(b_cmds):
                     for m in ACTOR_GAIN_RE.finditer(block):
@@ -1159,7 +1156,10 @@ def load_rmxp_7630(game_dir, objective="auto"):
     scripts_path = fmap.get("scripts.rxdata") or fmap.get("script.rxdata")
     scripts = (load(scripts_path) or []) if scripts_path else []
     playable_mids, loaded_maps, _ = find_playable_maps(fmap, sys_obj, minfos, ce_list)
-    if reason := _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts):
+    if reason := (
+        _detect_p1_gimmick(fmap, sys_obj, minfos, ce_list, playable_mids, loaded_maps)
+        or _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
+    ):
         raise UnsupportedTowerError(f"Non-standard tower gimmick: {reason}")
     if reason := _detect_custom_combat_formula(scripts):
         raise UnsupportedTowerError(f"Custom combat formula: {reason}")
@@ -1236,6 +1236,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
         "gold_pickups": 0,
         "ignored_npcs": 0,
         "ignored_passive_items": 0,
+        "ignored_equip_items": init_info["ignored_equip_items"],
         "ignored_level_items": 0,
         "unhandled_events": 0,
         "goal_source": None,
@@ -1404,6 +1405,12 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 explicit_goals.append((floor_order, ev_idx, ev_ir, requires_full))
                 continue
 
+            item_grants = [
+                grant for page in pages for grant in _item_grants(page.list, init_info["ce11_mode"])
+            ]
+            equip_grants = sum(kind in ("weapon", "armor") for kind, _, _ in item_grants)
+            audit["ignored_equip_items"] += equip_grants
+
             # EXP purchases must be claimed before the pickup parsers inspect their rewards.
             exp_purchase = any(
                 (c.code == 315 and len(c.parameters) >= 2 and c.parameters[1] == 1)
@@ -1521,29 +1528,14 @@ def load_rmxp_7630(game_dir, objective="auto"):
             # 6. Keys (CE 11 or 126 or standard key name) and passive utility pickups
             granted_keys = []
             non_key_items = []
-            last_v20 = None
-            last_v78 = 1
-            for c in all_cmds:
-                if c.code == 126 and len(c.parameters) >= 4 and c.parameters[1] == 0 and c.parameters[2] == 0:
-                    iid = c.parameters[0]
-                    iname = init_info["item_names"].get(iid, "")
-                    if iname in KEY_COLOR_MAP:
-                        granted_keys.append((KEY_COLOR_MAP[iname], c.parameters[3]))
-                    else:
-                        non_key_items.append((iid, iname))
-                elif c.code == 122 and len(c.parameters) >= 5 and c.parameters[2] == 0 and c.parameters[3] == 0:
-                    if c.parameters[:2] == [20, 20]:
-                        last_v20 = c.parameters[4]
-                    elif c.parameters[:2] == [78, 78]:
-                        last_v78 = c.parameters[4]
-                elif c.code == 117 and c.parameters == [11] and last_v20 is not None:
-                    iname = init_info["item_names"].get(last_v20, "")
-                    if iname in KEY_COLOR_MAP:
-                        granted_keys.append((KEY_COLOR_MAP[iname], last_v78))
-                    else:
-                        non_key_items.append((last_v20, iname))
-                    last_v20 = None
-                    last_v78 = 1
+            for kind, iid, qty in item_grants:
+                if kind != "item":
+                    continue
+                iname = init_info["item_names"].get(iid, "")
+                if iname in KEY_COLOR_MAP:
+                    granted_keys.append((KEY_COLOR_MAP[iname], qty))
+                else:
+                    non_key_items.append((iid, iname))
             if granted_keys:
                 # Emit first key grant (for standard single-key pickups qty is sum if same color)
                 c0, q0 = granted_keys[0][0], sum(q for c_idx, q in granted_keys if c_idx == granted_keys[0][0])
@@ -1551,7 +1543,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 occupied_coords.add(pos)
                 cells.add(pos)
                 continue
-            if ename in KEY_COLOR_MAP:
+            if 11 not in ce_calls and ename in KEY_COLOR_MAP:
                 events.append(EventIR(eid, pos, "key", (KEY_COLOR_MAP[ename], 1), ename))
                 occupied_coords.add(pos)
                 cells.add(pos)
@@ -1609,6 +1601,13 @@ def load_rmxp_7630(game_dir, objective="auto"):
 
             # 8. Remaining ignored shops/NPCs/decorations: remove permanently blocking tiles from cells
             is_shop = is_shop_like or ("商店" in ename)
+            if equip_grants and not is_shop and all(
+                _is_template_arg_var(c) or _presentation_command(c)
+                or c.code == 214 or (c.code == 117 and c.parameters in ([11], [13]))
+                for c in all_cmds
+            ):
+                cells.add(pos)
+                continue
             if is_shop:
                 audit["ignored_shops"] += 1
             elif ename == "npc" or (101 in codes_present and not codes_present - {101, 401, 108, 408, 121, 111, 115, 411, 412, 250, 106, 123, 117}):
@@ -1700,6 +1699,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
             resolved_objective = "reach_goal"
 
     audit["resolved_objective"] = resolved_objective
+    if audit["ignored_equip_items"]:
+        audit["ignored_equip_reason"] = "manual_equip_slot"
 
     # Determine effective ward usage (Switch[19] in 7630)
     if 19 in sw_state:

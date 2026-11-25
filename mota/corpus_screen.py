@@ -35,6 +35,10 @@ KEY_SHORT_COLORS = {"黄": "黄钥匙", "蓝": "蓝钥匙", "红": "红钥匙", 
 STANDARD_DOOR_NAMES = frozenset({"黄门", "蓝门", "红门", "绿门", "铁门"})
 OBSTACLE_KEYWORDS = ("暗墙", "暗门", "网", "岩浆", "路障", "冰")
 ENDING_KEYWORDS = ("结局", "通关", "魔王", "公主")
+VICTORY_TEXT_RE = re.compile(r"恭喜[^。！？]*通关|你(?:已经)?通关了|你赢了|勇士消灭了|游戏胜利|(?:完美|最终|普通|隐藏|真正)结局")
+FORCED_DEATH_RE = re.compile(r"(?:胜败|胜负|输赢|赢(?:或|还是)输|胜(?:或|还是)败)(?:皆|都(?:是|会|要|得)?|必)死")
+DEATH_ENDING_RE = re.compile(r"结局[^。！？]*勇士(?:已经|最终)?(?:死亡|死了|死喽|死掉|死[。！？!]|死$)")
+ENDING_CODES = frozenset({353, 354})
 
 PASSIVE_ITEM_KEYWORDS = (
     "手册", "记录册", "传送器", "罗盘", "记事本", "帮助", "存档", "快捷", "指南", "攻略", "说明",
@@ -321,6 +325,230 @@ def _extract_ruby_blocks(cmd_list):
     if cur:
         blocks.append("\n".join(cur))
     return blocks
+
+
+def _common_commands(common_events, cid):
+    return common_events[cid].list if 0 < cid < len(common_events) and common_events[cid] is not None else ()
+
+
+def _literal_var_test(cmd):
+    p = cmd.parameters
+    if cmd.code == 111 and len(p) == 5 and p[0] == 1 and p[2] == p[4] == 0:
+        return p[1], p[3]
+    return None
+
+
+def _with_var_tests(commands):
+    """Associate each command with the enclosing literal equality tests and branch polarity."""
+    guards = {}
+    for cmd in commands:
+        previous = guards.get(cmd.indent)
+        guards = {depth: test for depth, test in guards.items() if depth < cmd.indent}
+        yield cmd, tuple(guards.values())
+        if test := _literal_var_test(cmd):
+            guards[cmd.indent] = (*test, True)
+        elif cmd.code == 411 and previous is not None:
+            guards[cmd.indent] = (*previous[:2], False)
+
+
+_CE11_CATEGORIES = {1: "item", 2: "weapon", 3: "armor"}
+_CE11_GAIN_RE = re.compile(
+    r"\$game_party\.gain_(item|weapon|armor)\(\s*\$game_variables\[\s*20\s*\]\s*,\s*\+?1\s*\)"
+)
+
+
+def _ce11_mode(common_events):
+    commands = _common_commands(common_events, 11)
+    gains = set()
+    for i, (cmd, guards) in enumerate(_with_var_tests(commands)):
+        if cmd.code != 355:
+            continue
+        lines = [string(cmd.parameters[0])]
+        for j in range(i + 1, len(commands)):
+            if commands[j].code != 655:
+                break
+            lines.append(string(commands[j].parameters[0]))
+        code = "\n".join(line.split("#", 1)[0].rstrip("\\") for line in lines)
+        categories = frozenset((val, matched) for var, val, matched in guards if var == 78)
+        gains.update((categories, kind) for kind in _CE11_GAIN_RE.findall(code))
+    if gains == {(frozenset({(cat, True)}), kind) for cat, kind in _CE11_CATEGORIES.items()}:
+        return "category"
+    if gains == {(frozenset(), "item")}:
+        return "item_only"
+    return "empty"
+
+
+def _ce11_grant_kind(mode, category):
+    if mode == "item_only":
+        return "item"
+    if mode == "category":
+        return _CE11_CATEGORIES.get(category)
+    return None
+
+
+def _update_ce11_args(args, parameters):
+    first, last, operation, operand_type, value = parameters[:5]
+    for vid in (20, 78):
+        if first <= vid <= last:
+            args[vid] = value if operation == operand_type == 0 else None
+
+
+def _item_grants(commands, ce11_mode):
+    """Yield (kind, database ID, quantity) for explicit item increases and CE 11 calls."""
+    args = {}
+    for cmd in commands:
+        p = cmd.parameters
+        if cmd.code == 126 and len(p) >= 4 and p[1:3] == [0, 0]:
+            yield "item", p[0], p[3]
+        elif cmd.code == 122 and len(p) >= 5:
+            _update_ce11_args(args, p)
+        elif cmd.code == 117 and p == [11] and (args.get(20) or 0) > 0:
+            if kind := _ce11_grant_kind(ce11_mode, args.get(78)):
+                yield kind, args[20], 1
+        elif cmd.code in (402, 403, 404, 411, 412):
+            args.clear()
+
+
+def _death_disabled_on_combat(common_events):
+    ending = _common_commands(common_events, 12)
+    if any(_literal_var_test(cmd) == (19, 1) for cmd in ending):
+        return False
+    endings = [tests for cmd, tests in _with_var_tests(ending) if cmd.code in ENDING_CODES]
+    if not endings or not all((19, 2, True) in tests for tests in endings):
+        return False
+
+    seen = {1}
+    pending = [1]
+    while pending:
+        commands = [cmd for cmd in _common_commands(common_events, pending.pop())
+                    if cmd.code not in (0, 108, 408)]
+        for i, cmd in enumerate(commands):
+            if cmd.code != 117 or not cmd.parameters:
+                continue
+            cid = cmd.parameters[0]
+            if cid == 12:
+                if i and commands[i - 1].indent == cmd.indent and (
+                    commands[i - 1].code == 122 and commands[i - 1].parameters[:5] == [19, 19, 0, 0, 1]
+                ):
+                    return True
+            elif cid not in seen:
+                seen.add(cid)
+                pending.append(cid)
+    return False
+
+
+def _map_pages(map_obj):
+    for event in map_obj.events.values():
+        yield from event.pages
+
+
+def _forced_death_battle(commands):
+    battle_seen = False
+    for cmd in commands:
+        if cmd.code == 117 and cmd.parameters == [1]:
+            battle_seen = True
+        elif battle_seen and cmd.code in ENDING_CODES:
+            messages = [re.sub(r"\s+", "", msg) for msg in _event_messages(commands)]
+            return any(FORCED_DEATH_RE.search(msg) for msg in messages) and any(
+                DEATH_ENDING_RE.search(msg) for msg in messages
+            )
+    return False
+
+
+def _blank_template_floor(map_obj):
+    roles = set()
+    for page in _map_pages(map_obj):
+        cmds = [cmd for cmd in page.list if cmd.code not in (0, 108, 408)]
+        if not cmds:
+            graphic = page.graphic
+            if graphic.tile_id or graphic.character_name:
+                return False
+            continue
+        if len(cmds) == 1 and cmds[0].code == 117 and cmds[0].parameters == [17]:
+            roles.add("maintenance")
+        elif len(cmds) == 2 and cmds[0].code == 121 and cmds[1].code == 117 and cmds[1].parameters == [7]:
+            if cmds[0].parameters == [2, 2, 1]:
+                roles.add("up")
+            elif cmds[0].parameters == [2, 2, 0]:
+                roles.add("down")
+            else:
+                return False
+        elif cmds[0].code != 241 or any(cmd.code not in (241, 116) for cmd in cmds):
+            return False
+    return roles == {"up", "down", "maintenance"} and not any(
+        map_obj.data.at(x, y, z)
+        for z in (1, 2) for y in range(map_obj.height) for x in range(map_obj.width)
+    )
+
+
+def _unfinished_top_floor(file_map, sys_obj, minfos, playable_mids, maps):
+    names = {mid: string(info.name).strip() for mid, info in minfos.items()}
+    all_names = set(names.values())
+    floors = {}
+    for mid in playable_mids:
+        name = names[mid]
+        if match := FLOOR_COLON_RE.fullmatch(name):
+            tower_id, level = match.groups()
+            floors.setdefault((tower_id, ":"), []).append((int(level), mid))
+        elif match := FLOOR_V1_RE.fullmatch(name):
+            tower_id, sign, level = match.groups()
+            floors.setdefault((tower_id, ""), []).append((int(sign + level), mid))
+
+    for (tower_id, separator), levels in floors.items():
+        top, mid = max(levels)
+        next_name = f"{tower_id}:{top + 1}" if separator else f"{tower_id}{top + 1:03d}"
+        if top <= 0 or next_name in all_names or not maps.get(mid):
+            continue
+        if not separator and top == 101 and (1 in playable_mids or f"{tower_id}001" in all_names):
+            continue
+        if not _blank_template_floor(maps[mid]):
+            continue
+        if not any(
+            cmd.code == 301 or (cmd.code == 117 and cmd.parameters == [1])
+            for level, lower in levels if level < top and maps.get(lower)
+            for page in _map_pages(maps[lower]) for cmd in page.list
+        ):
+            continue
+        break
+    else:
+        return False
+
+    # A candidate can have an ending on a map outside the reachable floor set.
+    playable_and_start = {*playable_mids, sys_obj.start_map_id}
+    for filename, path in file_map.items():
+        match = re.fullmatch(r"map(\d+)\.rxdata", filename)
+        if not match:
+            continue
+        mid = int(match[1])
+        map_obj = maps.get(mid)
+        if map_obj is None:
+            try:
+                map_obj = load(path)
+            except (OSError, ValueError):
+                return False
+        for page in _map_pages(map_obj):
+            if any(cmd.code in ENDING_CODES for cmd in page.list):
+                return False
+            if mid in playable_and_start and (
+                any(cmd.code == 117 and cmd.parameters == [12] for cmd in page.list)
+                or any(VICTORY_TEXT_RE.search(msg) for msg in _event_messages(page.list))
+            ):
+                return False
+    return True
+
+
+def _detect_p1_gimmick(file_map, sys_obj, minfos, common_events, playable_mids, maps):
+    if _death_disabled_on_combat(common_events):
+        return "death_disabled_on_combat"
+    if any(
+        _forced_death_battle(page.list)
+        for mid in playable_mids if maps.get(mid)
+        for page in _map_pages(maps[mid])
+    ):
+        return "forced_death_objective"
+    if _unfinished_top_floor(file_map, sys_obj, minfos, playable_mids, maps):
+        return "unfinished_top_floor"
+    return None
 
 
 def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
@@ -725,7 +953,10 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         )
         rec["playable_maps"] = len(playable_mids)
         rec["has_difficulty_choice"] = has_diff
-        rec["nonstandard_gimmick"] = _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
+        rec["nonstandard_gimmick"] = (
+            _detect_p1_gimmick(fmap, sys_obj, minfos, ce_list, playable_mids, loaded_maps)
+            or _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
+        )
         if not rec.get("custom_script"):
             rec["custom_combat_formula"] = _detect_custom_combat_formula(scripts)
 
@@ -740,6 +971,7 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         keys_by_name = Counter()
         special_tools = set()
         passive_items = set()
+        ce11_mode = _ce11_mode(ce_list)
 
         for mid in playable_mids:
             mobj = loaded_maps.get(mid)
@@ -828,34 +1060,33 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
                     rec["has_ending"] = True
 
                 # Direct 126 item grants + 7630 CE 11 V[20] grants
-                gained_item_ids = []
-                last_v20 = None
-                for c in all_cmds:
-                    if c.code == 126 and len(c.parameters) >= 2 and c.parameters[1] == 0:
-                        gained_item_ids.append(c.parameters[0])
-                    elif c.code == 122 and len(c.parameters) >= 5 and c.parameters[0] == 20 and c.parameters[1] == 20:
-                        if c.parameters[2] == 0 and c.parameters[3] == 0:
-                            last_v20 = c.parameters[4]
-                    elif c.code == 117 and c.parameters == [11] and last_v20 is not None:
-                        gained_item_ids.append(last_v20)
-                        last_v20 = None
+                items_gained = [
+                    (iid, qty) for page in pages
+                    for kind, iid, qty in _item_grants(page.list, ce11_mode)
+                    if kind == "item" and qty > 0
+                ]
+                # A variable-operand gain still identifies an item even when its quantity is unknown.
+                items_gained.extend(
+                    (c.parameters[0], 1) for c in all_cmds
+                    if c.code == 126 and len(c.parameters) >= 4 and c.parameters[1:3] == [0, 1]
+                )
 
                 counted_std_key = False
-                for iid in gained_item_ids:
+                for iid, qty in items_gained:
                     iname = item_names.get(iid, f"item_{iid}")
                     if not iname:
                         continue
                     kind, label = _classify_item_name(iname)
                     if kind == "key":
-                        keys_by_name[label] += 1
-                        rec["keys_total"] += 1
+                        keys_by_name[label] += qty
+                        rec["keys_total"] += qty
                         counted_std_key = True
                     elif kind == "passive":
                         passive_items.add(label)
                     else:
                         special_tools.add(label)
 
-                if not counted_std_key and ename in STANDARD_KEY_NAMES and not is_monster and not is_door:
+                if not counted_std_key and 11 not in ce_calls and ename in STANDARD_KEY_NAMES and not is_monster and not is_door:
                     keys_by_name[ename] += 1
                     rec["keys_total"] += 1
 
