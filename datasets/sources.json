@@ -2,7 +2,8 @@
   "schema_version": 1,
   "benchmark_suites": {
     "basic": ["gaodebuchou"],
-    "regression": ["mosaico"]
+    "regression": ["mosaico"],
+    "player-checkpoint": ["xphost008"]
   },
   "works": [
     {
@@ -13,6 +14,12 @@
       "license": "MIT",
       "split": "train",
       "adapter": "mosaico",
+      "native_files": [
+        {
+          "path": "main/tower_floors.h",
+          "sha256": "df76786202a2ad5c2eaf5563ddec96af187ac05de35e54f1b12eb1d5e9b562be"
+        }
+      ],
       "files": [
         {
           "path": "main/tower_floors.c",
@@ -49,6 +56,34 @@
         {
           "path": "LICENSE",
           "sha256": "6b0382b16279f26ff69014300541967a356a666eb0b91b422f6862f6b7dad17e"
+        }
+      ]
+    },
+    {
+      "id": "xphost008",
+      "title": "Magic Tower Remake 2",
+      "repository": "xphost008/magic-tower",
+      "revision": "3445fb58a5756a7416ca9f27734d258be53de2b1",
+      "license": "MIT",
+      "split": "test",
+      "adapter": "xphost008",
+      "entry": "level.py",
+      "files": [
+        {
+          "path": "level.py",
+          "sha256": "684b22e7904a72b74da3ee01755b67857b37f22d27000951d99e835e663919d4"
+        },
+        {
+          "path": "main.py",
+          "sha256": "a3bd2744f703a8a6d32323763f96a4180c0086b51f3cbb3232cf5daf5f99977e"
+        },
+        {
+          "path": "README.md",
+          "sha256": "703d175b50aaae52e7e4de52aa29c89fc0b80226591f9f87cf7cf18883dd0c43"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "d41079837c453b2d807744e669827c97b413f0a5792c96c4fb1dfa906f9eb3b7"
         }
       ]
     }

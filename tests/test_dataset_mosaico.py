@@ -8,8 +8,10 @@ from mota.static_solver import solve_tower
 
 
 class MosaicoCheckpointTests(unittest.TestCase):
-    def write_source(self, root, first_floor):
+    def write_source(self, root, first_floor, later_floors=()):
         floors = [first_floor] + [("#DU####", "#.....#", "#######")] * 5
+        if later_floors:
+            floors = floors[:5] + list(later_floors)
         source = "\n".join(
             f"static const char *const tower_floor_{number:02}_rows[] = {{"
             + "".join(f'"{row}",' for row in rows)
@@ -42,3 +44,16 @@ class MosaicoCheckpointTests(unittest.TestCase):
             self.write_source(root, ("#######", "#D.%U.#", "#######"))
             with self.assertRaises(UnsupportedTowerError):
                 next(load_towers(root))
+
+    def test_advanced_checkpoint_avoids_the_floor_six_shop(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            plain = ("#######", "#D...U#", "#######")
+            shop_floor = ("#######", "#D...U#", "###S###")
+            self.write_source(root, plain, (shop_floor, plain, plain))
+            self.assertEqual(len(list(load_towers(root))), 5)
+            advanced = list(load_towers(root, max_target_floor=8))[-2:]
+
+        self.assertEqual([tower.exit_at[0] for tower in advanced], [7, 8])
+        self.assertTrue(all((6, 3, 2) not in tower.cells for tower in advanced))
+        self.assertTrue(all(tower.metadata["scope"] == "stair_checkpoint_without_shops" for tower in advanced))

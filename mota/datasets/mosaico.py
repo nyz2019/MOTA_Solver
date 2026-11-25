@@ -8,7 +8,8 @@ import re
 from ..ir import EventIR, IRState, StaticTowerIR, UnsupportedTowerError
 
 
-_MAX_TARGET_FLOOR = 6
+OPENING_TARGET_FLOOR = 6
+ADVANCED_TARGET_FLOOR = 8
 _FLOOR_ARRAY = re.compile(
     r"static const char \*const tower_floor_(\d{2})_rows\[\]\s*=\s*\{([^{}]+)\};"
 )
@@ -47,11 +48,11 @@ class _MosaicoCheckpoint(StaticTowerIR):
         return replace(result, at=event.at)
 
 
-def _read_floors(path):
+def _read_floors(path, max_target_floor):
     floors = {}
     for label, body in _FLOOR_ARRAY.findall(path.read_text(encoding="utf-8")):
         number = int(label)
-        if number > _MAX_TARGET_FLOOR:
+        if number > max_target_floor:
             continue
         rows = _ROW.findall(body)
         if (
@@ -62,8 +63,8 @@ def _read_floors(path):
         ):
             raise UnsupportedTowerError(f"Invalid Mosaico floor array {label}")
         floors[number] = rows
-    if set(floors) != set(range(1, _MAX_TARGET_FLOOR + 1)):
-        raise UnsupportedTowerError("Missing Mosaico opening floor arrays")
+    if set(floors) != set(range(1, max_target_floor + 1)):
+        raise UnsupportedTowerError("Missing Mosaico checkpoint floor arrays")
     return floors
 
 
@@ -79,17 +80,22 @@ def _stairs(floor, rows, tile):
     return stairs[0]
 
 
-def load_towers(source: Path) -> Iterator[StaticTowerIR]:
-    """Yield five 1F-to-stair tasks, ending with arrival on floors 2 through 6."""
-    floors = _read_floors(source / "main" / "tower_floors.c")
+def load_towers(source: Path, *, max_target_floor=OPENING_TARGET_FLOOR) -> Iterator[StaticTowerIR]:
+    """Yield 1F-to-stair tasks, optionally including the shop-free 7F and 8F cases."""
+    if not 2 <= max_target_floor <= ADVANCED_TARGET_FLOOR:
+        raise ValueError(f"Unsupported Mosaico checkpoint floor: {max_target_floor}")
+    floors = _read_floors(source / "main" / "tower_floors.c", max_target_floor)
     down = {number: _stairs(number, rows, "D") for number, rows in floors.items()}
     up = {number: _stairs(number, rows, "U") for number, rows in floors.items()
-          if number < _MAX_TARGET_FLOOR}
+          if number < max_target_floor}
 
     cells, portals, events = set(), {}, []
-    for floor in range(1, _MAX_TARGET_FLOOR):
+    for floor in range(1, max_target_floor):
         for y, row in enumerate(floors[floor]):
             for x, glyph in enumerate(row):
+                # The advanced cases deliberately avoid the 6F shop tile.
+                if floor == OPENING_TARGET_FLOOR and glyph == "S":
+                    continue
                 if glyph not in _GLYPHS:
                     raise UnsupportedTowerError(f"Unsupported Mosaico tile {glyph!r} on {floor}F")
                 if glyph == "#":
@@ -112,6 +118,7 @@ def load_towers(source: Path) -> Iterator[StaticTowerIR]:
             portals[down[floor]] = up[floor - 1]
 
         target_floor = floor + 1
+        scope = "opening_stair_checkpoint" if target_floor <= OPENING_TARGET_FLOOR else "stair_checkpoint_without_shops"
         exit_at = down[target_floor]
         goal = EventIR(len(events) + 1, up[floor], "goal", False, f"Enter {target_floor}F")
         yield _MosaicoCheckpoint(
@@ -125,7 +132,7 @@ def load_towers(source: Path) -> Iterator[StaticTowerIR]:
             use_ward=False,
             key_names=_KEY_COLORS,
             metadata={
-                "scope": "opening_stair_checkpoint",
+                "scope": scope,
                 "start_floor": 1,
                 "target_floor": target_floor,
                 "uses_fast_travel": False,
