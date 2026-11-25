@@ -1,0 +1,61 @@
+{
+  "summary": {"actions": 3779, "minimum_hp": 138, "aura_hits": 8, "aura_damage": 900, "compass_uses": 231, "mirror_uses": 118, "floor": 50, "won": true, "hp": 1241, "atk": 378, "def": 501, "gold": 5782},
+  "checkpoints": [
+    {
+      "step": 146,
+      "action": {"step": "compass", "to": 1},
+      "before": {"position": [3, 6, 3], "items.compass": 1, "visited": [1, 2, 3], "hiddenMode": null, "target_entry": [5, 10]},
+      "after": {"position": [1, 5, 10], "items.compass": 1},
+      "events": []
+    },
+    {
+      "step": 1615,
+      "action": {"step": "move", "dir": "right"},
+      "before": {"position": [19, 0, 6], "items.pickaxe": 1, "world.19.terr.6.1": "%"},
+      "after": {"position": [19, 0, 6], "items.pickaxe": 1, "world.19.terr.6.1": "."},
+      "events": []
+    },
+    {
+      "step": 1886,
+      "action": {"step": "mirror"},
+      "before": {"position": [21, 4, 3], "items.mirrorJump": 1, "mirror_target": {"size": 11, "terrain": ".", "occupied": false}},
+      "after": {"position": [21, 6, 7], "items.mirrorJump": 1},
+      "events": []
+    },
+    {
+      "step": 1957,
+      "action": {"item": "flask"},
+      "before": {"position": [26, 9, 10], "items.flask": 1, "hero.hp": 221},
+      "after": {"position": [26, 9, 10], "items.flask": 0, "hero.hp": 442},
+      "events": []
+    },
+    {
+      "step": 3152,
+      "action": {"step": "move", "dir": "right"},
+      "before": {"position": [39, 7, 1], "items.frostCore": 1, "world.39.terr.1.8": "~"},
+      "after": {"position": [39, 7, 1], "items.frostCore": 1, "world.39.terr.1.8": "."},
+      "events": []
+    },
+    {
+      "step": 3256,
+      "action": {"step": "move", "dir": "left"},
+      "before": {"position": [41, 4, 3], "hero.hp": 6746, "hero.flags.starShield": false, "move_target": {"pickup": null, "auras": [100]}},
+      "after": {"position": [41, 3, 3], "hero.hp": 6646},
+      "events": [{"type": "moved"}, {"type": "aura", "damage": 100, "raw": 100}]
+    },
+    {
+      "step": 3371,
+      "action": {"step": "move", "dir": "left"},
+      "before": {"position": [45, 4, 7], "hero.hp": 5802, "world.45.ents.3,7.id": "redPotion", "hero.flags.starShield": false, "move_target": {"pickup": "redPotion", "auras": [200]}},
+      "after": {"position": [45, 3, 7], "hero.hp": 5852, "world.45.ents.3,7.id": null},
+      "events": [{"type": "moved"}, {"type": "pickup", "id": "redPotion"}, {"type": "aura", "damage": 200, "raw": 200}]
+    },
+    {
+      "step": 3538,
+      "action": {"item": "bomb"},
+      "before": {"position": [44, 6, 6], "items.bomb": 1, "world.44.ents.7,6.id": "domeGuard", "hero.gold": 1282},
+      "after": {"position": [44, 6, 6], "items.bomb": 0, "world.44.ents.7,6.id": null, "hero.gold": 1282},
+      "events": [{"type": "defeated", "id": "domeGuard", "x": 7, "y": 6, "bomb": true}]
+    }
+  ]
+}
