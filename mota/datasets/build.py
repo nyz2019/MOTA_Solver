@@ -146,10 +146,10 @@ def _add_search_arguments(parser):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="command", required=True)
-    subcommands.add_parser("list", help="List curated player-authored works")
+    subcommands.add_parser("list", help="List curated works and research benchmarks")
     build = subcommands.add_parser("build", help="Export verified routes as UTF-8 JSON Lines")
     _add_fetch_arguments(build, OUTPUT_DIR / "cache")
-    build.add_argument("--output", type=Path, default=OUTPUT_DIR / "trajectories.jsonl")
+    build.add_argument("--output", type=Path, help="JSONL output path (research exports use a separate default)")
     _add_search_arguments(build)
     benchmark = subcommands.add_parser("benchmark", help="Run a player-work suite and print a JSON report")
     _add_cache_arguments(benchmark, OUTPUT_DIR / "cache")
@@ -181,6 +181,8 @@ def main(argv=None):
         if unknown:
             command.error(f"unknown source: {', '.join(unknown)}")
         works = [by_id[source] for source in dict.fromkeys(sources)]
+    elif args.command == "build":
+        works = [work for work in works if work["split"] != "research"]
 
     try:
         if fetching:
@@ -198,9 +200,10 @@ def main(argv=None):
             if report["summary"]["verified"] < report["summary"]["cases"]:
                 benchmark.exit(1)
             return
-        records = build_dataset(
-            works, args.output, args.cache, seconds=args.seconds, width=args.width, offline=args.offline,
-        )
+        research = any(work["split"] == "research" for work in works)
+        filename = "research-trajectories.jsonl" if research else "trajectories.jsonl"
+        output = args.output or OUTPUT_DIR / filename
+        records = build_dataset(works, output, args.cache, seconds=args.seconds, width=args.width, offline=args.offline)
     except (OSError, ValueError) as error:
         command.exit(1, f"{error}\n")
-    print(f"Wrote {len(records)} verified trajectories from {len(works)} works to {args.output}")
+    print(f"Wrote {len(records)} verified trajectories from {len(works)} works to {output}")

@@ -18,7 +18,7 @@ python3 -B -m mota.datasets build --output datasets/local/trajectories.jsonl
 python3 -B -m mota.datasets build --offline
 ```
 
-`--source` 可以重复指定作品，`--seconds` 和 `--width` 控制每条路线的搜索预算。只有全部选中样本都找到完整路线且通过回放验算时，才会替换输出。限时搜索的具体路线可能随预算或机器性能变化。
+`--source` 可以重复指定作品，`--seconds` 和 `--width` 控制每条路线的搜索预算。只有全部选中样本都找到完整路线且通过回放验算时，才会替换输出。限时搜索的具体路线可能随预算或机器性能变化。`research` 来源需显式选中，默认写到 `datasets/local/research-trajectories.jsonl`。
 
 每行 JSON 包含以下字段。
 
@@ -53,7 +53,20 @@ python3 -B -m mota.datasets.mosaico_native
 python3 -B -m mota.datasets.mosaico_native --offline --advanced
 ```
 
-原生对照逐步检查位置、HP、攻防、钥匙和金币。旧轨迹省略逐步金币时，对照终局金币。`--advanced` 另外搜索并双重验算到达 7F、8F 的两条路线，限定绕开 6F 商店，8F 只检查落点。两个额外用例独立于默认训练轨迹和开局回归套件。
+适配器从固定的 `tower.c` 读取开局属性、怪物数值和金币、楼层缩放与道具增益。原生对照逐步检查位置、HP、攻防、钥匙和金币。旧轨迹省略逐步金币时，对照终局金币。`--advanced` 另外搜索并双重验算到达 7F、8F 的两条路线，限定绕开 6F 商店，8F 只检查落点。两个额外用例独立于默认训练轨迹和开局回归套件。
+
+### 星穹塔开局求解
+
+`star-opening` 使用统一求解器搜索从 1F 新档首次到达 3F 和 5F 的两条研究路线。范围包括固定落点的楼梯、战斗、钥匙门、拾取和 4F 祭坛。祭坛第 `k` 次购买花费 `20 × k²`。此范围关闭与向导对话和主动道具，5F 只检查楼梯落点。
+
+```bash
+python3 -B -m mota.datasets build --source startower
+python3 -B -m mota.datasets benchmark --offline --suite star-opening
+python3 -B -m mota.datasets fetch-candidates --source startower
+python3 -B -m mota.datasets.startower_opening_native
+```
+
+第一条命令将研究路线写入 `datasets/local/research-trajectories.jsonl`。前两条命令只用 Python 标准库。原生对照需要支持 `--permission` 的 Node.js，逐步核对位置、资源、动作及祭坛费用。缓存齐备后，构建和取样命令均可加 `--offline`。
 
 ## 经典版本与 H5 取样
 

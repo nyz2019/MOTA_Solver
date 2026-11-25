@@ -2,6 +2,7 @@ import unittest
 
 from mota.adapters import load_rmxp_7630
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.lightq_sample import Node
 from mota.paths import legacy_corpus_root
 from mota.static_solver import TowerAnalysis, solve_tower
 
@@ -13,6 +14,41 @@ require_legacy_corpus = unittest.skipUnless(
 
 
 class GoldShopTests(unittest.TestCase):
+    def test_experience_receipt_verifies_currency_without_spending_gold(self):
+        start, goal = (1, 0, 0), (1, 1, 0)
+        shop = ShopIR(1, (1, 0, 1), "experience shop", "xp", ("fixed",), -1,
+                      (ShopOption("atk", 5, attack=2),))
+        tower = StaticTowerIR(
+            "xp-receipt", {start, goal}, {}, [EventIR(1, goal, "goal", None, "exit")],
+            IRState(at=start, hp=20, attack=5, defense=2, keys=(0,), xp=7, gold=13),
+            goal, goal, shops=(shop,),
+        )
+        root = Node(tower.initial)
+        bought = Node(tower.resolve_shop(root.state, 0, 0, start), root, ("shop", 0, 0))
+        route = tower.unpack_route(Node(tower.resolve(bought.state, 0, start), bought, 0))
+        receipt = route[0]
+        self.assertEqual((receipt["花费"], receipt["货币"], receipt["EXP"], receipt["金币"]), (5, "xp", 2, 13))
+        for field, incorrect in (("花费", 4), ("货币", "gold")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                tower.verify_records([dict(receipt, **{field: incorrect}), *route[1:]])
+
+    def test_square_pricing_charges_the_one_based_purchase_number(self):
+        start = (1, 0, 0)
+        goal = (1, 1, 0)
+        shop = ShopIR(1, (1, 0, 1), "altar", "gold", ("square", 20), 0,
+                      (ShopOption("hp", None, hp=150), ShopOption("atk", None, attack=2)))
+        tower = StaticTowerIR(
+            "square-prices", {start, goal}, {}, [EventIR(1, goal, "goal", None, "exit")],
+            IRState(at=start, hp=20, attack=5, defense=2, keys=(0,), gold=279),
+            goal, goal, shops=(shop,),
+        )
+
+        self.assertEqual([shop.price(0, (count,)) for count in range(4)], [20, 80, 180, 320])
+        first = tower.resolve_shop(tower.initial, 0, 0, start)
+        second = tower.resolve_shop(first, 0, 1, start)
+        self.assertEqual((second.gold, second.hp, second.attack, second.shop_counts), (179, 170, 7, (2,)))
+        self.assertIsNone(tower.resolve_shop(second, 0, 0, start))
+
     def test_fixed_shop_burst_atk_and_preboss_hp_cashout(self):
         cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}
         events = [

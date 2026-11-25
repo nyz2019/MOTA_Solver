@@ -1,5 +1,7 @@
 import hashlib
-from io import BytesIO
+from contextlib import redirect_stdout
+from io import BytesIO, StringIO
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -7,6 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from mota.datasets import build
 from mota.datasets.build import build_record, cached_file
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 
@@ -22,6 +25,31 @@ WORK = {
 
 
 class DatasetBuildTests(unittest.TestCase):
+    def test_research_routes_use_an_explicit_source_and_separate_default_output(self):
+        start, goal = (1, 0, 0), (1, 1, 0)
+        tower = StaticTowerIR(
+            "one-doorway", {start, goal}, {}, [EventIR(1, goal, "goal", None, "Exit")],
+            IRState(at=start, hp=20, attack=5, defense=2, keys=(0,)), goal, goal,
+        )
+        research = dict(WORK, id="research-fixture", split="research")
+
+        def load_towers(works, cache, *, offline):
+            for work in works:
+                yield work, tower
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            manifest = output / "sources.json"
+            manifest.write_text(json.dumps({"works": [WORK, research]}), encoding="utf-8")
+            with (patch.object(build, "MANIFEST", manifest), patch.object(build, "OUTPUT_DIR", output),
+                  patch.object(build, "_iter_towers", load_towers), redirect_stdout(StringIO())):
+                build.main(["build", "--offline"])
+                build.main(["build", "--offline", "--source", "research-fixture"])
+            ordinary = output / "trajectories.jsonl"
+            research_output = output / "research-trajectories.jsonl"
+            self.assertEqual(json.loads(ordinary.read_text(encoding="utf-8"))["work"]["id"], "fixture")
+            self.assertEqual(json.loads(research_output.read_text(encoding="utf-8"))["work"]["split"], "research")
+
     def economy_tower(self, *, with_shop):
         start, monster, goal = ((1, x, 0) for x in range(3))
         shop = (1, 0, 1)

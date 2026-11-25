@@ -3,7 +3,8 @@
   "benchmark_suites": {
     "basic": ["gaodebuchou"],
     "regression": ["mosaico"],
-    "player-checkpoint": ["xphost008"]
+    "player-checkpoint": ["xphost008"],
+    "star-opening": ["startower"]
   },
   "works": [
     {
@@ -84,6 +85,41 @@
         {
           "path": "LICENSE",
           "sha256": "d41079837c453b2d807744e669827c97b413f0a5792c96c4fb1dfa906f9eb3b7"
+        }
+      ]
+    },
+    {
+      "id": "startower",
+      "title": "Star Dome Tower",
+      "repository": "lnys/starTower",
+      "revision": "18f81cb67a33767f64254dde1eebfbdf3e5f7a15",
+      "license": "MIT",
+      "split": "research",
+      "adapter": "startower",
+      "files": [
+        {
+          "path": "project/src/game/star/maps/floors-01-04.js",
+          "sha256": "c80929b367dbe32381e1343084f21c4915bce536cf8a589dc151bce42dfe7dfe"
+        },
+        {
+          "path": "project/src/game/star/maps/floors-05-15.js",
+          "sha256": "2d15786bbbfa188d206b1b799af300a0150d6f1ff8c0b72415cc45159e96b3ba"
+        },
+        {
+          "path": "project/src/game/star/data.js",
+          "sha256": "8c597229f10ac8e3335510f742e2eb6188a62b18b174388d830b0405c56bbb9c"
+        },
+        {
+          "path": "project/src/game/star/engine.js",
+          "sha256": "55d29c9f8c180dac878da4652ff346f7c7df2f1feffcf43105aaefb628466d9a"
+        },
+        {
+          "path": "project/src/game/star/rules.js",
+          "sha256": "822d2195ada6f5d0cf4ac5ee65315262e7883e668b54654cb2d31059e22d3066"
+        },
+        {
+          "path": "LICENSE",
+          "sha256": "d49e976efa8e6e3e32c0bf6553526cfb7dbb71c69982130fadd7ece679d70b8b"
         }
       ]
     }

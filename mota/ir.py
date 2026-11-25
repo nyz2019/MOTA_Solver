@@ -45,7 +45,7 @@ class ShopOption:
 
 @dataclass(frozen=True)
 class ShopIR:
-    """Persistent map shop node decoupling fixed/linear/quadratic pricing from one-off events."""
+    """Persistent map shop with options and a shared or local purchase counter."""
 
     id: int
     at: tuple
@@ -66,6 +66,8 @@ class ShopIR:
             return self.pricing[1] + self.pricing[2] * k
         if kind == "quadratic":
             return self.pricing[1] + self.pricing[2] * k * (k + 1) // 2
+        if kind == "square":
+            return self.pricing[1] * (k + 1) ** 2
         raise ValueError(f"Unsupported shop pricing {self.pricing!r}")
 
 
