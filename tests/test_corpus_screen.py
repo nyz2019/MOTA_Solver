@@ -1,6 +1,8 @@
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -43,8 +45,38 @@ class CorpusScreenTests(unittest.TestCase):
     def test_legacy_corpus_path_requires_explicit_configuration(self):
         with patch.dict(os.environ, {"MOTA_LEGACY_CORPUS": ""}):
             self.assertIsNone(paths.legacy_corpus_root())
+            self.assertIsNone(paths.resolve_corpus_root())
         with patch.dict(os.environ, {"MOTA_LEGACY_CORPUS": "configured-corpus"}):
             self.assertEqual(paths.legacy_corpus_root(), Path("configured-corpus"))
+            self.assertEqual(paths.resolve_corpus_root(), Path("configured-corpus"))
+            self.assertEqual(paths.resolve_corpus_root("cli-root"), Path("cli-root"))
+
+    def test_corpus_commands_accept_only_explicit_roots(self):
+        with TemporaryDirectory() as temp:
+            workdir = Path(temp)
+            corpus = workdir / "corpus"
+            corpus.mkdir()
+            missing = workdir / "missing"
+            for module in ("mota.corpus_screen", "mota.batch_bench"):
+                for configured, args, status in (
+                    (str(corpus), [], 0),
+                    (str(missing), ["--root", str(corpus)], 0),
+                    (str(corpus), ["--root", str(missing)], 2),
+                    ("", [], 2),
+                ):
+                    with self.subTest(module=module, configured=configured, args=args):
+                        result = subprocess.run(
+                            [sys.executable, "-B", "-m", module, *args], cwd=workdir,
+                            env={**os.environ, "PYTHONPATH": str(paths.PROJECT_ROOT),
+                                 "MOTA_LEGACY_CORPUS": configured},
+                            capture_output=True, text=True,
+                        )
+                        self.assertEqual(result.returncode, status, result.stderr)
+                        if not configured:
+                            self.assertIn("--root", result.stderr)
+                            self.assertIn("MOTA_LEGACY_CORPUS", result.stderr)
+            self.assertEqual(list(workdir.iterdir()), [corpus])
+            self.assertEqual(list(corpus.iterdir()), [])
 
     def test_discovery_prunes_explicit_subdirectories(self):
         with TemporaryDirectory() as temp:

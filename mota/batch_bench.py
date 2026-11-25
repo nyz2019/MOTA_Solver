@@ -8,7 +8,7 @@ from time import perf_counter
 from .adapters import load_lightq_necropolis, load_lightq_tip, load_rmxp_7630
 from .corpus_screen import discover_corpus, screen_rmxp_tower, validate_corpus_root
 from .ir import UnsupportedTowerError
-from .paths import REPLAY_DIR
+from .paths import REPLAY_DIR, resolve_corpus_root
 from .static_solver import TowerAnalysis, solve_tower
 
 
@@ -565,7 +565,7 @@ def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows, *, all_s1, miss
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True, help="Game or collection directory")
+    parser.add_argument("--root", type=Path, help="Game or collection directory (default: MOTA_LEGACY_CORPUS)")
     parser.add_argument("--catalog", type=Path, help="Use an existing screening catalog")
     parser.add_argument("--report", type=Path, help="Write the S0 Markdown report")
     parser.add_argument("--shop-report", type=Path, help="Run the shop benchmark and write its report")
@@ -577,11 +577,14 @@ def main():
     parser.add_argument("--skip-necro-solve", action="store_true", help="Only verify the Necropolis replay when using --lightq")
     args = parser.parse_args()
 
+    root = resolve_corpus_root(args.root)
+    if root is None:
+        parser.error("Pass --root or set MOTA_LEGACY_CORPUS to the game or collection directory")
     if args.all_s1 and args.shop_report is None:
         parser.error("--all-s1 requires --shop-report")
     try:
         lightq_rows, s0_results = run_benchmark(
-            corpus_root=args.root,
+            corpus_root=root,
             catalog_path=args.catalog,
             report_path=args.report,
             seconds_per_s0=args.seconds,
@@ -592,7 +595,7 @@ def main():
         shop_results = None
         if args.shop_report is not None:
             shop_results = run_shop_benchmark(
-                corpus_root=args.root,
+                corpus_root=root,
                 catalog_path=args.catalog,
                 report_path=args.shop_report,
                 seconds_per_tower=args.seconds,

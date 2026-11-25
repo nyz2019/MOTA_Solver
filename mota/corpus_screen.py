@@ -9,6 +9,7 @@ import re
 from stat import S_ISDIR
 from time import perf_counter
 
+from .paths import resolve_corpus_root
 from .rgss import load, script_source, string
 
 
@@ -978,7 +979,7 @@ def generate_report(summary, catalog):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--root", type=Path, required=True, help="Game or collection directory")
+    parser.add_argument("--root", type=Path, help="Game or collection directory (default: MOTA_LEGACY_CORPUS)")
     parser.add_argument("--exclude-dir", action="append", default=[], metavar="RELATIVE_DIR",
                         help="Skip a directory relative to --root (repeatable)")
     parser.add_argument("--json", type=Path, help="Write the screening catalog to this path")
@@ -986,11 +987,14 @@ def main():
     parser.add_argument("--workers", type=int, help="Number of screening processes")
     args = parser.parse_args()
 
+    root = resolve_corpus_root(args.root)
+    if root is None:
+        parser.error("Pass --root or set MOTA_LEGACY_CORPUS to the game or collection directory")
     if args.workers is not None and args.workers < 1:
         parser.error("--workers must be positive")
     try:
         summary, catalog = screen_corpus(
-            args.root, json_out=args.json, report_out=args.report, workers=args.workers,
+            root, json_out=args.json, report_out=args.report, workers=args.workers,
             exclude_dirs=args.exclude_dir,
         )
     except (OSError, ValueError) as exc:
