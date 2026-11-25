@@ -19,10 +19,6 @@ MANIFEST = PROJECT_ROOT / "datasets" / "sources.json"
 CANDIDATE_MANIFEST = PROJECT_ROOT / "datasets" / "candidates.json"
 OUTPUT_DIR = PROJECT_ROOT / "datasets" / "local"
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
-REPLAY_FIELDS = (
-    "类别", "事件位置", "事件ID", "接触方向", "起格", "结算落点", "HP", "HP变化",
-    "攻", "防", "魔防", "EXP", "境界", "钥匙", "选项索引", "金币", "商店计数",
-)
 
 
 def _write_atomic(path, content):
@@ -76,14 +72,7 @@ def build_record(work, tower, *, seconds, width):
     solution, _ = solve_tower(tower, seconds=seconds, width=width)
     if solution is None:
         raise ValueError(f"No completed route for {work['id']}/{tower.name} in {seconds:g}s")
-    route = []
-    for step in tower.unpack_route(solution):
-        fields = {name: step[name] for name in REPLAY_FIELDS if name in step}
-        fields["步行"] = [
-            {name: move[name] for name in ("方向", "踏入", "抵达")}
-            for move in step["步行"]
-        ]
-        route.append(fields)
+    route = tower.unpack_route(solution)
     final, counts, lowest = tower.verify_records(route)
     source_fields = tuple(name for name in ("repository", "source_url") if name in work)
     if not source_fields:

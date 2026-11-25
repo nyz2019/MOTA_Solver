@@ -69,6 +69,13 @@ class ShopIR:
         raise ValueError(f"Unsupported shop pricing {self.pricing!r}")
 
 
+def _verify_economy_field(record, field, expected, step, *, required):
+    if required or field in record:
+        actual = record.get(field)
+        if type(actual) is not type(expected) or actual != expected:
+            raise ValueError((step, f"{field} differs", record["事件位置"]))
+
+
 class StaticTowerIR:
     """Engine-agnostic static Magic Tower representation with bitmask walk graph and Oracle."""
 
@@ -532,8 +539,9 @@ class StaticTowerIR:
                     "钥匙": result.keys,
                     "结算落点": result.at,
                 }
-                if self.shops:
+                if isinstance(result, IRState):
                     rec["金币"] = result.gold
+                if self.shops:
                     rec["商店计数"] = result.shop_counts
                 if event.kind == "monster" and event.display_name:
                     rec["怪物名"] = event.display_name
@@ -575,11 +583,11 @@ class StaticTowerIR:
                     raise ValueError("packed route cannot be replayed")
                 node = Node(successor, node, item)
         records = list(self.replay(node))
-        self.verify_records(records)
+        self.verify_records(records, require_economy=True)
         return records
 
-    def verify_records(self, records):
-        """Independent Replay Oracle walking exported inputs step-by-step."""
+    def verify_records(self, records, *, require_economy=False):
+        """Replay step by step, allowing older routes to omit newly exported fields."""
         state = self.initial
         counts = {"monster": 0, "stat": 0}
         if self.shops:
@@ -610,7 +618,11 @@ class StaticTowerIR:
                     or shop.id != record["事件ID"]
                 ):
                     raise ValueError((step, "invalid shop input", target))
-                state = self.resolve_shop(state, shop_idx, record["选项索引"], position)
+                option = record["选项索引"]
+                _verify_economy_field(record, "花费", shop.price(option, state.shop_counts), step,
+                                      required=require_economy)
+                _verify_economy_field(record, "货币", shop.currency, step, required=require_economy)
+                state = self.resolve_shop(state, shop_idx, option, position)
             else:
                 index = self.event_at[target]
                 if (
@@ -645,9 +657,10 @@ class StaticTowerIR:
             ):
                 raise ValueError((step, "event result differs", target))
 
-            if self.shops:
-                if (state.gold, state.shop_counts) != (record["金币"], tuple(record["商店计数"])):
-                    raise ValueError((step, "shop state result differs", target))
+            if isinstance(state, IRState):
+                _verify_economy_field(record, "金币", state.gold, step, required=require_economy or bool(self.shops))
+            if self.shops and state.shop_counts != tuple(record["商店计数"]):
+                raise ValueError((step, "shop state result differs", target))
 
             kind = "shop" if record["类别"] == "shop" else self.events[index].kind
             if kind in counts:

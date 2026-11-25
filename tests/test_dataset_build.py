@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from mota.datasets.build import build_record, cached_file
-from mota.ir import EventIR, IRState, StaticTowerIR
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 
 
 WORK = {
@@ -22,6 +22,48 @@ WORK = {
 
 
 class DatasetBuildTests(unittest.TestCase):
+    def economy_tower(self, *, with_shop):
+        start, monster, goal = ((1, x, 0) for x in range(3))
+        shop = (1, 0, 1)
+        return StaticTowerIR(
+            "economy", {start, monster, goal}, {},
+            [EventIR(1, monster, "monster", (6, 3, 2, 0, 0, False, 1, 0, 7), "guard", "守卫"),
+             EventIR(2, goal, "goal", None, "exit")],
+            IRState(at=start, hp=20, attack=2 if with_shop else 4, defense=0, keys=(0,), gold=5),
+            goal, goal,
+            shops=(ShopIR(1, shop, "shop", "gold", ("fixed",), -1,
+                          (ShopOption("+2 attack", 5, attack=2),)),) if with_shop else (),
+        )
+
+    def test_purchase_fields_are_exported_verified_and_optional_in_older_routes(self):
+        tower = self.economy_tower(with_shop=True)
+        route = build_record(WORK, tower, seconds=1, width=30)["label"]["route"]
+        purchase = route[0]
+        self.assertEqual(purchase["类别"], "shop")
+        self.assertEqual((purchase.get("花费"), purchase.get("货币"), purchase["金币"]), (5, "gold", 0))
+        self.assertEqual(route[1]["怪物名"], "守卫")
+        for key, wrong in (("花费", 4), ("货币", "exp")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, key):
+                tower.verify_records([dict(purchase, **{key: wrong}), *route[1:]])
+
+        legacy_purchase = {key: value for key, value in purchase.items() if key not in {"花费", "货币"}}
+        legacy_route = [legacy_purchase, *route[1:]]
+        self.assertEqual(tower.verify_records(legacy_route)[0].gold, 7)
+        with self.assertRaisesRegex(ValueError, "花费"):
+            tower.verify_records(legacy_route, require_economy=True)
+
+    def test_shopless_gold_is_exported_and_verified_per_step(self):
+        tower = self.economy_tower(with_shop=False)
+        route = build_record(WORK, tower, seconds=1, width=30)["label"]["route"]
+        self.assertEqual([step.get("金币") for step in route], [12, 12])
+        with self.assertRaisesRegex(ValueError, "金币"):
+            tower.verify_records([dict(route[0], 金币=11), *route[1:]])
+
+        legacy_route = [{key: value for key, value in step.items() if key != "金币"} for step in route]
+        self.assertEqual(tower.verify_records(legacy_route)[0].gold, 12)
+        with self.assertRaisesRegex(ValueError, "金币"):
+            tower.verify_records(legacy_route, require_economy=True)
+
     def test_direct_url_is_used_and_download_is_reusable_offline(self):
         url = "https://h5mota.example/games/tower/project/data.js"
         data = b"pinned H5 data"
