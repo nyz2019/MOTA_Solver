@@ -644,7 +644,9 @@ class StaticTowerIR:
                 ):
                     raise ValueError((step, "invalid shop input", target))
                 option_idx = record["选项索引"]
-                if shop.currency == "lp" and (record.get("花费"), record.get("货币")) != (
+                if (
+                    shop.currency == "lp" or "花费" in record or "货币" in record
+                ) and (record.get("花费"), record.get("货币")) != (
                     shop.price(option_idx, state.shop_counts), shop.currency
                 ):
                     raise ValueError((step, "shop payment differs", target))

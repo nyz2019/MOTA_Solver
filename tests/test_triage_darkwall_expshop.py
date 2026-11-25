@@ -133,6 +133,23 @@ class StaticTriageTests(unittest.TestCase):
         self.assertEqual(_level_pickup(pages[:1], [201], gain, audit), 0)
         self.assertEqual(audit["ignored_level_items"], 2)
 
+    def test_initial_level_points_independent_of_pickup_gain(self):
+        from mota.adapters.rmxp_7630 import _initial_level_points, _level_point_gain
+
+        values = {68: 0, 80: 4, 81: 5}
+        switches = {42: True, 29: False}
+        self.assertEqual(_level_point_gain(values, switches, True, True), 0)
+        self.assertEqual(_initial_level_points(values, switches, True, True), 5)
+        for vals, flags, flat, opts in (
+            (values, {42: False, 29: False}, True, True),
+            (values, {42: True, 29: True}, True, True),
+            (values, switches, False, True),
+            (values, switches, True, ()),
+            ({68: 2, 80: 4, 81: -3}, switches, True, True),
+        ):
+            with self.subTest(vals=vals, flags=flags, flat=flat, opts=opts):
+                self.assertEqual(_initial_level_points(vals, flags, flat, opts), 0)
+
     def test_synthetic_gimmicks_and_combat_formula(self):
         for lines, reason in (
             (("双方", "轮流选怪"), "two_player_alternating_turns"),
@@ -170,6 +187,44 @@ class StaticTriageTests(unittest.TestCase):
         self.assertEqual((records[1]["货币"], records[1]["花费"]), ("xp", 5))
         final, _, _ = ir.verify_records(records)
         self.assertEqual((final.attack, final.gold, final.xp), (10, 0, 0))
+
+    def test_shop_payment_verification_all_currencies_and_legacy_compat(self):
+        cases = (
+            ("gold", 5, IRState(_at(0), 100, 5, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=5), False),
+            ("xp", 5, IRState(_at(0), 100, 5, 0, 0, 5, 0, (0, 0, 0, 0), 0), False),
+            ("lp", 1, IRState(_at(0), 100, 5, 0, 0, 0, 0, (0, 0, 0, 0), 0, lp=1), True),
+        )
+        for currency, cost, init_state, remote in cases:
+            with self.subTest(currency=currency):
+                shop = ShopIR(
+                    1, _at(0, -1), f"{currency}店", currency, ("fixed",), -1,
+                    (ShopOption("加攻", cost, attack=5),), remote=remote,
+                )
+                ir = StaticTowerIR(
+                    f"pay_{currency}", {_at(0)}, {}, [_monster(1, _at(1), defense=9)],
+                    init_state, _at(1), _at(99), shops=(shop,),
+                )
+                sol, meta = static_solver.solve_tower(ir, seconds=1, width=30)
+                self.assertIsNotNone(sol, meta)
+                records = ir.unpack_route(sol)
+                self.assertEqual([r["类别"] for r in records], ["shop", "monster"])
+                for bad in (
+                    dict(records[0], 花费=cost + 1),
+                    dict(records[0], 货币="other"),
+                ):
+                    with self.assertRaisesRegex(ValueError, "shop payment differs"):
+                        ir.verify_records([bad, records[1]])
+                for drop_key in ("花费", "货币"):
+                    partial = {k: v for k, v in records[0].items() if k != drop_key}
+                    with self.assertRaisesRegex(ValueError, "shop payment differs"):
+                        ir.verify_records([partial, records[1]])
+                trimmed = {k: v for k, v in records[0].items() if k not in ("花费", "货币")}
+                if currency == "lp":
+                    with self.assertRaisesRegex(ValueError, "shop payment differs"):
+                        ir.verify_records([trimmed, records[1]])
+                else:
+                    final, _, _ = ir.verify_records([trimmed, records[1]])
+                    self.assertEqual(final.attack, 10)
 
     def test_pareto_retains_xp_tradeoff_and_rejects_dominated_state(self):
         def entry(hp, gold, xp):

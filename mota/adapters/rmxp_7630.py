@@ -751,6 +751,12 @@ def _level_point_gain(vars_init, sw_state, flat_levels, options):
     return 0
 
 
+def _initial_level_points(vars_init, sw_state, flat_levels, options):
+    if options and flat_levels and sw_state.get(42, False) and not sw_state.get(29, False):
+        return max(0, int(vars_init.get(81, 0)))
+    return 0
+
+
 def _level_pickup(pages, selectors, gain, audit):
     if (gain and selectors == [201] and len(pages) == 2
             and pages[0].trigger in (1, 2)
@@ -1701,7 +1707,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
     else:
         use_ward = init_info["actor_stats"].get("int", 0) > 0 or has_mdef_gem
 
-    init_lp = int(vars_init.get(81, 0)) if lp_gain else 0
+    init_lp = _initial_level_points(vars_init, sw_state, flat_levels, lp_options)
     if has_lp_pickup or init_lp > 0:
         shops.append(ShopIR(0, (0, 0, 0), "属性加点", "lp", ("fixed",), -1, lp_options, remote=True))
         audit["shops_parsed"] += 1
