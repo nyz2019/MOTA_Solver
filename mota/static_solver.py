@@ -4,14 +4,14 @@ pruning, 100% free-door beam search, cross-door destroy-and-repair, and LNS.
 """
 import argparse
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, dataclass, field
 from fractions import Fraction
 from functools import lru_cache
 from heapq import heappop, heappush
 import json
 import math
 from pathlib import Path
-from time import perf_counter
+from time import perf_counter, perf_counter_ns
 
 from .lightq_hard import PackedTower, unpack_route
 from .lightq_necropolis import Necropolis, load_entry
@@ -179,7 +179,9 @@ class TowerAnalysis:
         self.has_shops = bool(self.shops)
         self.has_xp_shops = any(sh.currency == "xp" for sh in self.shops)
         self.has_gold_shops = any(sh.currency == "gold" for sh in self.shops)
+        self.has_lp_shops = any(sh.currency == "lp" for sh in self.shops)
         self.best_hp_per_xp = 0.0
+        self.best_hp_per_lp = 0.0
         if self.has_shops:
             shop_adj = [[] for _ in range(len(self.shops))]
             group_shop = [0] * max(len(tower.contacts), len(tower.shop_contacts))
@@ -192,8 +194,10 @@ class TowerAnalysis:
                 group_shop[g] = smask
             self.group_shop_mask = tuple(group_shop)
             self.shop_adj_origins = tuple(tuple(opts) for opts in shop_adj)
+            all_groups = (1 << len(tower.groups)) - 1
             self.shop_vis_mask = tuple(
-                sum(gbit for gbit, _ in opts) for opts in self.shop_adj_origins
+                all_groups if sh.remote else sum(gbit for gbit, _ in opts)
+                for sh, opts in zip(self.shops, self.shop_adj_origins)
             )
             buyable_keys = set()
             best_hp_g = 0.0
@@ -206,6 +210,8 @@ class TowerAnalysis:
                     elif min_c > 0 and opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
                         if sh.currency == "xp":
                             self.best_hp_per_xp = max(self.best_hp_per_xp, opt.hp / min_c)
+                        elif sh.currency == "lp":
+                            self.best_hp_per_lp = max(self.best_hp_per_lp, opt.hp / min_c)
                         else:
                             best_hp_g = max(best_hp_g, opt.hp / min_c)
             self.buyable_key_colors = frozenset(buyable_keys)
@@ -372,6 +378,7 @@ class TowerAnalysis:
         init = tower.initial
         stats = {2: init.attack, 3: init.defense, 5: init.ward}
         xp = init.xp
+        lp = getattr(init, "lp", 0)
         for e in tower.events:
             if e.kind == "monster":
                 xp += e.value[3]
@@ -379,6 +386,8 @@ class TowerAnalysis:
                 pairs = (e.value,) if isinstance(e.value[0], int) else e.value
                 for stat, gain in pairs:
                     stats[stat] += gain
+            elif e.kind == "lp":
+                lp += e.value
         total_xp = xp
         for threshold, da, dd, dw in tower.growth[init.rank:]:
             if xp < threshold:
@@ -395,7 +404,8 @@ class TowerAnalysis:
                     total_gold += int(e.value)
                 elif e.kind == "monster" and len(e.value) > 8:
                     total_gold += e.value[8]
-            for currency, budget in (("gold", total_gold), ("xp", total_xp if self.has_xp_shops else 0)):
+            for currency, budget in (("gold", total_gold), ("xp", total_xp if self.has_xp_shops else 0),
+                                     ("lp", lp if self.has_lp_shops else 0)):
                 if budget <= 0:
                     continue
                 best_atk = None
@@ -414,9 +424,15 @@ class TowerAnalysis:
                             if best_def is None or rate > best_def[0]:
                                 best_def = (rate, sh, oidx, opt)
                 sc_init = list(getattr(init, "shop_counts", ()))
+                atk_budget = int(budget * 0.6)
+                def_budget = int(budget * 0.4)
+                if currency == "lp":
+                    atk_budget = (budget * 3 + 4) // 5 if best_atk else 0
+                    def_budget = budget - atk_budget if best_def else 0
+                    if not best_def:
+                        atk_budget = budget
                 for budget_share, best_entry, target_stat in (
-                    (int(budget * 0.6), best_atk, 2),
-                    (int(budget * 0.4), best_def, 3),
+                    (atk_budget, best_atk, 2), (def_budget, best_def, 3)
                 ):
                     if best_entry is None:
                         continue
@@ -582,8 +598,10 @@ class TowerAnalysis:
             return 0
         return _remaining_sum(self._gold_total, self._gold_tables, done)
 
-    def pick_shop_origin(self, vis, shop_idx):
-        """Pick an adjacent reachable cell coordinate for shop_idx."""
+    def pick_shop_origin(self, vis, shop_idx, position):
+        """Use the current cell for remote shops, or a reachable contact for map shops."""
+        if self.shops[shop_idx].remote:
+            return position
         for gbit, pos in self.shop_adj_origins[shop_idx]:
             if vis & gbit:
                 return pos
@@ -654,43 +672,42 @@ class TowerAnalysis:
     def _analyze_cuts(self):
         tower = self.tower
         need_mask = tower.required | self.boss_mask
+        start = tower.initial.at
+        # Without gate dependencies or portal/event overlaps, the packed graph
+        # can open every permitted event in one flood. Raw contacts include the
+        # events that are reachable for resolution, including the closed boss.
+        packed = tower.gate_at is None and all(
+            src not in tower.event_at and dst not in tower.event_at
+            for src, dst in tower.portals.items()
+        )
 
-        all_done = 0
-        all_contacts = ()
-        while True:
-            all_contacts, _ = tower.reach(all_done, tower.initial.at)
-            add = 0
-            for idx in all_contacts:
-                if idx != self.boss_index:
-                    add |= 1 << idx
-            if not add:
-                break
-            all_done |= add
-        all_reachable = all_done | (self.boss_mask if self.boss_index in all_contacts else 0)
+        def reachable_without(door_bit):
+            excluded = door_bit | self.boss_mask
+            if packed:
+                _, contacts, _ = self.init_reach(self.all_events_mask & ~excluded, start)
+                return contacts & ~door_bit
+            done = 0
+            while True:
+                contacts, _ = tower.reach(done, start)
+                add = sum(1 << idx for idx in contacts) & ~excluded
+                if not add:
+                    return done | (self.boss_mask if self.boss_index in contacts else 0)
+                done |= add
+
+        all_reachable = reachable_without(0)
 
         if (all_reachable & need_mask) != need_mask:
             mandatory = 0
             mandatory_by_color = [0] * self.num_keys
         else:
+            door_reach = [(d, 1 << d, reachable_without(1 << d)) for d in self.door_indices]
             while True:
                 mandatory = 0
                 mandatory_by_color = [0] * self.num_keys
-                for d in self.door_indices:
-                    done = 0
-                    contacts = ()
-                    while True:
-                        contacts, _ = tower.reach(done, tower.initial.at)
-                        add = 0
-                        for idx in contacts:
-                            if idx != d and idx != self.boss_index:
-                                add |= 1 << idx
-                        if not add:
-                            break
-                        done |= add
-                    reachable = done | (self.boss_mask if self.boss_index in contacts else 0)
+                for d, door_bit, reachable in door_reach:
                     if (reachable & need_mask) != need_mask:
-                        mandatory |= 1 << d
-                        mandatory_by_color[tower.events[d].value] |= 1 << d
+                        mandatory |= door_bit
+                        mandatory_by_color[tower.events[d].value] |= door_bit
 
                 new_need = need_mask
                 for c in range(self.num_keys):
@@ -842,12 +859,13 @@ class TowerAnalysis:
 
 
 def _shop_balance(state, currency):
-    return state.xp if currency == "xp" else getattr(state, "gold", 0)
+    return getattr(state, currency, 0)
 
 
 def _has_shop_funds(analysis, state):
     return ((analysis.has_gold_shops and _shop_balance(state, "gold") > 0)
-            or (analysis.has_xp_shops and state.xp > 0))
+            or (analysis.has_xp_shops and state.xp > 0)
+            or (getattr(analysis, "has_lp_shops", False) and _shop_balance(state, "lp") > 0))
 
 
 def _max_shop_attack(shops, currency, budget, counts):
@@ -917,7 +935,7 @@ def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
                 break
     if not actionable:
         for si, shop in enumerate(analysis.shops):
-            origin = analysis.pick_shop_origin(vis, si)
+            origin = analysis.pick_shop_origin(vis, si, state.at)
             if origin is not None and any(
                 tower.resolve_shop(state, si, oi, origin) is not None
                 for oi in range(len(shop.options))
@@ -932,6 +950,7 @@ def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
         attack = init.attack
         gold = getattr(init, "gold", 0)
         xp = init.xp
+        lp = getattr(init, "lp", 0)
         for idx, event in enumerate(tower.events):
             if init.done & (1 << idx) or idx == analysis.boss_index:
                 continue
@@ -944,6 +963,8 @@ def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
                     gold += max(0, event.value[8])
             elif event.kind == "gold":
                 gold += max(0, event.value)
+            elif event.kind == "lp":
+                lp += max(0, event.value)
         # Allow both rank gains and full XP spending in this optimistic bound.
         rank_xp = xp
         for threshold, gain, _, _ in tower.growth[init.rank:]:
@@ -954,6 +975,7 @@ def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
         counts = getattr(init, "shop_counts", ())
         attack += _max_shop_attack(analysis.shops, "gold", gold, counts)
         attack += _max_shop_attack(analysis.shops, "xp", xp, counts)
+        attack += _max_shop_attack(analysis.shops, "lp", lp, counts)
         if attack <= boss.value[2]:
             return False, "boss_unbreakable"
     return True, None
@@ -1364,12 +1386,15 @@ class DynamicHeuristic:
         for currency, enabled, hp_rate in (
             ("gold", a.has_gold_shops, a.best_hp_per_gold),
             ("xp", a.has_xp_shops, a.best_hp_per_xp),
+            ("lp", a.has_lp_shops, a.best_hp_per_lp),
         ):
             if not enabled:
                 continue
             funds = _shop_balance(s, currency)
             if funds <= 0:
                 continue
+            if currency == "lp" and (a.req_monster_mask & ~s.done).bit_count() * 4 > a.req_monster_mask.bit_count():
+                hp_rate = 0.0
             best_rate = 0.0
             for sh in a.shops:
                 if sh.currency != currency:
@@ -1378,7 +1403,8 @@ class DynamicHeuristic:
                     if opt.keys:
                         continue
                     cost = max(sh.price(oi, sc), 1)
-                    value = opt.hp + opt.attack * atk_save + opt.defense * def_save
+                    hp_value = 0 if currency == "lp" and not hp_rate else opt.hp
+                    value = hp_value + opt.attack * atk_save + opt.defense * def_save
                     if a.use_ward:
                         value += opt.ward * ward_save
                     best_rate = max(best_rate, value / cost)
@@ -1722,7 +1748,44 @@ def _find_rank_up_macro(tower, state, contact_mask, allowed_mask=None):
     return hit[1]
 
 
-def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
+@dataclass(slots=True)
+class _SearchDiagnostics:
+    """Counters for one search phase. Progress is the scheduler's work bucket index."""
+
+    bucket_nodes_expanded: list[int]
+    bucket_beam_dropped: list[int]
+    # Currency Pareto keeps at most five entries (four balance axes and one sum).
+    pareto_group_sizes: list[int] = field(default_factory=lambda: [0] * 6)
+    max_bucket_progress: int = 0
+    buckets_visited: int = 0
+    nodes_expanded: int = 0
+    beam_truncated_count: int = 0
+    beam_dropped: int = 0
+    shop_expansions: int = 0
+    shop_gold_expansions: int = 0
+    shop_xp_expansions: int = 0
+    shop_lp_expansions: int = 0
+    shop_candidates_generated: int = 0
+    shop_candidates_pruned: int = 0
+    shop_options_pruned: int = 0
+    shop_beam_ns: int = 0
+    shop_buys: int = 0
+    shop_rescue_calls: int = 0
+    shop_cashout_calls: int = 0
+    shop_cashout_pops: int = 0
+    currency_pareto_dropped: int = 0
+    dominated_pruned: int = 0
+    key_feasibility_pruned: int = 0
+    hp_bound_pruned: int = 0
+    dead_end_pruned: int = 0
+    no_unlocking: int = 0
+    unbreakable: int = 0
+    lethal_loss: int = 0
+    boss_blocked: int = 0
+    deadline_hit: int = 0
+
+
+def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin, diagnostics=None):
     """Spend remaining currency at reachable shops to maximize post-boss HP."""
     best_exit = None
     direct = tower.resolve(node.state, boss_idx, boss_origin)
@@ -1743,7 +1806,7 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
         sh = analysis.shops[si]
         if _shop_balance(s0, sh.currency) <= 0:
             continue
-        origin = analysis.pick_shop_origin(vis, si)
+        origin = analysis.pick_shop_origin(vis, si, s0.at)
         if origin is None:
             continue
         for oi, opt in enumerate(sh.options):
@@ -1762,6 +1825,9 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
     if not shop_opts:
         return best_exit
 
+    if diagnostics is not None:
+        diagnostics.shop_cashout_calls += 1
+
     # Tiny best-first search over canonical option order (si, oi) <= cur_pair
     boss_val = tower.events[boss_idx].value
     boss_is_monster = tower.events[boss_idx].kind == "monster"
@@ -1769,6 +1835,8 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
     def _est_score(st):
         hp = (st.hp + st.gold * analysis.best_hp_per_gold
               + st.xp * analysis.best_hp_per_xp)
+        if analysis.has_lp_shops:
+            hp += st.lp * analysis.best_hp_per_lp
         if boss_is_monster:
             bl = tower.battle_loss(boss_val, st.attack, st.defense, st.ward)
             if bl is not None:
@@ -1793,10 +1861,13 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
         hp_cur = cur_node
         for _, h_si, h_oi, h_orig in best_hp_opts.values():
             for _ in range(200):
-                nxt_hp = tower.resolve_shop(hp_cur.state, h_si, h_oi, h_orig)
+                origin = hp_cur.state.at if analysis.shops[h_si].remote else h_orig
+                nxt_hp = tower.resolve_shop(hp_cur.state, h_si, h_oi, origin)
                 if nxt_hp is None:
                     break
                 hp_cur = Node(nxt_hp, hp_cur, ("shop", h_si, h_oi))
+                if diagnostics is not None:
+                    diagnostics.shop_buys += 1
         if hp_cur is not cur_node:
             b_hp = tower.resolve(hp_cur.state, boss_idx, boss_origin)
             if b_hp is not None and (best_exit is None or b_hp.hp > best_exit.state.hp):
@@ -1808,12 +1879,16 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
             if opt.hp > 0 and opt.attack == 0 and opt.defense == 0 and opt.ward == 0:
                 if best_exit is not None or not boss_is_monster:
                     continue
-            nxt = tower.resolve_shop(cst, si, oi, origin)
+            nxt = tower.resolve_shop(cst, si, oi, cst.at if analysis.shops[si].remote else origin)
             if nxt is None:
                 continue
+            if diagnostics is not None:
+                diagnostics.shop_buys += 1
             key = (nxt.attack, nxt.defense, nxt.ward, nxt.shop_counts)
             if analysis.has_xp_shops:
                 key += (nxt.xp, p_idx)
+            if analysis.has_lp_shops:
+                key += (nxt.lp, p_idx)
             prev = visited.get(key)
             if prev is not None and prev[0] >= nxt.hp and prev[1] >= nxt.gold:
                 continue
@@ -1822,39 +1897,55 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin):
             nxt_node = Node(nxt, cur_node, ("shop", si, oi))
             heappush(pq, (-_est_score(nxt), uid, p_idx, nxt_node))
 
+    if diagnostics is not None:
+        diagnostics.shop_cashout_pops += pops
     return best_exit
 
 
-def _retain_currency_pareto(entries, candidate, use_xp):
+def _retain_currency_pareto(entries, candidate, use_xp, use_lp=False):
+    if not entries:
+        return [candidate]
+
     def resources(entry):
         state = entry[0].state
-        return (state.hp, state.gold, state.xp) if use_xp else (state.hp, state.gold)
+        balances = (state.hp, state.gold)
+        if use_xp:
+            balances += (state.xp,)
+        if use_lp:
+            balances += (state.lp,)
+        return balances
 
     def dominates(left, right):
-        return all(a >= b for a, b in zip(left, right))
+        return (
+            left.hp >= right.hp and left.gold >= right.gold
+            and (not use_xp or left.xp >= right.xp)
+            and (not use_lp or left.lp >= right.lp)
+        )
 
-    funds = resources(candidate)
+    state = candidate[0].state
     kept = []
     for entry in entries:
-        prior = resources(entry)
-        if dominates(prior, funds):
+        prior = entry[0].state
+        if dominates(prior, state):
             return entries
-        if not dominates(funds, prior):
-            kept.append((prior, entry))
-    kept.append((funds, candidate))
-    dimensions = len(funds)
-    if len(kept) <= (4 if use_xp else 2):
-        return [entry for _, entry in kept]
+        if not dominates(state, prior):
+            kept.append(entry)
+    kept.append(candidate)
+    dimensions = 2 + use_xp + use_lp
+    if len(kept) <= dimensions + (dimensions > 2):
+        return kept
+    balances = [resources(entry) for entry in kept]
     extrema = [
-        max(range(len(kept)), key=lambda i: (kept[i][0][axis], kept[i][0]))
+        max(range(len(kept)), key=lambda i: (balances[i][axis], balances[i]))
         for axis in range(dimensions)
     ]
-    if use_xp:
-        extrema.append(max(range(len(kept)), key=lambda i: sum(kept[i][0])))
-    return [kept[i][1] for i in dict.fromkeys(extrema)]
+    if dimensions > 2:
+        extrema.append(max(range(len(kept)), key=lambda i: sum(balances[i])))
+    return [kept[i] for i in dict.fromkeys(extrema)]
 
 
-def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn):
+def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn,
+                      diagnostics=None):
     """Expand intra-bucket reachable shop purchases (0-buy hoard, bursts, needed keys)."""
     shops = analysis.shops
     vis_masks = analysis.shop_vis_mask
@@ -1865,11 +1956,17 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
         k = (st.done, entry[1], st.attack, st.defense, st.ward, st.keys, getattr(st, "shop_counts", ()))
         if analysis.has_xp_shops:
             k += (st.rank,)
-        dedup[k] = _retain_currency_pareto(dedup.get(k, ()), entry, analysis.has_xp_shops)
+        prior = dedup.get(k, ())
+        kept = _retain_currency_pareto(prior, entry, analysis.has_xp_shops, analysis.has_lp_shops)
+        dedup[k] = kept
+        if diagnostics is not None:
+            dropped = 1 + len(prior) - len(kept)
+            diagnostics.currency_pareto_dropped += dropped
+            diagnostics.shop_candidates_pruned += dropped
 
     for entry in beam:
         _keep(entry)
-        node, vis, rc, blk, _ = entry
+        node, vis, rc, blk, spares = entry
         s = node.state
         if not _has_shop_funds(analysis, s):
             continue
@@ -1884,9 +1981,17 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
         for si in r_shops:
             sh = shops[si]
             funds = _shop_balance(s, sh.currency)
-            origin = analysis.pick_shop_origin(vis, si)
+            origin = analysis.pick_shop_origin(vis, si, s.at)
             if origin is None:
                 continue
+            if diagnostics is not None and funds > 0:
+                diagnostics.shop_expansions += 1
+                if sh.currency == "gold":
+                    diagnostics.shop_gold_expansions += 1
+                elif sh.currency == "xp":
+                    diagnostics.shop_xp_expansions += 1
+                elif sh.currency == "lp":
+                    diagnostics.shop_lp_expansions += 1
             for oi, opt in enumerate(sh.options):
                 cost = sh.price(oi, sc)
                 if cost <= 0 or cost > funds:
@@ -1906,6 +2011,8 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 and (cost2 < cost or rewards2 != rewards or (si2, oi2) < (si, oi))
                 for si2, oi2, cost2, _, group2, rewards2 in stat_cands
             ):
+                if diagnostics is not None:
+                    diagnostics.shop_options_pruned += 1
                 continue
 
             steps = []
@@ -1918,20 +2025,18 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 steps.append(cur)
             if not steps:
                 continue
+            if diagnostics is not None:
+                diagnostics.shop_buys += len(steps)
             pick_indices = list(range(min(4, len(steps))))
-            if len(steps) > 5:
+            if len(steps) >= 10:
                 pick_indices.append(len(steps) // 2 - 1)
             if len(steps) > 4:
                 pick_indices.append(len(steps) - 1)
-            seen_idx = set()
             for pi in pick_indices:
-                if pi in seen_idx:
-                    continue
-                seen_idx.add(pi)
-                cand_node = steps[pi]
-                nsp = analysis.keys_spare(cand_node.state)
-                if nsp is not None:
-                    _keep((cand_node, vis, rc, blk, nsp))
+                if diagnostics is not None:
+                    diagnostics.shop_candidates_generated += 1
+                # Stat offers leave both the completed events and key stock intact.
+                _keep((steps[pi], vis, rc, blk, spares))
 
         contact_mask = rc & ~s.done
         for si, oi, opt, origin in key_cands:
@@ -1944,24 +2049,38 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                     needed = True
                     break
             if not needed:
+                if diagnostics is not None:
+                    diagnostics.shop_options_pruned += 1
                 continue
             nxt = tower.resolve_shop(s, si, oi, origin)
             if nxt is None:
                 continue
+            if diagnostics is not None:
+                diagnostics.shop_buys += 1
+                diagnostics.shop_candidates_generated += 1
             nsp = analysis.keys_spare(nxt)
             if nsp is not None:
                 _keep((Node(nxt, node, ("shop", si, oi)), vis, rc, blk, nsp))
+            elif diagnostics is not None:
+                diagnostics.key_feasibility_pruned += 1
+                diagnostics.shop_candidates_pruned += 1
 
     out = [item for plist in dedup.values() for item in plist]
     cap = max(width * 2, width)
     if len(out) > cap:
+        before_cap = len(out)
         out = select_diverse_beam(out, cap, sig_mask, priority_fn, sig_fn=sig_fn)
+        if diagnostics is not None:
+            dropped = before_cap - len(out)
+            diagnostics.beam_truncated_count += 1
+            diagnostics.beam_dropped += dropped
+            diagnostics.shop_candidates_pruned += dropped
     return out
 
 
 def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
                 extra_door_mask, extra_doors=0, allowed_event_mask=None,
-                enable_macros=False, lazy_hp=True):
+                enable_macros=False, lazy_hp=True, diagnostics=None):
     """Generate (successor_node, vis, raw_contacts, blocked) tuples."""
     s = node.state
     contact_mask = raw_contacts & ~s.done
@@ -1986,7 +2105,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     has_xp_shops = getattr(analysis, "has_xp_shops", False)
     has_gold_shops = getattr(analysis, "has_gold_shops", has_shops)
     has_gold_sink = has_gold_shops or has_tolls
-    can_spend_gold = has_shops or has_tolls
+    can_spend_gold = has_gold_sink or has_xp_shops
     use_lazy = (
         lazy_hp
         and getattr(analysis, "is_symmetric", False)
@@ -1999,6 +2118,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     hp_pocket_doors = []
     hp_pocket_monsters = []
     has_unaffordable_unlocking = False
+    reached_goal = False
     unaffordable_unlock_monsters = []
     max_unlocking_loss = 0
 
@@ -2062,13 +2182,19 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 origin = analysis.pick_origin(vis, idx)
                 if origin is not None:
                     if has_shops and _has_shop_funds(analysis, s):
-                        best_boss = _cashout_before_boss(tower, analysis, node, vis, idx, origin)
+                        best_boss = _cashout_before_boss(
+                            tower, analysis, node, vis, idx, origin, diagnostics
+                        )
                         if best_boss is not None:
+                            reached_goal = True
                             yield best_boss, 0, 0, 0
                     else:
                         nxt = tower.resolve(s, idx, origin)
                         if nxt is not None:
+                            reached_goal = True
                             yield Node(nxt, node, idx), 0, 0, 0
+                    if not reached_goal and diagnostics is not None:
+                        diagnostics.boss_blocked += 1
             continue
 
         if e.kind == "door":
@@ -2080,7 +2206,11 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if origin is None:
                 continue
             nxt = tower.resolve(s, idx, origin)
-            if nxt is None or analysis.keys_spare(nxt) is None:
+            if nxt is None:
+                continue
+            if analysis.keys_spare(nxt) is None:
+                if diagnostics is not None:
+                    diagnostics.key_feasibility_pruned += 1
                 continue
             _classify_reach(idx, nxt, 0, ebit, -1)
             continue
@@ -2097,8 +2227,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
         if e.kind == "monster":
             loss = tower.battle_loss(e.value, s.attack, s.defense, s.ward)
             if loss is None:
+                if diagnostics is not None:
+                    diagnostics.unbreakable += 1
                 continue
             if loss >= s.hp:
+                if diagnostics is not None:
+                    diagnostics.lethal_loss += 1
                 if analysis.is_unlocking(s.done, vis, contact_mask, idx):
                     if use_lazy:
                         has_unaffordable_unlocking = True
@@ -2123,13 +2257,15 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
         loss_m, m_idx = min(unaffordable_unlock_monsters, key=lambda item: item[0])
         m_origin = analysis.pick_origin(vis, m_idx)
         if m_origin is not None:
+            if diagnostics is not None:
+                diagnostics.shop_rescue_calls += 1
             for si in range(len(analysis.shops)):
                 if not (vis & analysis.shop_vis_mask[si]):
                     continue
                 sh = analysis.shops[si]
                 if _shop_balance(s, sh.currency) <= 0:
                     continue
-                sh_orig = analysis.pick_shop_origin(vis, si)
+                sh_orig = analysis.pick_shop_origin(vis, si, s.at)
                 if sh_orig is None:
                     continue
                 for oi, opt in enumerate(sh.options):
@@ -2142,6 +2278,8 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                         if nxt_sh is None:
                             break
                         cur = Node(nxt_sh, cur, ("shop", si, oi))
+                        if diagnostics is not None:
+                            diagnostics.shop_buys += 1
                         nxt_m = tower.resolve(cur.state, m_idx, m_origin)
                         if nxt_m is not None:
                             nv, nc, nb = analysis.step_reach(nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx)
@@ -2178,6 +2316,9 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             )
             if out is not None:
                 yield out
+
+    if diagnostics is not None and not (has_unlocking or reached_goal):
+        diagnostics.no_unlocking += 1
 
     if hp_pocket_doors and (
         not has_unlocking or has_unaffordable_unlocking or s.hp <= max_unlocking_loss
@@ -2305,9 +2446,12 @@ def bucketed_beam_search(
     enable_macros=False,
     stop_on_first=False,
     lazy_hp=True,
+    diagnostics=None,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
     if deadline is not None and perf_counter() >= deadline:
+        if diagnostics is not None:
+            diagnostics.deadline_hit += 1
         return None, None, 0
 
     root_in = start_node if start_node is not None else Node(tower.initial)
@@ -2322,6 +2466,7 @@ def bucketed_beam_search(
     has_shops = getattr(analysis, "has_shops", False)
     has_tolls = getattr(analysis, "has_tolls", False)
     has_xp_shops = getattr(analysis, "has_xp_shops", False)
+    has_lp_shops = getattr(analysis, "has_lp_shops", False)
     use_currency_pareto = has_shops or has_tolls
 
     sig_fn = None
@@ -2363,6 +2508,8 @@ def bucketed_beam_search(
 
     spares0 = analysis.keys_spare(root.state)
     if spares0 is None:
+        if diagnostics is not None:
+            diagnostics.key_feasibility_pruned += 1
         return None, None, 0
     if is_target(root.state, vis0):
         return root, root, 0
@@ -2391,24 +2538,55 @@ def bucketed_beam_search(
         bucket = buckets.pop(b, None)
         if not bucket:
             continue
+        if diagnostics is not None:
+            diagnostics.buckets_visited += 1
+            diagnostics.max_bucket_progress = max(diagnostics.max_bucket_progress, b)
+            drops_before = diagnostics.beam_dropped
         if use_currency_pareto:
-            raw_entries = [item for plist in bucket.values() for item in plist]
+            raw_entries = []
+            for plist in bucket.values():
+                raw_entries.extend(plist)
+                if diagnostics is not None:
+                    diagnostics.pareto_group_sizes[len(plist)] += 1
             beam = select_diverse_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
+            dropped = len(raw_entries) - len(beam)
+            if diagnostics is not None and dropped:
+                diagnostics.beam_truncated_count += 1
+                diagnostics.beam_dropped += dropped
             if has_shops:
-                beam = _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn)
+                if diagnostics is not None:
+                    shop_start = perf_counter_ns()
+                beam = _expand_shop_beam(
+                    tower, analysis, beam, width, priority_fn, sig_mask, sig_fn, diagnostics
+                )
+                if diagnostics is not None:
+                    diagnostics.shop_beam_ns += perf_counter_ns() - shop_start
         else:
             beam = select_diverse_beam(list(bucket.values()), width, sig_mask, priority_fn)
+            dropped = len(bucket) - len(beam)
+            if diagnostics is not None and dropped:
+                diagnostics.beam_truncated_count += 1
+                diagnostics.beam_dropped += dropped
+
+        if diagnostics is not None:
+            diagnostics.bucket_beam_dropped[b] += diagnostics.beam_dropped - drops_before
 
         for idx_in_beam, (node, vis, rc, blk, _) in enumerate(beam):
             if deadline is not None and (idx_in_beam & 7) == 0 and perf_counter() >= deadline:
+                if diagnostics is not None:
+                    diagnostics.deadline_hit += 1
+                    diagnostics.nodes_expanded += idx_in_beam
+                    diagnostics.bucket_nodes_expanded[b] += idx_in_beam
                 return best, best_near, expanded
 
+            before_node = expanded
             for cand, cand_vis, cand_rc, cand_blk in expand_node(
                 tower, analysis, node, vis, rc, blk,
                 door_mask, extra_mask, extra_doors=extra_doors,
                 allowed_event_mask=allowed_event_mask,
                 enable_macros=enable_macros,
                 lazy_hp=lazy_hp,
+                diagnostics=diagnostics,
             ):
                 new = cand.state
                 expanded += 1
@@ -2416,6 +2594,9 @@ def bucketed_beam_search(
                     if best is None or new.hp > best.state.hp:
                         best = cand
                     if stop_on_first:
+                        if diagnostics is not None:
+                            diagnostics.nodes_expanded += idx_in_beam + 1
+                            diagnostics.bucket_nodes_expanded[b] += idx_in_beam + 1
                         return best, best_near, expanded
                     continue
 
@@ -2430,13 +2611,20 @@ def bucketed_beam_search(
                     if best is None or new.hp > best.state.hp:
                         best = cand
                     if stop_on_first:
+                        if diagnostics is not None:
+                            diagnostics.nodes_expanded += idx_in_beam + 1
+                            diagnostics.bucket_nodes_expanded[b] += idx_in_beam + 1
                         return best, best_near, expanded
                     continue
 
                 if accept_fn is not None and not accept_fn(new):
+                    if diagnostics is not None:
+                        diagnostics.hp_bound_pruned += 1
                     continue
                 spares = analysis.keys_spare(new)
                 if spares is None:
+                    if diagnostics is not None:
+                        diagnostics.key_feasibility_pruned += 1
                     continue
                 dest_b = (new.done & work_mask).bit_count()
                 if dest_b <= b:
@@ -2450,19 +2638,29 @@ def bucketed_beam_search(
                     )
                     if has_xp_shops:
                         k += (new.rank,)
-                    dest_bucket[k] = _retain_currency_pareto(
-                        dest_bucket.get(k, ()), cand_entry, has_xp_shops
-                    )
+                    prior = dest_bucket.get(k, ())
+                    kept = _retain_currency_pareto(prior, cand_entry, has_xp_shops, has_lp_shops)
+                    dest_bucket[k] = kept
+                    if diagnostics is not None:
+                        diagnostics.currency_pareto_dropped += 1 + len(prior) - len(kept)
                 else:
                     k = (new.done, cand_vis)
                     old = dest_bucket.get(k)
                     if old is None or old[0].state.hp < new.hp:
                         dest_bucket[k] = cand_entry
+                    if diagnostics is not None and old is not None:
+                        diagnostics.dominated_pruned += 1
+            if diagnostics is not None and before_node == expanded:
+                diagnostics.dead_end_pruned += 1
+
+        if diagnostics is not None:
+            diagnostics.nodes_expanded += len(beam)
+            diagnostics.bucket_nodes_expanded[b] += len(beam)
 
     return best, best_near, expanded
 
 
-def finish_to_exit(tower, analysis, node, allowed_doors=None):
+def finish_to_exit(tower, analysis, node, allowed_doors=None, diagnostics=None):
     """Complete any remaining doors/boss from a required-complete node."""
     if node is None:
         return None
@@ -2479,6 +2677,7 @@ def finish_to_exit(tower, analysis, node, allowed_doors=None):
         priority_fn=lambda n, _: float(n.state.hp),
         start_node=node,
         enable_macros=False,
+        diagnostics=diagnostics,
     )
     return sol
 
@@ -2525,7 +2724,8 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
     return cur
 
 
-def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros=False):
+def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros=False,
+                 diagnostics=None):
     """Sliding-window LNS re-optimization over verified route or pre-boss chains."""
     best = route_node
     priority = DynamicHeuristic(analysis, gamma=1.4, key_scale=1.5, dyn_sort=True)
@@ -2583,6 +2783,7 @@ def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros
                     target_comp=target_comp,
                     enable_macros=enable_macros,
                     lazy_hp=False,
+                    diagnostics=diagnostics,
                 )
                 if new_end is not None and new_end.state.hp > chain[j].state.hp:
                     spliced = _splice_window(tower, analysis, chain, i, j, new_end)
@@ -2599,7 +2800,7 @@ def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros
 
 
 def cross_door_repair(tower, analysis, best_node, heuristic, deadline, width=400,
-                      step_back=6, enable_macros=False):
+                      step_back=6, enable_macros=False, diagnostics=None):
     """Iteratively challenge each optional door with all other doors free."""
     total_expanded = 0
     repair_logs = []
@@ -2635,6 +2836,7 @@ def cross_door_repair(tower, analysis, best_node, heuristic, deadline, width=400
                 deadline=deadline,
                 enable_macros=enable_macros,
                 lazy_hp=True,
+                diagnostics=diagnostics,
             )
             total_expanded += exp
             if cand is not None and cand.state.hp > best_node.state.hp:
@@ -2685,6 +2887,12 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
     best_near_heur = None
     req_complete_nears = []
     run_logs = []
+    portfolio_budget_exhausted = False
+
+    def new_diagnostics():
+        return _SearchDiagnostics(
+            [0] * (analysis.total_work + 1), [0] * (analysis.total_work + 1)
+        )
 
     # Stage 1: Multi-regime 100% free-door portfolio (~60% of budget)
     if analysis.has_shops:
@@ -2714,6 +2922,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
     for ridx, (rlabel, ks, gm, rweight, gd, ap) in enumerate(regimes):
         now = perf_counter()
         if now >= stage1_end:
+            portfolio_budget_exhausted = True
             break
         rem_w = sum(w for _, _, _, w, _, _ in regimes[ridx:])
         run_deadline = min(deadline, now + (stage1_end - now) * (rweight / rem_w))
@@ -2724,6 +2933,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             None if analysis.has_shops
             else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)
         )
+        run_diagnostics = new_diagnostics()
         sol, near, expanded = bucketed_beam_search(
             tower,
             analysis,
@@ -2734,6 +2944,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             deadline=run_deadline,
             enable_macros=enable_macros,
             lazy_hp=True,
+            diagnostics=run_diagnostics,
         )
         total_expanded += expanded
         if sol is not None and (best is None or sol.state.hp > best.state.hp):
@@ -2751,6 +2962,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "exit_hp": sol.state.hp if sol is not None else None,
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
+            "diagnostics": run_diagnostics,
         })
 
     # Wider fallback if no full solution was found in Stage 1
@@ -2763,6 +2975,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             if best_near_heur is not None
             else DynamicHeuristic(analysis, gamma=1.4, key_scale=2.0, dyn_sort=True)
         )
+        run_diagnostics = new_diagnostics()
         sol, near, expanded = bucketed_beam_search(
             tower,
             analysis,
@@ -2772,6 +2985,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             deadline=fallback_end,
             enable_macros=enable_macros,
             lazy_hp=True,
+            diagnostics=run_diagnostics,
         )
         total_expanded += expanded
         if sol is not None:
@@ -2789,6 +3003,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "exit_hp": sol.state.hp if sol is not None else None,
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
+            "diagnostics": run_diagnostics,
         })
 
     # Stage 2: Cross-door destroy & repair (up to 80% of budget; disabled for shop towers)
@@ -2801,6 +3016,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             if best_heur is not None
             else DynamicHeuristic(analysis, gamma=1.4, key_scale=2.5, dyn_sort=True)
         )
+        run_diagnostics = new_diagnostics()
         best, rep_exp, rep_logs = cross_door_repair(
             tower,
             analysis,
@@ -2809,6 +3025,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             stage2_end,
             width=min(width, 400),
             enable_macros=enable_macros,
+            diagnostics=run_diagnostics,
         )
         total_expanded += rep_exp
         run_logs.append({
@@ -2818,35 +3035,42 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "before_hp": before_hp,
             "after_hp": best.state.hp,
             "improvements": rep_logs,
+            "diagnostics": run_diagnostics,
         })
 
     # Stage 3: Sliding-window LNS polishing (remaining budget; disabled for shop towers)
     if not analysis.has_shops and best is not None and perf_counter() < deadline:
         lns_start = perf_counter()
         before_hp = best.state.hp
+        run_diagnostics = new_diagnostics()
         best = lns_optimize(
-            tower, analysis, best, deadline, width=min(width, 500), enable_macros=enable_macros
+            tower, analysis, best, deadline, width=min(width, 500), enable_macros=enable_macros,
+            diagnostics=run_diagnostics,
         )
         run_logs.append({
             "run": "lns_exit",
             "seconds": round(perf_counter() - lns_start, 2),
             "before_hp": before_hp,
             "after_hp": best.state.hp,
+            "diagnostics": run_diagnostics,
         })
     elif not analysis.has_shops and best is None and req_complete_nears and perf_counter() < deadline:
         best_req_near = max(req_complete_nears, key=lambda n: n.state.hp)
         lns_start = perf_counter()
         before_hp = best_req_near.state.hp
+        run_diagnostics = new_diagnostics()
         improved_near = lns_optimize(
-            tower, analysis, best_req_near, deadline, width=min(width, 500), enable_macros=enable_macros
+            tower, analysis, best_req_near, deadline, width=min(width, 500), enable_macros=enable_macros,
+            diagnostics=run_diagnostics,
         )
         best_near = improved_near
-        exit_try = finish_to_exit(tower, analysis, improved_near, all_doors)
+        exit_try = finish_to_exit(tower, analysis, improved_near, all_doors, diagnostics=run_diagnostics)
         if exit_try is not None:
             best = exit_try
             if perf_counter() < deadline:
                 best = lns_optimize(
-                    tower, analysis, best, deadline, width=min(width, 400), enable_macros=enable_macros
+                    tower, analysis, best, deadline, width=min(width, 400), enable_macros=enable_macros,
+                    diagnostics=run_diagnostics,
                 )
         run_logs.append({
             "run": "lns_near",
@@ -2854,9 +3078,36 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "before_hp": before_hp,
             "after_near_hp": improved_near.state.hp,
             "exit_hp": best.state.hp if best is not None else None,
+            "diagnostics": run_diagnostics,
         })
 
     elapsed = perf_counter() - start_time
+    diagnostics = asdict(new_diagnostics())
+    for run in run_logs:
+        counters = asdict(run["diagnostics"])
+        for key, count in counters.items():
+            if key == "max_bucket_progress":
+                diagnostics[key] = max(diagnostics[key], count)
+            elif isinstance(count, list):
+                for i, value in enumerate(count):
+                    diagnostics[key][i] += value
+            else:
+                diagnostics[key] += count
+        if "near_req" in run:
+            counters["stop_reason"] = (
+                "solved" if run["exit_hp"] is not None else
+                "timeout" if counters["deadline_hit"] else "frontier_exhausted"
+            )
+        run["diagnostics"] = counters
+    diagnostics["stop_reason"] = (
+        "solved" if best is not None else
+        "timeout" if portfolio_budget_exhausted or diagnostics["deadline_hit"] or elapsed >= seconds
+        else "frontier_exhausted"
+    )
+    diagnostics["total_progress"] = analysis.total_work
+    diagnostics["shop_expansions_by_currency"] = {
+        currency: diagnostics.pop(f"shop_{currency}_expansions") for currency in ("gold", "xp", "lp")
+    }
     prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
     best_near_req = (best_near.state.done & prog_mask).bit_count() if best_near else 0
     meta = {
@@ -2867,6 +3118,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
         "best_near_req": best_near_req,
         "best_near_hp": best_near.state.hp if best_near is not None else None,
         "best_near_state": asdict(best_near.state) if best_near is not None else None,
+        "diagnostics": diagnostics,
     }
     return best, meta
 

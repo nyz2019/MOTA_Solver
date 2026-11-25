@@ -683,6 +683,89 @@ def _flat_actor_levels(scripts, actors, party_members):
     )
 
 
+def _parse_level_point_options(scripts, sw_state):
+    """Read the 7630 Scene_Lvup's fixed, one-point allocations."""
+    rows = [row for row in scripts if row[2] and "level point" in string(row[1]).lower()]
+    if len(rows) != 1:
+        return ()
+    lines = [line.split("#", 1)[0].strip() for line in script_source(rows[0]).splitlines()]
+    source = "\n".join(line for line in lines if line)
+    _, marker, scene = source.partition("\nclass Scene_Lvup\n")
+    balance = "$game_variables[@actor.id + LEVEL_UP_VARIABLE]"
+    if not (marker and re.search(r"^LEVEL_UP_VARIABLE\s*=\s*80$", source, re.M)
+            and f"\n$point = {balance}\n" in scene and f"\n{balance} = $point\n" in scene
+            and "\nif $point == 0\n" in scene):
+        return ()
+
+    main = scene.split("\ndef main\n", 1)[-1].split("\ndef ", 1)[0]
+    allocations = scene.split("\ncase @command_window.index\n", 2)
+    if len(allocations) != 3:
+        return ()
+    branches = dict(re.findall(r"^when (\d+)\n(.*?)(?=^when \d+\n|\Z)", allocations[1], re.M | re.S))
+    options = []
+    targets = dict(hp="hp", str="attack", dex="defense", int="ward")
+    for index, label in (("0", "加血"), ("1", "加攻"), ("2", "加防"), ("3", "加魔防")):
+        if index == "3" and not sw_state.get(19, False):
+            continue
+        branch = branches.get(index, "")
+        if (branch.splitlines().count("$point -= 1") != 1
+                or (index == "3" and "if !$game_switches[19]\n" not in branch)):
+            return ()
+        gains = {}
+        for stat, var in re.findall(r"^\$temp_(\w+)\s*\+=\s*@(\w+)$", branch, re.M):
+            values = re.findall(rf"^@{var}\s*=\s*(\d+)$", main, re.M)
+            actor_stat = "maxsp" if stat == "sp" else stat
+            if len(values) != 1 or not re.search(rf"^@actor\.{actor_stat}\s*\+=\s*\$temp_{stat}$", scene, re.M):
+                return ()
+            if int(values[0]):
+                if stat not in targets:
+                    return ()
+                gains[targets[stat]] = int(values[0])
+        if not gains:
+            return ()
+        options.append(ShopOption(label, 1, **gains))
+    return tuple(options)
+
+
+def _has_level_point_events(ce_list):
+    if len(ce_list) <= 13 or any(ce_list[i] is None for i in (3, 6, 13)):
+        return False
+    gems, menu, clear = (ce_list[i] for i in (3, 6, 13))
+    ruby = re.sub(r"\s+", "", "\n".join(_join_scripts(gems.list)))
+    return (
+        "$game_variables[$game_variables[1]+81]+=$game_variables[80]*$game_variables[13]" in ruby
+        and any(c.code == 122 and c.parameters == [13, 13, 0, 1, 68] for c in gems.list)
+        and any(c.code == 117 and c.indent == 0 and c.parameters == [13] for c in gems.list)
+        and any(c.code == 123 and string(c.parameters[0]) == "A" and c.parameters[1] == 0
+                for c in clear.list)
+        and menu.trigger == 2
+        and any(c.code == 111 and c.parameters == [12, b"Kboard.press?($R_Key_A)"] for c in menu.list)
+        and any(c.code == 355 and string(c.parameters[0]).strip() == "$scene = Scene_Lvup.new"
+                for c in menu.list)
+    )
+
+
+def _level_point_gain(vars_init, sw_state, flat_levels, options):
+    if options and flat_levels and sw_state.get(42, False) and not sw_state.get(29, False):
+        return max(0, int(vars_init.get(68, 0) * vars_init.get(80, 0)))
+    return 0
+
+
+def _level_pickup(pages, selectors, gain, audit):
+    if (gain and selectors == [201] and len(pages) == 2
+            and pages[0].trigger in (1, 2)
+            and not any(_has_page_gate(page) for page in pages)
+            and not pages[0].condition.self_switch_valid
+            and [(c.code, c.parameters) for c in pages[0].list
+                 if c.code not in (0, 108, 408)] == [(122, [11, 11, 0, 0, 201]), (117, [3])]
+            and _blank_final_page(pages)
+            and pages[1].condition.self_switch_valid
+            and string(pages[1].condition.self_switch_ch) == "A"):
+        return gain
+    audit["ignored_level_items"] += sum(k >= 201 for k in selectors)
+    return 0
+
+
 def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
     if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
         return None
@@ -1131,6 +1214,12 @@ def load_rmxp_7630(game_dir, objective="auto"):
     party_members = getattr(sys_obj, "party_members", [])
     flat_levels = _flat_actor_levels(scripts, actors, party_members)
     actor_selectors = (0, 1) if party_members == [1] else (1,)
+    lp_options = ()
+    if flat_levels and sw_state.get(42, False) and not sw_state.get(29, False):
+        if _has_level_point_events(ce_list):
+            lp_options = _parse_level_point_options(scripts, sw_state)
+    lp_gain = _level_point_gain(vars_init, sw_state, flat_levels, lp_options)
+    has_lp_pickup = False
 
     audit = {
         "ignored_shops": 0,
@@ -1339,11 +1428,19 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:4] == [11, 11, 0, 0]
                 ]
                 if v11_vals and (3 in ce_calls):
+                    if any(k >= 201 for k in v11_vals):
+                        points = _level_pickup(pages, v11_vals, lp_gain, audit)
+                        if points:
+                            events.append(EventIR(eid, pos, "lp", points, ename))
+                            occupied_coords.add(pos)
+                            cells.add(pos)
+                            has_lp_pickup = True
+                            continue
                     for k in v11_vals:
+                        if k >= 201:
+                            continue
                         if k in stat_table:
                             stat_pairs.append(stat_table[k])
-                        elif k >= 201:
-                            audit["ignored_level_items"] += 1
                         else:
                             sc = 2 if k <= 50 else (3 if k <= 100 else (5 if k <= 200 else 0))
                             if sc:
@@ -1604,6 +1701,11 @@ def load_rmxp_7630(game_dir, objective="auto"):
     else:
         use_ward = init_info["actor_stats"].get("int", 0) > 0 or has_mdef_gem
 
+    init_lp = int(vars_init.get(81, 0)) if lp_gain else 0
+    if has_lp_pickup or init_lp > 0:
+        shops.append(ShopIR(0, (0, 0, 0), "属性加点", "lp", ("fixed",), -1, lp_options, remote=True))
+        audit["shops_parsed"] += 1
+
     a_stats = init_info["actor_stats"]
     init_hp = max(a_stats.get("hp", 100), 1)
     init_atk = a_stats.get("str", 10)
@@ -1622,6 +1724,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
             done=0,
             gold=init_info["start_gold"],
             shop_counts=tuple(init_shop_counts),
+            lp=init_lp,
         )
     else:
         initial = State(

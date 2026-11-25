@@ -6,7 +6,9 @@ import zlib
 
 from mota import static_solver
 from mota.adapters import load_rmxp_7630
-from mota.batch_bench import _evaluate_rmxp_tower, _render_report, _render_shop_report, _tower_fingerprint
+from mota.batch_bench import (
+    _evaluate_rmxp_tower, _format_shop_buys, _render_report, _render_shop_report, _tower_fingerprint,
+)
 from mota.corpus_screen import (
     _detect_custom_combat_formula,
     _detect_nonstandard_gimmick,
@@ -30,6 +32,11 @@ MAZE = UNKNOWN / "魔界迷踪1.1"
 DISCONNECTED = UNKNOWN / "超简单魔塔6"
 HUNT = KNOWN / "笑傲魔塔 - 狩猎：百怪之塔"
 SMALL = UNKNOWN / "小塔"
+LEVEL_POINT_TOWERS = (
+    (UNKNOWN / "小亮闯魔塔", 4),
+    (UNKNOWN / "逃出魔塔", 9),
+    (UNKNOWN / "AA魔塔10层正式版", 8),
+)
 
 
 def _at(x, y=0):
@@ -61,6 +68,71 @@ def _script(title, source):
 
 
 class StaticTriageTests(unittest.TestCase):
+    def test_level_points_unlock_boss_via_remote_shop_and_replay(self):
+        # Remote shop shares a coordinate with a necessary corridor tile.
+        shop = ShopIR(0, _at(1), "加点", "lp", ("fixed",), -1,
+                      (ShopOption("加攻", 1, attack=1),))
+        ir = _tower([EventIR(1, _at(1), "lp", 2, "黄宝石"),
+                     _monster(2, _at(2), defense=6, xp=3),
+                     EventIR(3, _at(3), "goal", False, "终点")],
+                    {_at(0), _at(1), _at(2)}, xp=7,
+                    shops=(replace(shop, remote=True),))
+        self.assertIn(_at(1), ir.cells)
+        self.assertEqual(static_solver.validate_tower_health(ir), (True, None))
+        self.assertIsNone(ir.resolve_shop(ir.initial, 0, 0, ir.initial.at))
+        sol, meta = static_solver.solve_tower(ir, seconds=1, width=30)
+        self.assertIsNotNone(sol, meta)
+        records = ir.unpack_route(sol)
+        self.assertEqual([r["类别"] for r in records], ["lp", "shop", "shop", "monster", "goal"])
+        self.assertEqual([r["属性点"] for r in records], [2, 1, 0, 0, 0])
+        self.assertEqual(_format_shop_buys(ir, records), "+1攻x2")
+        for record in records[1:3]:
+            self.assertEqual((record["起格"], record["接触方向"], record["步行"]),
+                             (_at(0), "remote", []))
+        final, _, _ = ir.verify_records(records)
+        self.assertEqual((final.attack, final.xp, final.lp), (7, 10, 0))
+        with self.assertRaisesRegex(ValueError, "level point state differs"):
+            ir.verify_records([dict(records[0], 属性点=3), *records[1:]])
+        with self.assertRaisesRegex(ValueError, "invalid shop input"):
+            ir.verify_records([records[0], dict(records[1], 接触方向="右"), *records[2:]])
+
+    def test_unverified_level_items_remain_ignored(self):
+        from mota.adapters.rmxp_7630 import _level_point_gain, _level_pickup
+
+        def command(code, *parameters, indent=0):
+            return SimpleNamespace(code=code, parameters=list(parameters), indent=indent)
+
+        condition = SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                    variable_valid=False, self_switch_valid=False)
+        page = SimpleNamespace(trigger=1, condition=condition, list=[
+            command(122, 11, 11, 0, 0, 201), command(117, 3),
+        ])
+        blank = SimpleNamespace(condition=SimpleNamespace(
+            **dict(vars(condition), self_switch_valid=True, self_switch_ch=b"A")
+        ), list=[])
+        pages = (page, blank)
+        variables = {68: 2, 80: 4}
+        switches = {42: True, 29: False}
+        for values, flags, flat, options in (
+            (variables, {42: False}, True, True),
+            (variables, {42: True, 29: True}, True, True),
+            (variables, switches, False, True),
+            ({68: 0, 80: 4}, switches, True, True),
+            (variables, switches, True, False),
+        ):
+            with self.subTest(values=values, flags=flags, flat=flat, options=options):
+                audit = {"ignored_level_items": 0}
+                gain = _level_point_gain(values, flags, flat, options)
+                self.assertEqual(_level_pickup(pages, [201], gain, audit), 0)
+                self.assertEqual(audit["ignored_level_items"], 1)
+        gain = _level_point_gain(variables, switches, True, True)
+        audit = {"ignored_level_items": 0}
+        self.assertEqual(_level_pickup(pages, [201], gain, audit), 8)
+        self.assertEqual(audit["ignored_level_items"], 0)
+        self.assertEqual(_level_pickup(pages, [202], gain, audit), 0)
+        self.assertEqual(_level_pickup(pages[:1], [201], gain, audit), 0)
+        self.assertEqual(audit["ignored_level_items"], 2)
+
     def test_synthetic_gimmicks_and_combat_formula(self):
         for lines, reason in (
             (("双方", "轮流选怪"), "two_player_alternating_turns"),
@@ -111,6 +183,18 @@ class StaticTriageTests(unittest.TestCase):
         kept = retain(retain([high_hp], high_xp, True), dominated, True)
         self.assertEqual(kept, [high_hp, high_xp])
         self.assertEqual(retain([high_hp], high_xp, False), [high_hp])
+
+    def test_pareto_retains_level_point_tradeoff(self):
+        def entry(hp, lp):
+            state = replace(_toll_tower().initial, hp=hp, lp=lp)
+            return (Node(state), 1, 0, 0, ())
+
+        high_hp = entry(100, 0)
+        high_lp = entry(90, 2)
+        dominated = entry(80, 1)
+        retain = static_solver._retain_currency_pareto
+        kept = retain(retain([high_hp], high_lp, False, True), dominated, False, True)
+        self.assertEqual(kept, [high_hp, high_lp])
 
     def test_toll_requires_exact_payment_and_replay_verifies_it(self):
         poor = _toll_tower(gold=9)
@@ -181,6 +265,19 @@ class StaticTriageTests(unittest.TestCase):
 
 @unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
 class CorpusTriageTests(unittest.TestCase):
+    def test_level_point_pickups_and_remote_shop(self):
+        for rel, count in LEVEL_POINT_TOWERS:
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
+                self.assertEqual(audit["ignored_level_items"], 0)
+                self.assertEqual([ev.value for ev in ir.events if ev.kind == "lp"], [4] * count)
+                shop, = (shop for shop in ir.shops if shop.remote)
+                self.assertEqual((shop.currency, shop.pricing, ir.initial.lp), ("lp", ("fixed",), 0))
+                self.assertEqual(
+                    [(opt.cost, opt.hp, opt.attack, opt.defense, opt.ward) for opt in shop.options],
+                    [(1, 125, 0, 0, 0), (1, 0, 1, 0, 0), (1, 0, 0, 2, 0), (1, 0, 0, 0, 5)],
+                )
+
     def test_gimmick_and_custom_combat_triage(self):
         for rel, flag in (
             (KNOWN / "641_6700417 - 画屏", "nonstandard_gimmick"),
