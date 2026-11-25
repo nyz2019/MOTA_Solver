@@ -3,13 +3,14 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from mota.batch_bench import run_benchmark
+from mota import paths
+from mota.batch_bench import run_benchmark, run_shop_benchmark
 from mota.corpus_screen import classify_tower, discover_corpus, screen_rmxp_tower
 
 
-legacy_corpus_path = os.environ.get("MOTA_LEGACY_CORPUS")
-CORPUS_ROOT = Path(legacy_corpus_path) if legacy_corpus_path else None
+CORPUS_ROOT = paths.legacy_corpus_root()
 require_legacy_corpus = unittest.skipUnless(
     CORPUS_ROOT is not None, "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
 )
@@ -39,6 +40,54 @@ def _base_rec(**overrides):
 
 
 class CorpusScreenTests(unittest.TestCase):
+    def test_legacy_corpus_path_requires_explicit_configuration(self):
+        with patch.dict(os.environ, {"MOTA_LEGACY_CORPUS": ""}):
+            self.assertIsNone(paths.legacy_corpus_root())
+        with patch.dict(os.environ, {"MOTA_LEGACY_CORPUS": "configured-corpus"}):
+            self.assertEqual(paths.legacy_corpus_root(), Path("configured-corpus"))
+
+    def test_discovery_prunes_explicit_subdirectories(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            for rel in ("games/first", "games/first-copy", "games/backup/second"):
+                data = root / rel / "Data"
+                data.mkdir(parents=True)
+                (data / "Map001.rxdata").touch()
+
+            games, inventory = discover_corpus(root, exclude_dirs=("games/backup", "games/first"))
+            self.assertEqual([rel for _, rel, _ in games], ["games/first-copy"])
+            self.assertEqual(inventory["total_detected"], 1)
+            games, _ = discover_corpus(root, exclude_dirs=("games/first-copy/Data",))
+            self.assertNotIn("games/first-copy", [rel for _, rel, _ in games])
+            with self.assertRaisesRegex(ValueError, "relative"):
+                discover_corpus(root, exclude_dirs=("../games",))
+
+    def test_shop_benchmark_defaults_to_historical_cases_and_can_select_all_s1(self):
+        first = "未知作者的魔塔/魔界迷踪1.1"
+        second = "已知作者的魔塔/地獄魔魂 - 诡计魔塔（陷阱魔塔）"
+        missing = "已知作者的魔塔/挖出兔宝宝 - 拯救小明"
+        other = "another-shop-tower"
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            for rel in (first, second, other):
+                (root / rel).mkdir(parents=True)
+            catalog = root / "catalog.json"
+            catalog.write_text(json.dumps({"towers": [
+                _base_rec(rel_path=rel, tier="S1_classic_static", scale="small", shops_count=1)
+                for rel in (other, second, first.replace("/", "\\"), missing)
+            ]}), encoding="utf-8")
+
+            report = root / "shop.md"
+            _, _, results = run_shop_benchmark(root, catalog_path=catalog, report_path=report)
+            self.assertEqual([row["rel_path"] for row in results], [first, second])
+            report_text = report.read_text(encoding="utf-8")
+            self.assertIn(f"`{missing}`", report_text)
+            self.assertIn("2 / 11", report_text)
+            self.assertIn("`seconds=15`、`width=300`", report_text)
+
+            _, _, results = run_shop_benchmark(root, catalog_path=catalog, all_s1=True)
+            self.assertEqual({row["rel_path"] for row in results}, {first, second, other, missing})
+
     def test_discovery_accepts_arbitrary_collections_and_single_game_roots(self):
         with TemporaryDirectory() as temp:
             root = Path(temp)

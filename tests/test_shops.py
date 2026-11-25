@@ -1,14 +1,12 @@
-import os
-from pathlib import Path
 import unittest
 
 from mota.adapters import load_rmxp_7630
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.paths import legacy_corpus_root
 from mota.static_solver import TowerAnalysis, solve_tower
 
 
-legacy_corpus_path = os.environ.get("MOTA_LEGACY_CORPUS")
-CORPUS_ROOT = Path(legacy_corpus_path) if legacy_corpus_path else None
+CORPUS_ROOT = legacy_corpus_root()
 require_legacy_corpus = unittest.skipUnless(
     CORPUS_ROOT is not None, "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
 )

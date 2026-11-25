@@ -23,8 +23,10 @@ python3 -B -m mota.datasets build --offline
 
 - `work` 对应作品 ID、固定版本、来源和划分。来源可记为仓库 `repository` 或发布页 `source_url`。可用作品 ID 回查 `sources.json` 并从相同源文件恢复地图输入。
 - `tower` 包含案例范围、起始状态、目标事件和终止位置。游戏直接弹出胜利状态时，终止位置可以是 IR 的哨兵坐标。
-- `label` 包含通关及最低 HP、终局金币、事件统计和路线。路线沿用 Replay Oracle 的字段名。每条记录包含步行列表、接触方向、事件坐标和结算状态，商店记录还包含选项索引。
+- `label` 包含通关及最低 HP、终局金币、事件统计和路线。路线保留 Replay Oracle 生成的字段。每步包含步行列表、接触方向、事件坐标和结算状态。商店记录包含 `选项索引`、`花费` 和 `货币`。作品持有金币状态时，每步记录 `金币`。
 - `search` 记录搜索时间预算和束宽。
+
+旧版 JSONL 可以照常回放。旧路线可省略新增的费用、货币和无商店作品的逐步金币，已有的账目字段仍会校验。新生成路线会在严格模式下检查这些字段的完整性和正确性。
 
 ## 基准评测
 
@@ -36,6 +38,8 @@ python3 -B -m mota.datasets benchmark --offline --suite regression
 用例集合在 `sources.json` 的 `benchmark_suites` 中按作品 ID 声明。默认的 `basic` 用三层《MagicTowerGame》评测完整通关，`regression` 用五条 Mosaico 开局检查点做回归。与 `build` 一样可以用 `--seconds` 和 `--width` 指定每个用例的搜索时间预算和束宽，默认分别为 15 秒和 400。
 
 报告以 JSON 写到标准输出，可重定向到文件。每个用例包含作品版本、划分、目标、状态、终局 HP、最低 HP 和耗时。耗时包含求解和回放，源文件下载及解析在计时前完成。`verified` 表示路线达成目标并通过回放，`unsolved` 表示预算内没有找到完整路线，`replay_error` 表示求解器返回的路线未通过回放。所有用例均通过时退出码为 0，否则为 1。
+
+RMXP 报告里的 `solved` 且通过回放对应玩家作品报告的 `verified`，`verify_error` 对应 `replay_error`。两类报告的 `unsolved` 都使用求解器的 `best_near_req` 和 `best_near_hp`，在 RMXP Markdown 里显示为 `near_prog` 和 `near_hp`。进度是该用例目标下已处理的相关事件数。比较版本时，应使用同一批固定用例和相同的 `seconds`、`width`。RMXP 单塔耗时计入搜索，玩家作品基准还计入回放。
 
 ## 经典版本与 H5 取样
 

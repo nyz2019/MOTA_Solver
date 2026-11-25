@@ -61,12 +61,12 @@ def _resolve_case_map(directory):
     return {e.name.lower(): Path(e.path) for e in os.scandir(directory)}
 
 
-def _detect_engine(base_dir):
+def _detect_engine(base_dir, *, excluded=()):
     try:
         entries = list(os.scandir(base_dir))
     except OSError:
         return None
-    names = {e.name.lower(): e for e in entries}
+    names = {e.name.lower(): e for e in entries if not excluded or Path(e.path) not in excluded}
     data_entry = names.get("data")
     if data_entry is not None and data_entry.is_dir():
         try:
@@ -101,20 +101,26 @@ def validate_corpus_root(root):
     return root_path
 
 
-def discover_corpus(root):
+def discover_corpus(root, *, exclude_dirs=()):
     """Detect a single game or the games in a caller-supplied directory tree."""
     root_path = validate_corpus_root(root)
+    excluded = set()
+    for entry in map(Path, exclude_dirs):
+        if entry.anchor or not entry.parts or ".." in entry.parts:
+            raise ValueError(f"Excluded directory must be relative to the corpus root: {entry}")
+        excluded.add(root_path / entry)
     rmxp_games = []
     engine_counts = Counter()
     category_counts = Counter()
     asset_dirs = {"data", "graphics", "audio", "fonts", "save", "movies"}
 
     for dirpath, dirnames, _ in os.walk(root_path):
-        engine = _detect_engine(dirpath)
+        engine = _detect_engine(dirpath, excluded=excluded)
         dirnames[:] = sorted(
             name for name in dirnames
             if name not in SKIP_CATEGORIES
             and name.lower() != ".git"
+            and (not excluded or Path(dirpath, name) not in excluded)
             and (engine is None or name.lower() not in asset_dirs)
         )
         if engine is None:
@@ -802,10 +808,10 @@ def _worker_star(args):
     return screen_rmxp_tower(*args)
 
 
-def screen_corpus(root, json_out=None, report_out=None, workers=None):
+def screen_corpus(root, json_out=None, report_out=None, workers=None, *, exclude_dirs=()):
     """Run Stage 1 discovery -> parallel Stage 2 feature audit -> Stage 3 classification & report."""
     t0 = perf_counter()
-    rmxp_games, inventory = discover_corpus(root)
+    rmxp_games, inventory = discover_corpus(root, exclude_dirs=exclude_dirs)
     worker_count = workers or min(max((os.cpu_count() or 4) // 2, 1), 16)
 
     if worker_count > 1 and len(rmxp_games) > 20:
@@ -973,6 +979,8 @@ def generate_report(summary, catalog):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, required=True, help="Game or collection directory")
+    parser.add_argument("--exclude-dir", action="append", default=[], metavar="RELATIVE_DIR",
+                        help="Skip a directory relative to --root (repeatable)")
     parser.add_argument("--json", type=Path, help="Write the screening catalog to this path")
     parser.add_argument("--report", type=Path, help="Write the Markdown report to this path")
     parser.add_argument("--workers", type=int, help="Number of screening processes")
@@ -982,9 +990,10 @@ def main():
         parser.error("--workers must be positive")
     try:
         summary, catalog = screen_corpus(
-            args.root, json_out=args.json, report_out=args.report, workers=args.workers
+            args.root, json_out=args.json, report_out=args.report, workers=args.workers,
+            exclude_dirs=args.exclude_dir,
         )
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
         parser.error(str(exc))
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     parse_errs = sum(1 for r in catalog if r["parse_error"])

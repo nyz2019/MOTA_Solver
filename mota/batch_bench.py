@@ -12,6 +12,22 @@ from .paths import REPLAY_DIR
 from .static_solver import TowerAnalysis, solve_tower
 
 
+# Preserve the selection and order of the report from legacy (34e1f1a).
+CURATED_S1_SHOP_RELS = (
+    "未知作者的魔塔/魔界迷踪1.1",
+    "已知作者的魔塔/地獄魔魂 - 诡计魔塔（陷阱魔塔）",
+    "已知作者的魔塔/挖出兔宝宝 - 拯救小明",
+    "已知作者的魔塔/结界卫兵 - 结界卫兵拯救神隐之风",
+    "已知作者的魔塔/逆徊十六天 - ETD改塔v1.0（红海）",
+    "已知作者的魔塔/魔羊羊1 - 兔魔塔/魔羊羊1 - 兔魔塔",
+    "已知作者的魔塔/数码宝贝51 - 魔塔水潭",
+    "已知作者的魔塔/红魔圣帝 - 七彩vs中级",
+    "未知作者的魔塔/AA魔塔10层正式版",
+    "未知作者的魔塔/寻死之路",
+    "已知作者的魔塔/herbsmog - 魔塔——恶魔刀锋10层测试版",
+)
+
+
 def _tower_fingerprint(ir):
     sample_events = tuple((e.at, e.kind, e.value, e.name) for e in ir.events[:15])
     return (
@@ -225,7 +241,7 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
     entry["seconds"] = round(perf_counter() - t0, 2)
 
     if sol is None:
-        entry["status"] = "unsolved"
+        entry.update(status="unsolved", best_near_req=meta["best_near_req"], best_near_hp=meta["best_near_hp"])
         st = meta.get("best_near_state") or {}
         reach_shops = []
         if ir.shops:
@@ -234,8 +250,8 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
             reach_shops = [si for si in range(len(ir.shops)) if vis_near & ta.shop_vis_mask[si]]
         parts = [
             f"goal={audit.get('goal_source')}",
-            f"near_prog={meta.get('best_near_req')}",
-            f"near_hp={meta.get('best_near_hp')}",
+            f"near_prog={entry['best_near_req']}",
+            f"near_hp={entry['best_near_hp']}",
         ]
         if ir.shops:
             parts.append(f"reach_shops={reach_shops}")
@@ -331,7 +347,7 @@ def run_benchmark(
         )
         s0_results.append(entry)
 
-    md = _render_report(lightq_rows, s0_results)
+    md = _render_report(lightq_rows, s0_results, seconds=seconds_per_s0, width=width_s0)
     if report_path is not None:
         Path(report_path).write_text(md, encoding="utf-8")
     return lightq_rows, s0_results
@@ -347,8 +363,9 @@ def run_shop_benchmark(
     lightq_rows=None,
     *,
     include_lightq=False,
+    all_s1=False,
 ):
-    """Benchmark gold shops in S0 and S1 towers from a supplied corpus."""
+    """Benchmark gold shops, using the historical S1 sample by default."""
     root = validate_corpus_root(corpus_root)
     records = _screening_records(root, catalog_path)
     s0_list = [record for record in records if record["tier"] == "S0_pure_static"]
@@ -378,13 +395,24 @@ def run_shop_benchmark(
         if entry["status"] != "duplicate":
             s0_shop_rows.append(entry)
 
-    s1_list = [
-        record for record in records
-        if record["tier"] == "S1_classic_static" and record.get("shops_count", 0) > 0
-    ]
-    s1_list.sort(key=lambda record: (record["monsters_total"], record["rel_path"]))
+    missing_s1 = []
+    if all_s1:
+        s1_list = [
+            record for record in records
+            if record["tier"] == "S1_classic_static" and record.get("shops_count", 0) > 0
+        ]
+        s1_list.sort(key=lambda record: (record["monsters_total"], record["rel_path"]))
+    else:
+        by_rel = {Path(record["rel_path"]): record for record in records}
+        s1_list = []
+        for rel in CURATED_S1_SHOP_RELS:
+            path = Path(rel)
+            if path in by_rel and (root / path).is_dir():
+                s1_list.append(by_rel[path])
+            else:
+                missing_s1.append(rel)
     s1_shop_rows = []
-    seen_s1 = {}
+    seen_s1 = {} if all_s1 else None
     for record in s1_list:
         entry, _ = _evaluate_rmxp_tower(
             root,
@@ -399,7 +427,10 @@ def run_shop_benchmark(
         if entry["status"] != "duplicate":
             s1_shop_rows.append(entry)
 
-    md = _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows)
+    md = _render_shop_report(
+        lightq_rows, s0_shop_rows, s1_shop_rows,
+        all_s1=all_s1, missing_s1=missing_s1, seconds=seconds_per_tower, width=width,
+    )
     if report_path is not None:
         Path(report_path).write_text(md, encoding="utf-8")
     return lightq_rows, s0_shop_rows, s1_shop_rows
@@ -423,7 +454,7 @@ def _render_lightq_section(lines, lightq_rows):
         )
 
 
-def _render_report(lightq_rows, s0_results):
+def _render_report(lightq_rows, s0_results, *, seconds, width):
     unique = [r for r in s0_results if r["status"] != "duplicate"]
     supported = [r for r in unique if r["status"] not in ("unsupported", "parse_error")]
     solved = [r for r in supported if r["status"] == "solved" and r["verified"]]
@@ -438,6 +469,7 @@ def _render_report(lightq_rows, s0_results):
         "",
         "## 二、 S0_pure_static 批量转化与求解汇总",
         "",
+        f"- 每塔搜索预算为 `seconds={seconds:g}`、`width={width}`。",
         f"- 发现 S0 候选条目：**{len(s0_results)}**（去重后独立作品：**{len(unique)}**，跳过镜像重复：{len(s0_results) - len(unique)}）",
         f"- 拒绝不支持机制（`UnsupportedTowerError`，如自主移动怪）：**{len(unsup)}**",
         f"- 成功转为 `StaticTowerIR` 独立塔：**{len(supported)}**（累计解析金币商店：**{total_shops_parsed}**，忽略未支持商店：{total_shops_ignored}）",
@@ -471,7 +503,7 @@ def _render_report(lightq_rows, s0_results):
     return "\n".join(lines)
 
 
-def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows):
+def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows, *, all_s1, missing_s1, seconds, width):
     all_rows = s0_shop_rows + s1_shop_rows
     solved_s0 = sum(1 for r in s0_shop_rows if r["status"] == "solved" and r["verified"])
     solved_s1 = sum(1 for r in s1_shop_rows if r["status"] == "solved" and r["verified"])
@@ -481,6 +513,7 @@ def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows):
         "",
         "## 二、 S0 独立商店塔专项汇总",
         "",
+        f"- S0 和 S1 每塔搜索预算为 `seconds={seconds:g}`、`width={width}`。",
         f"- 覆盖 S0 独立商店塔：**{len(s0_shop_rows)}**",
         f"- 完整通关并经 Replay Oracle 验算：**{solved_s0} / {len(s0_shop_rows)}**",
         "",
@@ -499,6 +532,14 @@ def _render_shop_report(lightq_rows, s0_shop_rows, s1_shop_rows):
         "",
         "## 三、 S1 金币商店塔",
         "",
+    ])
+    if all_s1:
+        lines.append("- 样本集合为目录清单中所有检出商店的 S1 作品，按地图指纹去重。")
+    else:
+        lines.append(f"- 历史固定名单覆盖 **{len(s1_shop_rows)} / {len(CURATED_S1_SHOP_RELS)}**。")
+        if missing_s1:
+            lines.append("- 目录或目录清单缺少 " + "、".join(f"`{rel}`" for rel in missing_s1) + "。")
+    lines.extend([
         f"- 覆盖 S1 商店塔：**{len(s1_shop_rows)}**，完整通关并经 Replay Oracle 验算：**{solved_s1} / {len(s1_shop_rows)}**",
         "",
         "| 相对路径 | 商店数/机制 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 商店购买明细 | 耗时(s) | 审计 / 战损与阻塞机制 |",
@@ -528,6 +569,7 @@ def main():
     parser.add_argument("--catalog", type=Path, help="Use an existing screening catalog")
     parser.add_argument("--report", type=Path, help="Write the S0 Markdown report")
     parser.add_argument("--shop-report", type=Path, help="Run the shop benchmark and write its report")
+    parser.add_argument("--all-s1", action="store_true", help="Use all cataloged S1 shop towers for the shop report")
     parser.add_argument("--seconds", type=float, default=15.0)
     parser.add_argument("--width", type=int, default=400)
     parser.add_argument("--shop-width", type=int, default=300)
@@ -535,6 +577,8 @@ def main():
     parser.add_argument("--skip-necro-solve", action="store_true", help="Only verify the Necropolis replay when using --lightq")
     args = parser.parse_args()
 
+    if args.all_s1 and args.shop_report is None:
+        parser.error("--all-s1 requires --shop-report")
     try:
         lightq_rows, s0_results = run_benchmark(
             corpus_root=args.root,
@@ -554,6 +598,7 @@ def main():
                 seconds_per_tower=args.seconds,
                 width=args.shop_width,
                 lightq_rows=lightq_rows,
+                all_s1=args.all_s1,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))

@@ -18,8 +18,10 @@ def _evaluate_case(work, tower, *, seconds, width):
         "minimum_hp": None,
     }
     start = perf_counter()
-    solution, _ = solve_tower(tower, seconds=seconds, width=width)
-    if solution is not None:
+    solution, meta = solve_tower(tower, seconds=seconds, width=width)
+    if solution is None:
+        result.update(best_near_req=meta["best_near_req"], best_near_hp=meta["best_near_hp"])
+    else:
         try:
             final, _, minimum = tower.verify_records(tower.unpack_route(solution))
         except (ValueError, KeyError, IndexError, RuntimeError) as error:

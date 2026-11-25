@@ -83,6 +83,8 @@ class DatasetBenchmarkTests(unittest.TestCase):
         self.assertEqual((case["work_id"], case["split"], case["status"]), ("train-fixture", "train", "unsolved"))
         self.assertIsNone(case["final_hp"])
         self.assertIsNone(case["minimum_hp"])
+        self.assertIsInstance(case["best_near_req"], int)
+        self.assertIn(case["best_near_hp"], (None, 50))
 
     def test_oracle_rejection_is_reported_without_credit_for_the_route(self):
         with patch.object(StaticTowerIR, "verify_records", side_effect=ValueError("different stair landing")):
