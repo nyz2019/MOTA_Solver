@@ -867,6 +867,44 @@ def _shop_balance(state, currency):
     return getattr(state, currency, 0)
 
 
+def _shop_exchange_priority(analysis):
+    """Rank shop candidates in HP equivalents, favoring attack over cashing out."""
+    hp_rates = {
+        currency: getattr(analysis, f"best_hp_per_{currency}", 0.0)
+        for currency in ("gold", "xp", "lp")
+    }
+    counts = getattr(analysis.tower.initial, "shop_counts", ())
+    exchange_rates = {stat: [] for stat in ("attack", "defense", "ward")}
+    for shop in getattr(analysis, "shops", ()):
+        hp_rate = hp_rates[shop.currency]
+        if hp_rate <= 0:
+            continue
+        for index, option in enumerate(shop.options):
+            price = shop.price(index, counts)
+            if price <= 0:
+                continue
+            for stat, rates in exchange_rates.items():
+                gain = getattr(option, stat, 0)
+                if gain > 0:
+                    rates.append(hp_rate * price / gain)
+
+    attack_weight = 1.8 * min(exchange_rates["attack"], default=10.0)
+    defense_weight = 0.75 * min(exchange_rates["defense"], default=10.0)
+    ward_weight = 0.5 * min(exchange_rates["ward"], default=10.0)
+    gold_rate, xp_rate, lp_rate = (hp_rates[currency] for currency in ("gold", "xp", "lp"))
+
+    def priority(node, _spares):
+        state = node.state
+        return (
+            state.hp + _shop_balance(state, "gold") * gold_rate
+            + _shop_balance(state, "lp") * lp_rate + _shop_balance(state, "xp") * xp_rate
+            + state.attack * attack_weight + state.defense * defense_weight
+            + state.ward * ward_weight + 50 * sum(state.keys)
+        )
+
+    return priority
+
+
 def _has_shop_funds(analysis, state):
     return ((analysis.has_gold_shops and _shop_balance(state, "gold") > 0)
             or (analysis.has_xp_shops and state.xp > 0)
@@ -2911,8 +2949,11 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         atk_weight, balanced_weight, def_weight = (
             (0.90, 0.06, 0.04) if short_large_shop else (0.45, 0.30, 0.25)
         )
+        atk_label = (
+            "shop_exchange_attack" if short_large_shop and not analysis.is_full_clear else "shop_atk_burst"
+        )
         regimes = (
-            ("shop_atk_burst", 2.0, 1.4, atk_weight, 0.60, 1.15),
+            (atk_label, 2.0, 1.4, atk_weight, 0.60, 1.15),
             ("shop_balanced", 1.6, 1.4, balanced_weight, 0.78, 1.00),
             ("shop_def_patient", 1.2, 1.3, def_weight, 0.90, 0.90),
         )
@@ -2941,9 +2982,12 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             break
         rem_w = sum(w for _, _, _, w, _, _ in regimes[ridx:])
         run_deadline = min(deadline, now + (stage1_end - now) * (rweight / rem_w))
-        heur = DynamicHeuristic(
-            analysis, gamma=gm, key_scale=ks, dyn_sort=True, gold_discount=gd, atk_pref=ap
-        )
+        if rlabel == "shop_exchange_attack":
+            heur = _shop_exchange_priority(analysis)
+        else:
+            heur = DynamicHeuristic(
+                analysis, gamma=gm, key_scale=ks, dyn_sort=True, gold_discount=gd, atk_pref=ap
+            )
         accept = (
             None if analysis.has_shops
             else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)

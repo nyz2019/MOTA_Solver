@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import unittest
 
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota import static_solver
 from mota.static_solver import DynamicHeuristic, TowerAnalysis, _chunk_tables, _remaining_sum
 
 
@@ -59,6 +60,38 @@ class ShopGoalScoringTests(unittest.TestCase):
         del legacy_state.shop_counts
         score = DynamicHeuristic(legacy, key_scale=0)._score_reach_goal(legacy_state, ())
         self.assertEqual(score, DynamicHeuristic(analysis, key_scale=0)._score_reach_goal(state, ()))
+
+    def test_shop_exchange_priority_favors_attack_and_replays_the_clear(self):
+        tower = goal_tower()
+        guard = tower.events[0]
+        tower = StaticTowerIR(
+            name=tower.name, cells=tower.cells, portals=tower.portals,
+            events=[replace(guard, value=(12, 300, 100, 0, 0, 1, 1, 0)), tower.events[1]],
+            initial=replace(tower.initial, hp=1000, gold=50),
+            boss_at=tower.boss_at, exit_at=tower.exit_at, objective=tower.objective,
+            shops=tower.shops,
+        )
+        analysis = TowerAnalysis(tower)
+        priority = static_solver._shop_exchange_priority(analysis)
+        attack = tower.resolve_shop(tower.initial, 0, 0, tower.initial.at)
+        health = tower.resolve_shop(tower.initial, 0, 1, tower.initial.at)
+        self.assertLess(attack.hp, health.hp)
+        self.assertEqual(priority(SimpleNamespace(state=attack), ())
+                         - priority(SimpleNamespace(state=health), ()), 400)
+
+        legacy = SimpleNamespace(
+            tower=SimpleNamespace(initial=SimpleNamespace()),
+            shops=analysis.shops, best_hp_per_gold=analysis.best_hp_per_gold,
+        )
+        legacy_attack = SimpleNamespace(hp=attack.hp, attack=attack.attack, defense=attack.defense,
+                                        ward=attack.ward, keys=attack.keys)
+        self.assertEqual(static_solver._shop_exchange_priority(legacy)(SimpleNamespace(state=legacy_attack), ()),
+                         priority(SimpleNamespace(state=attack), ()))
+
+        best, _, _ = static_solver.bucketed_beam_search(tower, analysis, 1, frozenset(), priority)
+        self.assertIsNotNone(best)
+        final, _, minimum = tower.verify_records(tower.unpack_route(best))
+        self.assertEqual((final.hp, minimum), (135, 135))
 
     def test_sparse_tables_match_dense_subtraction(self):
         values = [0] * 81
