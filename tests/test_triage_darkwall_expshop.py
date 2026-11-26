@@ -130,6 +130,44 @@ def _fixture_loader(db):
 
 
 class RmxpCommandTriageTests(unittest.TestCase):
+    def test_named_magic_uses_enemy_property_script_and_first_two_fields(self):
+        source = """class Enemy_property
+  def cal_enemy
+    @p1=$data_enemies[@enemyid].name.split(':')[1].to_i
+    @p2=$data_enemies[@enemyid].name.split(':')[2].to_i
+    if @p1==64 or @p2==64 # magic attack
+      @magicatk=@md*$game_variables[57]
+    end
+  end
+end
+"""
+        cases = (
+            ("法师:64", 3, 0.5),
+            ("水银法师:64:512", 3, 0.5),
+            ("组合:512:64", 3, 0.5),
+            ("编号:640", 3, 0),
+            ("杂项:16:512:64", 3, 0),
+            ("守卫", 1, 0),
+        )
+        floor = [_event(i, _cmd(117, 1), name=f"怪物{i:03d}") for i in range(1, len(cases) + 1)]
+        db = _rmxp_fixture(start=[_cmd(355, "$game_variables[57] = 0.5")], floor=floor)
+        db["system.rxdata"].elements = ["", "魔攻", "先攻", "连击", "坚固"]
+        db["enemies.rxdata"] = [None, *(
+            SimpleNamespace(name=name, maxhp=5, atk=1, eva=3,
+                            element_ranks=Table((5, 1, 1), (0, rank, 1, 1, 1)))
+            for name, rank, _ in cases
+        )]
+
+        for uses_name, script in ((True, source), (False, "# different combat script")):
+            with self.subTest(uses_name=uses_name):
+                db["scripts.rxdata"] = [_script("■enemy property", script)]
+                with _fixture_loader(db):
+                    ir, _ = load_rmxp_7630("synthetic")
+                actual = {e.display_name: e.value[4:8] for e in ir.events if e.kind == "monster"}
+                expected = {name: (1, magic if uses_name else (0.5 if rank == 1 else 0), 3, 1)
+                            for name, rank, magic in cases}
+                self.assertEqual(actual, expected)
+
     def _assert_p1(self, db, reason):
         with _fixture_loader(db):
             rec = screen_rmxp_tower("synthetic", "synthetic", "triage")

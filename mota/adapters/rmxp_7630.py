@@ -1,6 +1,7 @@
 """General Adapter for 7630-family unpacked RMXP Magic Towers into StaticTowerIR."""
 from pathlib import Path
 import re
+import zlib
 
 from ..corpus_screen import (
     FLOOR_COLON_RE,
@@ -1136,6 +1137,29 @@ def _pick_ce7_landing(dst_mid, dst_map, direction, use_alt_stair, cells):
     return candidates[0] if candidates else None
 
 
+def _uses_named_magic_trait(scripts):
+    """Recognize the Enemy_property script that reads magic from database names."""
+    signature = {
+        "classEnemy_property",
+        "@p1=$data_enemies[@enemyid].name.split(':')[1].to_i",
+        "@p2=$data_enemies[@enemyid].name.split(':')[2].to_i",
+        "if@p1==64or@p2==64",
+        "@magicatk=@md*$game_variables[57]",
+    }
+    for row in scripts:
+        if not isinstance(row, list) or len(row) < 3 or not row[2]:
+            continue
+        if not re.search(r"enemy[ _]property", string(row[1]), re.I):
+            continue
+        try:
+            lines = script_source(row).splitlines()
+        except (ValueError, zlib.error):
+            continue
+        if signature <= {"".join(line.split("#", 1)[0].split()) for line in lines}:
+            return True
+    return False
+
+
 def load_rmxp_7630(game_dir, objective="auto"):
     """Load an unpacked 7630-family RMXP static Magic Tower into StaticTowerIR."""
     root_path = Path(game_dir)
@@ -1193,6 +1217,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
     solid_gap_val = int(vars_init.get(54, 1))
     first_val = int(vars_init.get(55, 1))
     magic_ratio_val = vars_init.get(57, 1)
+    uses_named_magic = _uses_named_magic_trait(scripts)
 
     cells = set()
     portals = {}
@@ -1373,15 +1398,24 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     ei = elem_idx.get(trait_name)
                     return ei is not None and ei < len(ranks) and ranks[ei] == 1
 
+                disp = string(getattr(en, "name", "")).strip()
+                if uses_named_magic:
+                    # Enemy_property calls Ruby's to_i on only the first two fields after the name.
+                    has_magic = any(
+                        int(code[0]) == 64
+                        for field in disp.split(":", 3)[1:3]
+                        if (code := re.match(r"\s*[+-]?[0-9]+(?:_[0-9]+)*", field))
+                    )
+                else:
+                    has_magic = _has_trait("魔攻")
                 first = first_val if _has_trait("先攻") else 0
-                magic = magic_ratio_val if _has_trait("魔攻") else 0
+                magic = magic_ratio_val if has_magic else 0
                 hits = max(eva, 1) if _has_trait("连击") else 1
                 solid = solid_gap_val if _has_trait("坚固") else 0
                 gold = int(ov.get("gold", getattr(en, "gold", 0)))
-                disp = string(getattr(en, "name", "")).strip() or ename
                 val = (maxhp, atk, pdef, exp, first, magic, hits, solid, gold)
 
-                ev_ir = EventIR(eid, pos, "monster", val, ename, display_name=disp)
+                ev_ir = EventIR(eid, pos, "monster", val, ename, display_name=disp or ename)
                 ev_idx = len(events)
                 events.append(ev_ir)
                 occupied_coords.add(pos)
