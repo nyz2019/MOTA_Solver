@@ -21,15 +21,16 @@ from .rgss import load, string
 
 
 def _chunk_tables(values):
-    """Build 8-bit chunk lookup tables for O(N/8) remaining-sum queries."""
+    """Build lookup tables for nonzero 8-bit chunks, in bit order."""
     total = sum(values)
     tables = []
     for start in range(0, len(values), 8):
         chunk = values[start:start + 8]
-        tables.append(tuple(
-            sum(v for i, v in enumerate(chunk) if mask & (1 << i))
-            for mask in range(256)
-        ))
+        if any(chunk):
+            tables.append((start, tuple(
+                sum(v for i, v in enumerate(chunk) if mask & (1 << i))
+                for mask in range(256)
+            )))
     return total, tuple(tables)
 
 
@@ -54,11 +55,11 @@ def _chunk_or_tables(bit_values):
 
 def _remaining_sum(total, tables, done):
     rem = total
-    for table in tables:
-        if not done:
+    for shift, table in tables:
+        chunk = done >> shift
+        if not chunk:
             break
-        rem -= table[done & 255]
-        done >>= 8
+        rem -= table[chunk & 255]
     return rem
 
 
@@ -1095,7 +1096,7 @@ class DynamicHeuristic:
         return l0 + t * (l1 - l0)
 
     def _shop_blend_loss(self, val, ea, ed, ew):
-        """Smooth loss with capped unbreakable cliff for shop reach-goal evaluation."""
+        """Interpolate combat loss from the first breakable hit below the attack gate."""
         if len(val) >= 8:
             hp, e_atk, e_def, _, first, magic, hits, solid_gap = val[:8]
         else:
@@ -1105,7 +1106,6 @@ class DynamicHeuristic:
         diff_scale = self._diff_scale
         use_ward = self._use_ward
         is_bool_magic = isinstance(magic, bool)
-        unbreak_hits = hp - 1 if hp - 1 < 15 else 15
 
         def _eval(a, d, w):
             eff_w = w if use_ward else 0
@@ -1123,7 +1123,7 @@ class DynamicHeuristic:
                 loss = max(0, ((hp - 1) // strike + first) * hits * ret - eff_w)
                 return loss if diff_scale == 1.0 else int(loss * diff_scale)
             w1 = eff_w + (eff_w // 2) if easy else eff_w
-            base = max(0, (unbreak_hits + first) * hits * ret - w1)
+            base = max(0, (hp - 1 + first) * hits * ret - w1)
             if diff_scale != 1.0:
                 base = int(base * diff_scale)
             return base + 40 * (1 - strike)
