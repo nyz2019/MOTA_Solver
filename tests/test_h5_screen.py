@@ -1,10 +1,12 @@
 import json
 import tempfile
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import patch
 
 from mota.adapters import load_h5mota
+from mota.adapters.h5mota import _STANDARD_PLUGIN_BODIES
 from mota.h5_screen import (
     discover_h5_projects,
     fetch_h5_text_project,
@@ -151,6 +153,40 @@ class H5ScreenTests(unittest.TestCase):
             self.assertEqual(res["stage"], "prescreen")
             self.assertIsNone(res["screen"])
             self.assertEqual(requested, ["plugins.js"])
+
+    def test_fetch_h5_text_project_checks_functions_after_either_approved_plugin_version(self):
+        versions = ("function () { return 1; }", "function () { return 20; }")
+        fingerprints = tuple((len(body), sha256(body.encode("utf-8")).hexdigest()) for body in versions)
+        with patch.dict(_STANDARD_PLUGIN_BODIES, {"drawLight": fingerprints}):
+            for body in versions:
+                for unknown in (None, "itemShop", "shop"):
+                    with self.subTest(body=body, unknown=unknown), tempfile.TemporaryDirectory() as tmp:
+                        entries = f"drawLight: {body}"
+                        if unknown:
+                            entries += f", {unknown}: function () {{ return 0; }}"
+                        files = _sample_files(
+                            plugin_body=entries,
+                            functions_src="var f = {enemys: {getDamageInfo: function () { return 0; }}};",
+                        )
+                        requested = []
+
+                        def opener(url, timeout):
+                            rel = url.split("/project/", 1)[1]
+                            requested.append(rel)
+                            return 200, files[rel].encode("utf-8")
+
+                        res = fetch_h5_text_project(
+                            "https://example.test/game/project", Path(tmp), delay=0, opener=opener
+                        )
+                        self.assertEqual(res["stage"], "prescreen", res)
+                        self.assertIsNone(res["screen"])
+                        if unknown:
+                            self.assertEqual(requested, ["plugins.js"])
+                            blocker = f"nonstandard_gimmick:plugins.js: unrecognized body for plugin {unknown!r}"
+                        else:
+                            self.assertEqual(requested, ["plugins.js", "functions.js"])
+                            blocker = "custom_combat_formula:functions.js: getDamageInfo in unrecognized script"
+                        self.assertEqual(res["prescreen"]["blocker"], blocker)
 
     def test_fetch_h5_text_project_completes_phase_b_and_loads_ir(self):
         files = _sample_files(shop=True)

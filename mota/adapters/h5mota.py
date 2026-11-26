@@ -40,24 +40,36 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     # v2.8-release, same special 0–6 damage/award rules in the supported subset.
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
 })
-# Function spans (character count, LF-normalized SHA-256) from mota-js v2.10.3-release.
+# Function spans (character count, LF-normalized SHA-256) from mota-js.
 # Fixed spans let us skip approved code without lexing arbitrary JavaScript bodies.
-_STANDARD_PLUGIN_BODIES = {
-    "init": (93, "99a6b795aaf952beb05ace927828ec014a4bc37cee7a537bb5f8bcbf3b666226"),
-    "drawLight": (2346, "d2778d0d64309e914efff7f19ca213ff64a81950a85bb497f2ad0c9498825920"),
-    "shop": (6304, "eab62c1ff27acd16b2c8c466364290d7a1b80be52baea0a874f3fa422d576011"),
-    "removeMap": (3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),
-    "fiveLayers": (5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),
-    "itemShop": (9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),
-    "enemyLevel": (3445, "d889fdb1ce1c6ab5c4eb84bd3220f24ae66b6c1c2b28178401a6fd42f60e5dd1"),
-    "multiHeros": (4543, "add13f9494585e0d28b38c728acdecf1a554334d415dc50ad75a0ebe3ecc61e5"),
-    "heroFourFrames": (2019, "c9fbd1f677cc9a6393534423d194bd545491ec47064aa35de224acade738eeb7"),
-    "routeFixing": (3768, "5a1e0d64340b426430b646bf97e7dad70a888cb0e16e7879f626024bf67224e5"),
-    "numpad": (6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),
-    "sprites": (5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),
-    "hotReload": (7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),
+# Existing v2.10.3-release spans come first where a v2.8-release span was added.
+_STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
+    "init": (
+        (93, "99a6b795aaf952beb05ace927828ec014a4bc37cee7a537bb5f8bcbf3b666226"),
+        (567, "6053bf77b94c124ffa217748ed7eb859834db7032884cb64a1ff7517c9b853b1"),
+    ),
+    "drawLight": (
+        (2346, "d2778d0d64309e914efff7f19ca213ff64a81950a85bb497f2ad0c9498825920"),
+        (2267, "e3076ef3d9685e5e97b9ec244e1dd5d5d2b7574d4c73f57db659cee0c94323a1"),
+        (2266, "b4133250478f8987477dad2b4ff00462148439ef4927e3cfda4e14c2475f56b5"),
+    ),
+    "shop": ((6304, "eab62c1ff27acd16b2c8c466364290d7a1b80be52baea0a874f3fa422d576011"),),
+    "removeMap": ((3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),),
+    "fiveLayers": ((5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),),
+    "itemShop": ((9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),),
+    "enemyLevel": (
+        (3445, "d889fdb1ce1c6ab5c4eb84bd3220f24ae66b6c1c2b28178401a6fd42f60e5dd1"),
+        (3340, "247f8140239da0ef4a32ad3bd40cbcc6f31447201a45736ff448f0e5b10b9f89"),
+    ),
+    "dynamicHp": ((710, "3ca4b8602e53215ebb9f12c5aea2e3119948cc868a602611dfa5f663c323bb01"),),
+    "multiHeros": ((4543, "add13f9494585e0d28b38c728acdecf1a554334d415dc50ad75a0ebe3ecc61e5"),),
+    "heroFourFrames": ((2019, "c9fbd1f677cc9a6393534423d194bd545491ec47064aa35de224acade738eeb7"),),
+    "routeFixing": ((3768, "5a1e0d64340b426430b646bf97e7dad70a888cb0e16e7879f626024bf67224e5"),),
+    "numpad": ((6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),),
+    "sprites": ((5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),),
+    "hotReload": ((7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),),
     # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
-    "resizeTo11": (691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),
+    "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
 }
 _PLUGIN_COMBAT_KEYS = {"override", "checkBlock", "getDamageInfo", "getDamage", "getEnemyInfo", "battle"}
 
@@ -167,9 +179,7 @@ class _LiteralParser:
         if self.current is None or self.current[0] != "function":
             self.fail("expected a plugin function or null")
         start = self.current.start()
-        expected = _STANDARD_PLUGIN_BODIES.get(name)
-        if expected is not None:
-            length, digest = expected
+        for length, digest in _STANDARD_PLUGIN_BODIES.get(name, ()):
             if sha256(self.source[start:start + length].encode("utf-8")).hexdigest() == digest:
                 self.seek(start + length)
                 return True
