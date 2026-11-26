@@ -263,6 +263,9 @@ class TowerAnalysis:
         ):
             sym = False
         self.is_symmetric = sym
+        if not sym:
+            # Directed steps can share a full fill across branches with the same done mask and start.
+            self._cached_directed_reach = lru_cache(maxsize=16384)(self.init_reach)
 
         self.neighborhood = lru_cache(maxsize=131072)(self._compute_neighborhood)
         self.reachable_hp_mask = lru_cache(maxsize=64)(self._compute_reachable_hp_mask)
@@ -297,7 +300,8 @@ class TowerAnalysis:
     def step_reach(self, done_next, start_next, vis, raw_contacts, blocked, idx):
         """Incremental flood-fill after resolving event idx."""
         if not self.is_symmetric:
-            return self.init_reach(done_next, start_next)
+            cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
+            return cached_reach(done_next, start_next)
 
         blocked_next = blocked & ~self.event_block_bit[idx]
         g = self.event_group[idx]
@@ -2872,8 +2876,8 @@ def _update_near(tower, analysis, near, best_near, best_near_key, heur, best_nea
     return best_near, best_near_key, best_near_heur
 
 
-def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
-    """Free-door static tower solver: multi-regime portfolio -> cross-door repair -> LNS."""
+def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_diagnostics: bool = False):
+    """Run the search portfolio, with optional aggregate and per-run diagnostics in meta."""
     start_time = perf_counter()
     deadline = start_time + seconds
     analysis = TowerAnalysis(tower)
@@ -2890,19 +2894,30 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
     portfolio_budget_exhausted = False
 
     def new_diagnostics():
+        if not collect_diagnostics:
+            return None
         return _SearchDiagnostics(
             [0] * (analysis.total_work + 1), [0] * (analysis.total_work + 1)
         )
 
+    def log_run(run, diagnostics):
+        if diagnostics is not None:
+            run["diagnostics"] = diagnostics
+        run_logs.append(run)
+
     # Stage 1: Multi-regime 100% free-door portfolio (~60% of budget)
     if analysis.has_shops:
+        short_large_shop = seconds <= 25.0 and analysis.total_work > 100
+        atk_weight, balanced_weight, def_weight = (
+            (0.90, 0.06, 0.04) if short_large_shop else (0.45, 0.30, 0.25)
+        )
         regimes = (
-            ("shop_atk_burst", 2.0, 1.4, 0.45, 0.60, 1.15),
-            ("shop_balanced", 1.6, 1.4, 0.30, 0.78, 1.00),
-            ("shop_def_patient", 1.2, 1.3, 0.25, 0.90, 0.90),
+            ("shop_atk_burst", 2.0, 1.4, atk_weight, 0.60, 1.15),
+            ("shop_balanced", 1.6, 1.4, balanced_weight, 0.78, 1.00),
+            ("shop_def_patient", 1.2, 1.3, def_weight, 0.90, 0.90),
         )
         stage1_end = min(deadline, start_time + (seconds if seconds <= 30.0 else seconds * 0.85))
-        if seconds <= 25.0 and analysis.total_work > 100:
+        if short_large_shop:
             stage1_width = min(width, 160)
         elif seconds <= 30.0:
             stage1_width = min(width, 240)
@@ -2954,7 +2969,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             tower, analysis, near, best_near, best_near_key, heur, best_near_heur, req_complete_nears
         )
         prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
-        run_logs.append({
+        log_run({
             "run": rlabel,
             "seconds": round(perf_counter() - now, 2),
             "width": stage1_width,
@@ -2962,8 +2977,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "exit_hp": sol.state.hp if sol is not None else None,
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
-            "diagnostics": run_diagnostics,
-        })
+        }, run_diagnostics)
 
     # Wider fallback if no full solution was found in Stage 1
     fallback_end = min(deadline, start_time + seconds * (0.98 if analysis.has_shops else 0.70))
@@ -2995,7 +3009,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             tower, analysis, near, best_near, best_near_key, fb_heur, best_near_heur, req_complete_nears
         )
         prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
-        run_logs.append({
+        log_run({
             "run": "free_wide_fallback",
             "seconds": round(perf_counter() - now, 2),
             "width": fb_width,
@@ -3003,8 +3017,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             "exit_hp": sol.state.hp if sol is not None else None,
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
-            "diagnostics": run_diagnostics,
-        })
+        }, run_diagnostics)
 
     # Stage 2: Cross-door destroy & repair (up to 80% of budget; disabled for shop towers)
     stage2_end = min(deadline, start_time + seconds * 0.80)
@@ -3028,15 +3041,14 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             diagnostics=run_diagnostics,
         )
         total_expanded += rep_exp
-        run_logs.append({
+        log_run({
             "run": "cross_door_repair",
             "seconds": round(perf_counter() - t_rep, 2),
             "expanded": rep_exp,
             "before_hp": before_hp,
             "after_hp": best.state.hp,
             "improvements": rep_logs,
-            "diagnostics": run_diagnostics,
-        })
+        }, run_diagnostics)
 
     # Stage 3: Sliding-window LNS polishing (remaining budget; disabled for shop towers)
     if not analysis.has_shops and best is not None and perf_counter() < deadline:
@@ -3047,13 +3059,12 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
             tower, analysis, best, deadline, width=min(width, 500), enable_macros=enable_macros,
             diagnostics=run_diagnostics,
         )
-        run_logs.append({
+        log_run({
             "run": "lns_exit",
             "seconds": round(perf_counter() - lns_start, 2),
             "before_hp": before_hp,
             "after_hp": best.state.hp,
-            "diagnostics": run_diagnostics,
-        })
+        }, run_diagnostics)
     elif not analysis.has_shops and best is None and req_complete_nears and perf_counter() < deadline:
         best_req_near = max(req_complete_nears, key=lambda n: n.state.hp)
         lns_start = perf_counter()
@@ -3072,42 +3083,15 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
                     tower, analysis, best, deadline, width=min(width, 400), enable_macros=enable_macros,
                     diagnostics=run_diagnostics,
                 )
-        run_logs.append({
+        log_run({
             "run": "lns_near",
             "seconds": round(perf_counter() - lns_start, 2),
             "before_hp": before_hp,
             "after_near_hp": improved_near.state.hp,
             "exit_hp": best.state.hp if best is not None else None,
-            "diagnostics": run_diagnostics,
-        })
+        }, run_diagnostics)
 
     elapsed = perf_counter() - start_time
-    diagnostics = asdict(new_diagnostics())
-    for run in run_logs:
-        counters = asdict(run["diagnostics"])
-        for key, count in counters.items():
-            if key == "max_bucket_progress":
-                diagnostics[key] = max(diagnostics[key], count)
-            elif isinstance(count, list):
-                for i, value in enumerate(count):
-                    diagnostics[key][i] += value
-            else:
-                diagnostics[key] += count
-        if "near_req" in run:
-            counters["stop_reason"] = (
-                "solved" if run["exit_hp"] is not None else
-                "timeout" if counters["deadline_hit"] else "frontier_exhausted"
-            )
-        run["diagnostics"] = counters
-    diagnostics["stop_reason"] = (
-        "solved" if best is not None else
-        "timeout" if portfolio_budget_exhausted or diagnostics["deadline_hit"] or elapsed >= seconds
-        else "frontier_exhausted"
-    )
-    diagnostics["total_progress"] = analysis.total_work
-    diagnostics["shop_expansions_by_currency"] = {
-        currency: diagnostics.pop(f"shop_{currency}_expansions") for currency in ("gold", "xp", "lp")
-    }
     prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
     best_near_req = (best_near.state.done & prog_mask).bit_count() if best_near else 0
     meta = {
@@ -3118,8 +3102,35 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False):
         "best_near_req": best_near_req,
         "best_near_hp": best_near.state.hp if best_near is not None else None,
         "best_near_state": asdict(best_near.state) if best_near is not None else None,
-        "diagnostics": diagnostics,
     }
+    if collect_diagnostics:
+        diagnostics = asdict(new_diagnostics())
+        for run in run_logs:
+            counters = asdict(run["diagnostics"])
+            for key, count in counters.items():
+                if key == "max_bucket_progress":
+                    diagnostics[key] = max(diagnostics[key], count)
+                elif isinstance(count, list):
+                    for i, value in enumerate(count):
+                        diagnostics[key][i] += value
+                else:
+                    diagnostics[key] += count
+            if "near_req" in run:
+                counters["stop_reason"] = (
+                    "solved" if run["exit_hp"] is not None else
+                    "timeout" if counters["deadline_hit"] else "frontier_exhausted"
+                )
+            run["diagnostics"] = counters
+        diagnostics["stop_reason"] = (
+            "solved" if best is not None else
+            "timeout" if portfolio_budget_exhausted or diagnostics["deadline_hit"] or elapsed >= seconds
+            else "frontier_exhausted"
+        )
+        diagnostics["total_progress"] = analysis.total_work
+        diagnostics["shop_expansions_by_currency"] = {
+            currency: diagnostics.pop(f"shop_{currency}_expansions") for currency in ("gold", "xp", "lp")
+        }
+        meta["diagnostics"] = diagnostics
     return best, meta
 
 

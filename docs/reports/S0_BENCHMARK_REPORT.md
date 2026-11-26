@@ -4,8 +4,8 @@
 
 | 塔 | 目标模式 | 参考最优HP | IR重算HP | 最低HP | 怪/宝石 | 耗时(s) | 独立验算 | 核心战损 |
 | :--- | :--- | ---: | ---: | ---: | :---: | ---: | :---: | :--- |
-| 尖角塔 (困难) | `full_clear` | 88 | 88 | 21 | 59/24 | 60.15 | PASS | 黑莱姆x7=1649, 尖角莱姆x1=892, 粉莱姆x7=363, 红莱姆x9=244 |
-| 死灵之塔 (困难) | `full_clear` | 26 | 26 | 14 | 49/24 | 90.0 | PASS | 雷电法师x1=1380, 青色牙蝠x1=814, 骷髅队长x1=694, 见习法师x9=654 |
+| 尖角塔 (困难) | `full_clear` | 88 | 88 | 21 | 59/24 | 60.0 | PASS | 黑莱姆x7=1649, 尖角莱姆x1=892, 粉莱姆x7=363, 红莱姆x9=244 |
+| 死灵之塔 (困难) | `full_clear` | 26 | 26 | 14 | 49/24 | 90.03 | PASS | 雷电法师x1=1380, 青色牙蝠x1=814, 骷髅队长x1=694, 见习法师x9=654 |
 
 ## 二、 S0_pure_static 批量转化与求解汇总
 
@@ -22,20 +22,20 @@
 | `已知作者的魔塔\潜海的喀秋莎 - 单层魔塔四合一\这更是魔塔` | `7630_v1` | `micro` | `1000/10/10/0` | `reach_goal` | - | 0/0/0 | 11 | 1 (1) | 5/1 | 0.01 | **solved**: goal=explicit_boss; shops=0/0; 老怪x1=999 |
 | `已知作者的魔塔\641_6700417 - 雨` | `7630_v2` | `micro` | `100/1/0/0` | `reach_goal` | - | 0/0/0 | 19 | 16 (16) | 38/19 | 0.07 | **solved**: goal=strongest_top_floor; shops=0/0; 骷髅人x1=225, 红色史莱姆x6=48, 绿色史莱姆x8=41 |
 | `已知作者的魔塔\潜海的喀秋莎 - 单层魔塔四合一\这也是魔塔` | `7630_v1` | `micro` | `1000/10/10/0` | `reach_goal` | - | 0/0/0 | 22 | 2730 (860) | 30/12 | 0.03 | **solved**: goal=explicit_boss; shops=0/0; 老怪x1=9840, 魔人:64x2=1242, 死人:16x1=840, 剑逼:128x2=208 |
-| `已知作者的魔塔\阻激夹域 - RGB魔塔` | `7630_v2` | `micro` | `1000/10/10/10` | `reach_goal` | - | 0/0/0 | 26 | 3783 (1000) | 52/13 | 12.48 | **solved**: goal=strongest_top_floor; shops=0/0; 黑魔人x1=1174, 青头怪x2=408, 僵尸剑士x2=332, 漆黑魔兵x2=248 |
+| `已知作者的魔塔\阻激夹域 - RGB魔塔` | `7630_v2` | `micro` | `1000/10/10/10` | `reach_goal` | - | 0/0/0 | 26 | 3783 (1000) | 52/13 | 12.45 | **solved**: goal=strongest_top_floor; shops=0/0; 黑魔人x1=1174, 青头怪x2=408, 僵尸剑士x2=332, 漆黑魔兵x2=248 |
 | `未知作者的魔塔\RGB!` | `7630_v2` | `micro` | `1000/10/10/10` | `reach_goal` | - | 0/0/0 | 26 | - | - | 0.0 | **duplicate**: 同构镜像于 `已知作者的魔塔\阻激夹域 - RGB魔塔` |
-| `已知作者的魔塔\加文斯利 - 杂鱼魔塔` | `7630_v1` | `micro` | `1000/10/10/0` | `reach_goal` | 1/29 | 0/0/0 | 29 | 6639 (182) | 105/27 | 5.36 | **solved**: goal=explicit_boss; shops=1/0; 购:+1攻x29; 魔神x1=2230, 骑士x1=1738, 高级岩浆骑士x1=1642, 水银法师:64:512x5=1275 |
-| `已知作者的魔塔\魔唤天空kmt - 天空魔塔1` | `7630_v1` | `micro` | `200/3/1/0` | `reach_goal` | - | 0/0/0 | 30 | 1171 (29) | 65/30 | 0.84 | **solved**: goal=explicit_goal; shops=0/0; 平凡小怪x6=171, 巨石魔x1=116, 双剑剑客:128x5=62 |
-| `已知作者的魔塔\魔唤天空kmt - 天空魔塔2` | `7630_v1` | `small` | `27/7/6/80` | `reach_goal` | - | 0/0/0 | 43 | 1774 (27) | 116/42 | 0.44 | **solved**: goal=explicit_boss; shops=0/0; 破域邪嶝:16:9960x1=334, 血魔灵:64x2=39 |
+| `已知作者的魔塔\加文斯利 - 杂鱼魔塔` | `7630_v1` | `micro` | `1000/10/10/0` | `reach_goal` | 1/29 | 0/0/0 | 29 | 6639 (182) | 105/27 | 5.19 | **solved**: goal=explicit_boss; shops=1/0; 购:+1攻x29; 魔神x1=2230, 骑士x1=1738, 高级岩浆骑士x1=1642, 水银法师:64:512x5=1275 |
+| `已知作者的魔塔\魔唤天空kmt - 天空魔塔1` | `7630_v1` | `micro` | `200/3/1/0` | `reach_goal` | - | 0/0/0 | 30 | 1171 (29) | 65/30 | 0.83 | **solved**: goal=explicit_goal; shops=0/0; 平凡小怪x6=171, 巨石魔x1=116, 双剑剑客:128x5=62 |
+| `已知作者的魔塔\魔唤天空kmt - 天空魔塔2` | `7630_v1` | `small` | `27/7/6/80` | `reach_goal` | - | 0/0/0 | 43 | 1774 (27) | 116/42 | 0.25 | **solved**: goal=explicit_boss; shops=0/0; 破域邪嶝:16:9960x1=334, 血魔灵:64x2=39 |
 | `未知作者的魔塔\超简单魔塔6` | `7630_v1` | `small` | `1000/500/500/10` | `reach_goal` | - | 0/0/0 | 49 | - | - | 0.0 | **invalid_static**: health_check:goal_unreachable |
 | `未知作者的魔塔\小塔` | `7630_v2` | `small` | `1000/10/10/0` | `reach_goal` | - | 0/0/0 | 57 | - | - | 0.0 | **invalid_static**: health_check:boss_unbreakable |
-| `已知作者的魔塔\结界卫兵 - 雪山魔塔` | `7630_v1` | `small` | `1000/5/5/0` | `reach_goal` | 2/0 | 0/0/0 | 93 | - | - | 15.01 | **unsolved**: goal=explicit_goal, near_prog=105, near_hp=1396, reach_shops=[0, 1], near_stats=61/47/123G/0XP |
-| `未知作者的魔塔\小亮闯魔塔` | `7630_v1` | `small` | `1000/10/10/0` | `reach_goal` | 2/0 | 0/0/0 | 97 | - | - | 15.0 | **unsolved**: goal=explicit_goal, near_prog=72, near_hp=1415, reach_shops=[1], near_stats=31/38/225G/0XP |
-| `未知作者的魔塔\逃出魔塔` | `7630_v1` | `small` | `1000/10/10/0` | `reach_goal` | 3/0 | 0/0/0 | 99 | - | - | 15.02 | **unsolved**: goal=explicit_goal, near_prog=121, near_hp=571, reach_shops=[0, 1, 2], near_stats=87/70/179G/0XP |
+| `已知作者的魔塔\结界卫兵 - 雪山魔塔` | `7630_v1` | `small` | `1000/5/5/0` | `reach_goal` | 2/0 | 0/0/0 | 93 | - | - | 15.0 | **unsolved**: goal=explicit_goal, near_prog=140, near_hp=1424, reach_shops=[0, 1], near_stats=70/50/361G/0XP |
+| `未知作者的魔塔\小亮闯魔塔` | `7630_v1` | `small` | `1000/10/10/0` | `reach_goal` | 2/0 | 0/0/0 | 97 | - | - | 15.01 | **unsolved**: goal=explicit_goal, near_prog=103, near_hp=2067, reach_shops=[0, 1], near_stats=66/42/213G/0XP |
+| `未知作者的魔塔\逃出魔塔` | `7630_v1` | `small` | `1000/10/10/0` | `reach_goal` | 3/0 | 0/0/0 | 99 | - | - | 15.06 | **unsolved**: goal=explicit_goal, near_prog=178, near_hp=2489, reach_shops=[0, 1, 2], near_stats=115/110/125G/0XP |
 | `已知作者的魔塔\笑傲魔塔 - 狩猎：百怪之塔` | `7630_v2` | `small` | `1/0/0/0` | `full_clear` | - | 0/0/0 | 101 | - | - | 0.0 | **invalid_static**: health_check:opening_deadlock |
-| `未知作者的魔塔\风雨魔塔2` | `7630_v1` | `medium` | `1000/10/10/0` | `reach_goal` | 2/0 | 0/0/0 | 126 | - | - | 15.0 | **unsolved**: goal=explicit_goal, near_prog=70, near_hp=68, reach_shops=[0], near_stats=34/18/20G/0XP |
-| `未知作者的魔塔\雪莲魔塔` | `7630_v1` | `medium` | `1000/10/10/0` | `reach_goal` | 2/0 | 0/0/0 | 130 | - | - | 15.0 | **unsolved**: goal=explicit_boss, near_prog=69, near_hp=851, reach_shops=[0], near_stats=35/26/49G/0XP |
-| `已知作者的魔塔\鑿嘂鵽 - 魔魔塔塔我的家` | `7630_v1` | `medium` | `10/1/1/1` | `reach_goal` | - | 0/0/0 | 132 | 369 (10) | 104/28 | 12.3 | **solved**: goal=strongest_top_floor; shops=0/0; 蓝精史莱姆x2=894, 红史莱姆x15=625, 绿史莱姆x11=272 |
+| `未知作者的魔塔\风雨魔塔2` | `7630_v1` | `medium` | `1000/10/10/0` | `reach_goal` | 2/0 | 0/0/0 | 126 | - | - | 15.0 | **unsolved**: goal=explicit_goal, near_prog=111, near_hp=1156, reach_shops=[0], near_stats=32/32/247G/0XP |
+| `未知作者的魔塔\雪莲魔塔` | `7630_v1` | `medium` | `1000/10/10/0` | `reach_goal` | 2/0 | 0/0/0 | 130 | - | - | 15.0 | **unsolved**: goal=explicit_boss, near_prog=106, near_hp=630, reach_shops=[0, 1], near_stats=46/37/119G/0XP |
+| `已知作者的魔塔\鑿嘂鵽 - 魔魔塔塔我的家` | `7630_v1` | `medium` | `10/1/1/1` | `reach_goal` | - | 0/0/0 | 132 | 369 (10) | 104/28 | 12.28 | **solved**: goal=strongest_top_floor; shops=0/0; 蓝精史莱姆x2=894, 红史莱姆x15=625, 绿史莱姆x11=272 |
 | `未知作者的魔塔\魔塔躲避战` | `7630_v1` | `medium` | `-` | `-` | - | 0/0/0 | 0 | - | - | 0.0 | **unsupported**: Tower contains autonomous moving events |
 
 ## 三、 未解或拒绝详情分析
@@ -43,9 +43,9 @@
 - `未知作者的魔塔\超简单魔塔6` (`invalid_static`): health_check:goal_unreachable
 - `未知作者的魔塔\小塔` (`invalid_static`): health_check:boss_unbreakable
 - `已知作者的魔塔\笑傲魔塔 - 狩猎：百怪之塔` (`invalid_static`): health_check:opening_deadlock
-- `已知作者的魔塔\结界卫兵 - 雪山魔塔` (`unsolved`): goal=explicit_goal, near_prog=105, near_hp=1396, reach_shops=[0, 1], near_stats=61/47/123G/0XP
-- `未知作者的魔塔\小亮闯魔塔` (`unsolved`): goal=explicit_goal, near_prog=72, near_hp=1415, reach_shops=[1], near_stats=31/38/225G/0XP
-- `未知作者的魔塔\逃出魔塔` (`unsolved`): goal=explicit_goal, near_prog=121, near_hp=571, reach_shops=[0, 1, 2], near_stats=87/70/179G/0XP
-- `未知作者的魔塔\风雨魔塔2` (`unsolved`): goal=explicit_goal, near_prog=70, near_hp=68, reach_shops=[0], near_stats=34/18/20G/0XP
-- `未知作者的魔塔\雪莲魔塔` (`unsolved`): goal=explicit_boss, near_prog=69, near_hp=851, reach_shops=[0], near_stats=35/26/49G/0XP
+- `已知作者的魔塔\结界卫兵 - 雪山魔塔` (`unsolved`): goal=explicit_goal, near_prog=140, near_hp=1424, reach_shops=[0, 1], near_stats=70/50/361G/0XP
+- `未知作者的魔塔\小亮闯魔塔` (`unsolved`): goal=explicit_goal, near_prog=103, near_hp=2067, reach_shops=[0, 1], near_stats=66/42/213G/0XP
+- `未知作者的魔塔\逃出魔塔` (`unsolved`): goal=explicit_goal, near_prog=178, near_hp=2489, reach_shops=[0, 1, 2], near_stats=115/110/125G/0XP
+- `未知作者的魔塔\风雨魔塔2` (`unsolved`): goal=explicit_goal, near_prog=111, near_hp=1156, reach_shops=[0], near_stats=32/32/247G/0XP
+- `未知作者的魔塔\雪莲魔塔` (`unsolved`): goal=explicit_boss, near_prog=106, near_hp=630, reach_shops=[0, 1], near_stats=46/37/119G/0XP
 - `未知作者的魔塔\魔塔躲避战` (`unsupported`): Tower contains autonomous moving events
