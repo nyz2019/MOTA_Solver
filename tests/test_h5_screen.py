@@ -12,6 +12,7 @@ from mota.h5_screen import (
     fetch_h5_text_project,
     main,
     prescreen_h5_texts,
+    render_h5_report,
     resolve_target_url,
     screen_h5_corpus,
 )
@@ -313,6 +314,37 @@ class H5ScreenTests(unittest.TestCase):
             trial = probe_only["towers"][0]["trial"]
             self.assertEqual((trial["status"], trial["exit_hp"]), ("verified", 48))
             self.assertIn("`verified`", report_out.read_text(encoding="utf-8"))
+
+    def test_render_h5_report_uses_contiguous_section_numbers(self):
+        base_summary = {
+            "total_projects": 1,
+            "tier_counts": {"S2_gimmick_or_unsupported": 1},
+            "stage_counts": {"prescreen": 1},
+            "top_blockers": [("nonstandard_gimmick:plugins.js", 1)],
+            "unrecognized_functions_sha256": [],
+        }
+        records = [{
+            "rel_path": "demo",
+            "stage": "prescreen",
+            "tier": "S2_gimmick_or_unsupported",
+            "prescreen": {"floor_count": 3},
+            "blocker": "nonstandard_gimmick:plugins.js",
+        }]
+        without_funcs = render_h5_report(base_summary, records)
+        self.assertIn("## 一、筛选汇总", without_funcs)
+        self.assertIn("## 二、主要阻塞原因分布", without_funcs)
+        self.assertIn("## 三、逐塔筛选明细", without_funcs)
+        self.assertNotIn("## 四、", without_funcs)
+
+        with_funcs = render_h5_report(
+            {
+                **base_summary,
+                "unrecognized_functions_sha256": [{"sha256": "abc", "count": 1, "sample": "demo"}],
+            },
+            records,
+        )
+        self.assertIn("## 三、拒绝的 `functions.js` 哈希", with_funcs)
+        self.assertIn("## 四、逐塔筛选明细", with_funcs)
 
 
 if __name__ == "__main__":

@@ -446,10 +446,18 @@ def _md_cell(value):
 
 
 def render_h5_report(summary, records):
+    cn_nums = ("一", "二", "三", "四")
+    section = 0
+
+    def heading(title):
+        nonlocal section
+        section += 1
+        return f"## {cn_nums[section - 1]}、{title}"
+
     lines = [
         "# H5mota (mota-js) 静态筛选与阻塞归因报告",
         "",
-        "## 一、筛选汇总",
+        heading("筛选汇总"),
         "",
         f"- 扫描项目总数：**{summary['total_projects']}**",
         f"- `S0_pure_static`：**{summary['tier_counts'].get('S0_pure_static', 0)}**",
@@ -462,7 +470,7 @@ def render_h5_report(summary, records):
     ]
     if summary.get("top_blockers"):
         lines.extend([
-            "## 二、主要阻塞原因分布",
+            heading("主要阻塞原因分布"),
             "",
             "| 阻塞类别 / 脚本 | 数量 |",
             "| :--- | ---: |",
@@ -473,7 +481,7 @@ def render_h5_report(summary, records):
 
     if summary.get("unrecognized_functions_sha256"):
         lines.extend([
-            "## 三、拒绝的 `functions.js` 哈希",
+            heading("拒绝的 `functions.js` 哈希"),
             "",
             "| SHA-256 | 项目数 | 示例项目 |",
             "| :--- | ---: | :--- |",
@@ -483,7 +491,7 @@ def render_h5_report(summary, records):
         lines.append("")
 
     lines.extend([
-        "## 四、逐塔筛选明细",
+        heading("逐塔筛选明细"),
         "",
         "| 目标 | 阶段 | 分级 | 层数 | 怪物总数 | 商店 | 阻塞 / 说明 | 试解 |",
         "| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |",

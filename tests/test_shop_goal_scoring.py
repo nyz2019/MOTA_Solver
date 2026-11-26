@@ -93,6 +93,27 @@ class ShopGoalScoringTests(unittest.TestCase):
         final, _, minimum = tower.verify_records(tower.unpack_route(best))
         self.assertEqual((final.hp, minimum), (135, 135))
 
+        sol, _ = static_solver.solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        solved_final, _, solved_min = tower.verify_records(tower.unpack_route(sol))
+        self.assertEqual((solved_final.hp, solved_min), (135, 135))
+
+    def test_shop_exchange_priority_handles_no_hp_shop_and_unknown_currency(self):
+        shop = ShopIR(
+            1, (0, 0, 0), "remote", "tokens", ("fixed",), -1,
+            (ShopOption("attack", 10, attack=5),), remote=True,
+        )
+        analysis = SimpleNamespace(
+            tower=SimpleNamespace(initial=SimpleNamespace()),
+            shops=(shop,),
+            best_hp_per_gold=0.0,
+            best_hp_per_xp=0.0,
+            best_hp_per_lp=0.0,
+        )
+        priority = static_solver._shop_exchange_priority(analysis)
+        state = SimpleNamespace(hp=100, attack=10, defense=5, ward=0, keys=(0, 0, 0, 0))
+        self.assertEqual(priority(SimpleNamespace(state=state), ()), 100 + 10 * 18.0 + 5 * 7.5)
+
     def test_sparse_tables_match_dense_subtraction(self):
         values = [0] * 81
         values[1], values[32], values[33], values[80] = 0.1, 1e16, -1e16, 0.3

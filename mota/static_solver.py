@@ -876,7 +876,7 @@ def _shop_exchange_priority(analysis):
     counts = getattr(analysis.tower.initial, "shop_counts", ())
     exchange_rates = {stat: [] for stat in ("attack", "defense", "ward")}
     for shop in getattr(analysis, "shops", ()):
-        hp_rate = hp_rates[shop.currency]
+        hp_rate = hp_rates.get(shop.currency, 0.0)
         if hp_rate <= 0:
             continue
         for index, option in enumerate(shop.options):
@@ -2949,8 +2949,13 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         atk_weight, balanced_weight, def_weight = (
             (0.90, 0.06, 0.04) if short_large_shop else (0.45, 0.30, 0.25)
         )
+        has_hp_exchange = any(
+            getattr(analysis, f"best_hp_per_{c}", 0.0) > 0 for c in ("gold", "xp", "lp")
+        )
         atk_label = (
-            "shop_exchange_attack" if short_large_shop and not analysis.is_full_clear else "shop_atk_burst"
+            "shop_exchange_attack"
+            if short_large_shop and not analysis.is_full_clear and has_hp_exchange
+            else "shop_atk_burst"
         )
         regimes = (
             (atk_label, 2.0, 1.4, atk_weight, 0.60, 1.15),
