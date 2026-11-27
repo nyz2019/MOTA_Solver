@@ -114,6 +114,43 @@ class ShopGoalScoringTests(unittest.TestCase):
         state = SimpleNamespace(hp=100, attack=10, defense=5, ward=0, keys=(0, 0, 0, 0))
         self.assertEqual(priority(SimpleNamespace(state=state), ()), 100 + 10 * 18.0 + 5 * 7.5)
 
+    def test_goal_guard_cashout_and_key_cost_pricing(self):
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (1000, 300, 100, 0, 0, 0, 1, 0), "guard"),
+            EventIR(2, (1, 2, 0), "goal", False, "exit"),
+            EventIR(3, (1, 0, 1), "monster", (1000, 300, 100, 0, 0, 0, 1, 0), "optional"),
+        ]
+        shop = ShopIR(
+            1, (0, 0, 0), "remote", "gold", ("fixed",), -1,
+            (
+                ShopOption("hp", 50, hp=1000),
+                ShopOption("ykey", 20, keys=((0, 1),)),
+            ),
+            remote=True,
+        )
+        tower = StaticTowerIR(
+            name="guard_cashout", cells={(1, 0, 0), *(e.at for e in events)}, portals={},
+            events=events, initial=IRState((1, 0, 0), 1000, 200, 100, 0, 0, 0, (0, 0, 0, 0), 0, gold=50),
+            boss_at=events[1].at, exit_at=(-1, -1, -1), objective="reach_goal",
+            shops=(shop,),
+        )
+        analysis = TowerAnalysis(tower)
+        self.assertEqual(analysis.goal_guard_mask, 1 << 0)
+
+        key_prio = static_solver._shop_exchange_priority(analysis, 1.6, 1.4, key_cost_scale=1.0)
+        y_state = SimpleNamespace(hp=100, attack=0, defense=0, ward=0, keys=(1, 0, 0, 0))
+        b_state = SimpleNamespace(hp=100, attack=0, defense=0, ward=0, keys=(0, 1, 0, 0))
+        # hp_rate = 1000/50 = 20 HP/G, yellow key price 20 => 400 HP; blue stays 50.
+        self.assertGreater(key_prio(SimpleNamespace(state=y_state), ()),
+                           key_prio(SimpleNamespace(state=b_state), ()))
+
+        sol, _ = static_solver.solve_tower(tower, seconds=2, width=40)
+        self.assertIsNotNone(sol)
+        final, counts, minimum = tower.verify_records(tower.unpack_route(sol))
+        self.assertGreater(minimum, 0)
+        self.assertEqual(final.at, tower.exit_at)
+        self.assertEqual(counts["shop"], 1)
+
     def test_sparse_tables_match_dense_subtraction(self):
         values = [0] * 81
         values[1], values[32], values[33], values[80] = 0.1, 1e16, -1e16, 0.3

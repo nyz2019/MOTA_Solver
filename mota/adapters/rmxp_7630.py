@@ -1,4 +1,5 @@
 """General Adapter for 7630-family unpacked RMXP Magic Towers into StaticTowerIR."""
+from collections import Counter
 from pathlib import Path
 import re
 import zlib
@@ -1137,14 +1138,18 @@ def _pick_ce7_landing(dst_mid, dst_map, direction, use_alt_stair, cells):
     return candidates[0] if candidates else None
 
 
-def _uses_named_magic_trait(scripts):
-    """Recognize the Enemy_property script that reads magic from database names."""
-    signature = {
+def _detect_named_enemy_traits(scripts):
+    """Detect Enemy_property @p1/@p2 named traits implemented by the script."""
+    header = {
         "classEnemy_property",
         "@p1=$data_enemies[@enemyid].name.split(':')[1].to_i",
         "@p2=$data_enemies[@enemyid].name.split(':')[2].to_i",
-        "if@p1==64or@p2==64",
-        "@magicatk=@md*$game_variables[57]",
+    }
+    trait_sigs = {
+        8: {"if@p1==8or@p2==8", "@epdef=(@ma-$game_variables[54]).to_i"},
+        16: {"if@p1==16or@p2==16", "@first=$game_variables[55]"},
+        64: {"if@p1==64or@p2==64", "@magicatk=@md*$game_variables[57]"},
+        128: {"if@p1==128or@p2==128", "@turnatk=$data_enemies[@enemyid].eva"},
     }
     for row in scripts:
         if not isinstance(row, list) or len(row) < 3 or not row[2]:
@@ -1155,9 +1160,15 @@ def _uses_named_magic_trait(scripts):
             lines = script_source(row).splitlines()
         except (ValueError, zlib.error):
             continue
-        if signature <= {"".join(line.split("#", 1)[0].split()) for line in lines}:
-            return True
-    return False
+        stripped = {"".join(line.split("#", 1)[0].split()) for line in lines}
+        if header <= stripped:
+            return frozenset(code for code, sig in trait_sigs.items() if sig <= stripped)
+    return frozenset()
+
+
+def _uses_named_magic_trait(scripts):
+    """Compatibility helper reporting whether :64 named magic attack is active."""
+    return 64 in _detect_named_enemy_traits(scripts)
 
 
 def load_rmxp_7630(game_dir, objective="auto"):
@@ -1217,7 +1228,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
     solid_gap_val = int(vars_init.get(54, 1))
     first_val = int(vars_init.get(55, 1))
     magic_ratio_val = vars_init.get(57, 1)
-    uses_named_magic = _uses_named_magic_trait(scripts)
+    named_traits = _detect_named_enemy_traits(scripts)
+    unmodeled_named_traits = Counter()
 
     cells = set()
     portals = {}
@@ -1399,19 +1411,24 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     return ei is not None and ei < len(ranks) and ranks[ei] == 1
 
                 disp = string(getattr(en, "name", "")).strip()
-                if uses_named_magic:
+                trait_codes = set()
+                if named_traits:
                     # Enemy_property calls Ruby's to_i on only the first two fields after the name.
-                    has_magic = any(
-                        int(code[0]) == 64
-                        for field in disp.split(":", 3)[1:3]
-                        if (code := re.match(r"\s*[+-]?[0-9]+(?:_[0-9]+)*", field))
-                    )
-                else:
-                    has_magic = _has_trait("魔攻")
-                first = first_val if _has_trait("先攻") else 0
+                    for field in disp.split(":", 3)[1:3]:
+                        if code := re.match(r"\s*[+-]?[0-9]+(?:_[0-9]+)*", field):
+                            val_code = int(code[0])
+                            if val_code:
+                                trait_codes.add(val_code)
+                                if val_code not in (8, 16, 64, 128):
+                                    unmodeled_named_traits[val_code] += 1
+                has_solid = (8 in trait_codes) if 8 in named_traits else _has_trait("坚固")
+                has_first = (16 in trait_codes) if 16 in named_traits else _has_trait("先攻")
+                has_magic = (64 in trait_codes) if 64 in named_traits else _has_trait("魔攻")
+                has_multi = (128 in trait_codes) if 128 in named_traits else _has_trait("连击")
+                first = first_val if has_first else 0
                 magic = magic_ratio_val if has_magic else 0
-                hits = max(eva, 1) if _has_trait("连击") else 1
-                solid = solid_gap_val if _has_trait("坚固") else 0
+                hits = max(eva, 1) if has_multi else 1
+                solid = solid_gap_val if has_solid else 0
                 gold = int(ov.get("gold", getattr(en, "gold", 0)))
                 val = (maxhp, atk, pdef, exp, first, magic, hits, solid, gold)
 
@@ -1733,6 +1750,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
             resolved_objective = "reach_goal"
 
     audit["resolved_objective"] = resolved_objective
+    audit["unmodeled_named_traits"] = dict(sorted(unmodeled_named_traits.items()))
     if audit["ignored_equip_items"]:
         audit["ignored_equip_reason"] = "manual_equip_slot"
 

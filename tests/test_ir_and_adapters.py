@@ -162,6 +162,12 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
                 ("高级骑士", (0, 0, 1, 0)): 2,
                 ("魔王", (0, 0, 1, 0)): 1,
             }),
+            ("已知作者的魔塔/潜海的喀秋莎 - 单层魔塔四合一/这也是魔塔", {
+                ("十字:8", (0, 0, 1, 1)): 3,
+                ("死人:16", (1, 0, 1, 0)): 3,
+                ("魔人:64", (0, 1, 1, 0)): 3,
+                ("剑逼:128", (0, 0, 2, 0)): 3,
+            }),
         )
         for rel, expected in cases:
             with self.subTest(tower=rel):
@@ -176,10 +182,10 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
         standard_search = {"seconds": 8.0, "width": 300}
         cases = (
             ("已知作者的魔塔/641_6700417 - 雨", 16, standard_search),
-            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 819, standard_search),
-            # Magic damage kills the early route used by the shorter search.
-            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 1631,
-             {"seconds": 45.0, "width": 600, "enable_macros": True}),
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 723, {"seconds": 12.0, "width": 300}),
+            # Magic, first-strike, solid, and multi-hit traits apply true named damage.
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 1364,
+             {"seconds": 60.0, "width": 600, "enable_macros": True}),
         )
         for rel, expected_min_hp, search in cases:
             with self.subTest(tower=rel):
