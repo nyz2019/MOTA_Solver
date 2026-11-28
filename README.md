@@ -22,9 +22,11 @@ mota/
   adapters/        已审计的 LightQ、RMXP 7630 与 H5mota (mota-js) 转换器
   datasets/        玩家作品导入、训练数据构建与基准评测
   ir.py            静态地图、事件、商店及回放验算（Replay Oracle）
+  dynamic_ir.py    动态机制 IR v2（开关 / 主动道具 / 灼域 / 血池 / 技能冷却）与搜索
   static_solver.py 静态路线搜索（束搜索 / LNS / 健康检查与诊断）
   assistant.py     实时游玩辅助核心（局部规划 / 临界点雷达 / 商店 What-If / HTTP Sidecar）
   audit.py         制塔者审计工具（死锁 / 钥匙平衡 / 逃课路线检测）
+  bench.py         MOTA-Bench 标准化跨套件评测入口（PCG / Dynamic IR v2）
   corpus_screen.py RMXP 语料三阶段筛选管线
   h5_screen.py     H5mota 作品静态筛选与阻塞归因
   batch_bench.py   S0 与商店专项批量基准入口
@@ -81,19 +83,20 @@ docs/
 - [x] **合成数据集独立划分**已接入 `python3 -B -m mota.datasets generate-synthetic`，以 `split: "synthetic"` 导出经 Replay Oracle 验算的合成轨迹，与人类作品 `test` 集严格隔离。
 
 #### Phase 3：动态机制 IR v2 与高性能求解
-- [ ] **《星穹塔》动态机制闭环**在 IR 中扩展开关位、主动道具（罗盘/镜面跃迁）、暗墙与灼域等可搜索状态，逐项对照原版引擎。
+- [x] **动态机制 IR v2 基座**已实现 [dynamic_ir.py](mota/dynamic_ir.py)，支持开关位、机关门、主动道具（倍血/镜面跃迁）、灼域伤害、血池回复与主动技能冷却及独立回放验算。
+- [ ] **《星穹塔》全动态机制对接**将 [dynamic_ir.py](mota/dynamic_ir.py) 对接到《星穹塔》真实楼层适配器，逐项对照原版 Node.js 引擎。
 - [ ] **高性能求解内核**针对 `mota/static_solver.py` 的热路径（状态扩展、压缩图可达性与战损表）引入可选的 Rust (PyO3) 或 C 扩展加速，为大塔求解与亚秒级实时辅助提供算力支撑。
 - [ ] **学习引导搜索（Neural-Guided Search）**利用已验算的真实轨迹与美学合成塔轨迹，训练轻量图神经网络（GNN）价值/策略模型辅助束搜索与大商店塔规划。
 
 #### Phase 4：外置实时游玩辅助程序（终极形态）
-- [x] **实时局部求解引擎（Local-Horizon & What-If）**已实现 [assistant.py](mota/assistant.py)，支持任意中途状态限时规划下一步、临界点雷达、商店边际收益排序、死锁预警与本地 HTTP/JSON Sidecar（`--serve`）。
+- [x] **实时局部求解引擎（Local-Horizon & What-If）**已实现 [assistant.py](mota/assistant.py)，支持 PCG / H5mota（`--h5`）/ RMXP（`--rmxp`）加载，任意中途状态限时规划下一步、临界点雷达、商店边际收益排序、死锁预警与本地 HTTP/JSON Sidecar（`--serve`）。
 - [x] **H5mota 实时辅助 MVP**已提供浏览器端悬浮窗桥接脚本 [h5mota_bridge.js](tools/h5mota_bridge.js)，可直连本地 Companion 服务渲染实时推荐与临界点提示。
 - [ ] **现代桌面魔塔适配（以《绯红编年史》为标杆）**结合本地安装目录的数据/存档解析（通过环境变量 `MOTA_SCARLET_DIR` 读取，不将商业游戏资源提交进仓库）与无侵入截屏/OCR 兜底，逐步建模天赋、装备、技能冷却与血池等现代魔塔机制。
 
 #### Phase 5：生态工具与开放基准
-- [x] **制塔者审计工具（Designer Audit / Lint）**已实现 [audit.py](mota/audit.py)，支持自动检测静态健康问题、钥匙供需失衡、低策略深度及潜在逃课路线。
+- [x] **制塔者审计工具（Designer Audit / Lint）**已实现 [audit.py](mota/audit.py)，支持 PCG / H5mota / RMXP 塔的静态健康检查、钥匙供需失衡、低策略深度及潜在逃课路线检测。
 - [x] **交互式路线复盘可视化器**已实现零依赖静态页面 [route_visualizer.html](tools/route_visualizer.html)，支持载入 Replay Oracle JSON/JSONL 播放步骤、查看 HP 曲线与楼层足迹。
-- [ ] **标准化开放基准（MOTA-Bench）**统一静态塔、商店塔、H5 经典塔、动态机制塔与合成塔的评测口径与多目标模式（Max-HP / 最少步数 / 检查点可达性）。
+- [x] **标准化开放基准（MOTA-Bench）**已实现 [bench.py](mota/bench.py)，统一 PCG 合成套件与 Dynamic IR v2 套件的 JSON/Markdown 评测报告与反贪心差距统计。
 
 ## 分析自己的 RMXP 数据
 

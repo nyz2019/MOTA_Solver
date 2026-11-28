@@ -302,11 +302,29 @@ def make_companion_server(tower: StaticTowerIR, *, host="127.0.0.1", port=8765, 
     return ThreadingHTTPServer((host, port), CompanionHandler)
 
 
+def _load_tower_from_args(args):
+    if args.h5 is not None:
+        from .adapters.h5mota import load_h5mota
+        tower, _audit = load_h5mota(args.h5, objective=args.objective)
+        return tower
+    if args.rmxp is not None:
+        from .adapters.rmxp_7630 import load_rmxp_7630
+        tower, _audit = load_rmxp_7630(args.rmxp, objective=args.objective)
+        return tower
+    from .datasets.pcg import generate_tower
+    return generate_tower(args.seed, floors=args.floors, theme=args.theme)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo-pcg", action="store_true", help="Run live advisor demo on a generated PCG tower")
+    src = parser.add_mutually_exclusive_group()
+    src.add_argument("--demo-pcg", action="store_true", help="Run live advisor demo on a generated PCG tower")
+    src.add_argument("--h5", type=str, help="Path to an H5mota (mota-js) project directory")
+    src.add_argument("--rmxp", type=str, help="Path to an unpacked RMXP 7630 tower directory")
+    parser.add_argument("--objective", default="auto", choices=("auto", "reach_goal", "full_clear"))
     parser.add_argument("--theme", default="shop_tactical", help="PCG theme for --demo-pcg")
     parser.add_argument("--seed", type=int, default=102, help="PCG seed for --demo-pcg")
+    parser.add_argument("--floors", type=int, default=2, help="PCG floor count for --demo-pcg")
     parser.add_argument("--serve", action="store_true", help="Start local HTTP/JSON companion server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8765)
@@ -314,8 +332,7 @@ def main(argv=None):
     parser.add_argument("--width", type=int, default=150)
     args = parser.parse_args(argv)
 
-    from .datasets.pcg import generate_tower
-    tower = generate_tower(args.seed, floors=2, theme=args.theme)
+    tower = _load_tower_from_args(args)
 
     if args.serve:
         server = make_companion_server(tower, host=args.host, port=args.port, seconds=args.seconds, width=args.width)

@@ -114,15 +114,27 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--demo-pcg", action="store_true", help="Audit a generated PCG tower")
+    src = parser.add_mutually_exclusive_group()
+    src.add_argument("--demo-pcg", action="store_true", help="Audit a generated PCG tower")
+    src.add_argument("--h5", type=str, help="Path to an H5mota (mota-js) project directory")
+    src.add_argument("--rmxp", type=str, help="Path to an unpacked RMXP 7630 tower directory")
+    parser.add_argument("--objective", default="auto", choices=("auto", "reach_goal", "full_clear"))
     parser.add_argument("--theme", default="breakpoint")
     parser.add_argument("--seed", type=int, default=100)
+    parser.add_argument("--floors", type=int, default=2)
     parser.add_argument("--seconds", type=float, default=5.0)
     parser.add_argument("--width", type=int, default=200)
     args = parser.parse_args(argv)
 
-    from .datasets.pcg import generate_tower
-    tower = generate_tower(args.seed, floors=2, theme=args.theme)
+    if args.h5 is not None:
+        from .adapters.h5mota import load_h5mota
+        tower, _ = load_h5mota(args.h5, objective=args.objective)
+    elif args.rmxp is not None:
+        from .adapters.rmxp_7630 import load_rmxp_7630
+        tower, _ = load_rmxp_7630(args.rmxp, objective=args.objective)
+    else:
+        from .datasets.pcg import generate_tower
+        tower = generate_tower(args.seed, floors=args.floors, theme=args.theme)
     report = audit_tower(tower, seconds=args.seconds, width=args.width)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
