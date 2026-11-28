@@ -1,0 +1,675 @@
+import tempfile
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from unittest.mock import patch
+
+from mota.adapters import load_h5mota, screen_h5mota_project
+from mota.adapters.h5mota import _STANDARD_FUNCTIONS_SHA256, _STANDARD_PLUGIN_BODIES
+from mota.ir import UnsupportedTowerError
+from mota.static_solver import solve_tower
+
+
+OFFICIAL_INIT = (
+    "function () {\n\t\tthis._afterLoadResources = function () {\n"
+    "\t\t\t// 本函数将在所有资源加载完毕后，游戏开启前被执行\n\t\t}\n\t}"
+)
+
+
+# Official plugin spans from ckcz123/mota-js v2.10.3-release and v2.8-release.
+# Keep the original whitespace inside the function bodies.
+_V210_PLUGIN_BODIES = {
+    "init": OFFICIAL_INIT,
+    "drawLight": """function () {
+
+		// 绘制灯光/漆黑层效果。调用方式 core.plugin.drawLight(...)
+		// 【参数说明】
+		// name：必填，要绘制到的画布名；可以是一个系统画布，或者是个自定义画布；如果不存在则创建
+		// color：可选，只能是一个0~1之间的数，为不透明度的值。不填则默认为0.9。
+		// lights：可选，一个数组，定义了每个独立的灯光。
+		//        其中每一项是三元组 [x,y,r] x和y分别为该灯光的横纵坐标，r为该灯光的半径。
+		// lightDec：可选，0到1之间，光从多少百分比才开始衰减（在此范围内保持全亮），不设置默认为0。
+		//        比如lightDec为0.5代表，每个灯光部分内圈50%的范围全亮，50%以后才开始快速衰减。
+		// 【调用样例】
+		// core.plugin.drawLight('curtain'); // 在curtain层绘制全图不透明度0.9，等价于更改画面色调为[0,0,0,0.9]。
+		// core.plugin.drawLight('ui', 0.95, [[25,11,46]]); // 在ui层绘制全图不透明度0.95，其中在(25,11)点存在一个半径为46的灯光效果。
+		// core.plugin.drawLight('test', 0.2, [[25,11,46,0.1]]); // 创建一个test图层，不透明度0.2，其中在(25,11)点存在一个半径为46的灯光效果，灯光中心不透明度0.1。
+		// core.plugin.drawLight('test2', 0.9, [[25,11,46],[105,121,88],[301,221,106]]); // 创建test2图层，且存在三个灯光效果，分别是中心(25,11)半径46，中心(105,121)半径88，中心(301,221)半径106。
+		// core.plugin.drawLight('xxx', 0.3, [[25,11,46],[105,121,88,0.2]], 0.4); // 存在两个灯光效果，它们在内圈40%范围内保持全亮，40%后才开始衰减。
+		this.drawLight = function (name, color, lights, lightDec) {
+
+			// 清空色调层；也可以修改成其它层比如animate/weather层，或者用自己创建的canvas
+			var ctx = core.getContextByName(name);
+			if (ctx == null) {
+				if (typeof name == 'string')
+					ctx = core.createCanvas(name, 0, 0, core._PX_ || core.__PIXELS__, core._PY_ || core.__PIXELS__, 98);
+				else return;
+			}
+
+			ctx.mozImageSmoothingEnabled = false;
+			ctx.webkitImageSmoothingEnabled = false;
+			ctx.msImageSmoothingEnabled = false;
+			ctx.imageSmoothingEnabled = false;
+
+			core.clearMap(name);
+			// 绘制色调层，默认不透明度
+			if (color == null) color = 0.9;
+			ctx.fillStyle = "rgba(0,0,0," + color + ")";
+			ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+			lightDec = core.clamp(lightDec, 0, 1);
+
+			// 绘制每个灯光效果
+			ctx.globalCompositeOperation = 'destination-out';
+			lights.forEach(function (light) {
+				// 坐标，半径，中心不透明度
+				var x = light[0],
+					y = light[1],
+					r = light[2];
+				// 计算衰减距离
+				var decDistance = parseInt(r * lightDec);
+				// 正方形区域的直径和左上角坐标
+				var grd = ctx.createRadialGradient(x, y, decDistance, x, y, r);
+				grd.addColorStop(0, "rgba(0,0,0,1)");
+				grd.addColorStop(1, "rgba(0,0,0,0)");
+				ctx.beginPath();
+				ctx.fillStyle = grd;
+				ctx.arc(x, y, r, 0, 2 * Math.PI);
+				ctx.fill();
+			});
+			ctx.globalCompositeOperation = 'source-over';
+			// 可以在任何地方（如afterXXX或自定义脚本事件）调用函数，方法为  core.plugin.xxx();
+		}
+	}""",
+    "enemyLevel": """function () {
+		// 此插件将提供怪物手册中的怪物境界显示
+		// 使用此插件需要先给每个怪物定义境界，方法如下：
+		// 点击怪物的【配置表格】，找到“【怪物】相关的表格配置”，然后在【名称】仿照增加境界定义：
+		/*
+		 "level": {
+			  "_leaf": true,
+			  "_type": "textarea",
+			  "_string": true,
+			  "_data": "境界"
+		 },
+		 */
+		// 然后保存刷新，可以看到怪物的属性定义中出现了【境界】。再开启本插件即可。
+
+		// 是否开启本插件，默认禁用；将此改成 true 将启用本插件。
+		var __enable = false;
+		if (!__enable) return;
+
+		// 这里定义每个境界的显示颜色；可以写'red', '#RRGGBB' 或者[r,g,b,a]四元数组
+		var levelToColors = {
+			"萌新一阶": "red",
+			"萌新二阶": "#FF0000",
+			"萌新三阶": [255, 0, 0, 1],
+		};
+
+		// 复写 _drawBook_drawName
+		var originDrawBook = core.ui._drawBook_drawName;
+		core.ui._drawBook_drawName = function (index, enemy, top, left, width) {
+			// 如果没有境界，则直接调用原始代码绘制
+			if (!enemy.level) return originDrawBook.call(core.ui, index, enemy, top, left, width);
+			// 存在境界，则额外进行绘制
+			core.setTextAlign('ui', 'center');
+			if (enemy.specialText.length == 0) {
+				core.fillText('ui', enemy.name, left + width / 2,
+					top + 27, '#DDDDDD', this._buildFont(17, true));
+				core.fillText('ui', enemy.level, left + width / 2,
+					top + 51, core.arrayToRGBA(levelToColors[enemy.level] || '#DDDDDD'), this._buildFont(14, true));
+			} else {
+				core.fillText('ui', enemy.name, left + width / 2,
+					top + 20, '#DDDDDD', this._buildFont(17, true), width);
+				switch (enemy.specialText.length) {
+					case 1:
+						core.fillText('ui', enemy.specialText[0], left + width / 2,
+							top + 38, core.arrayToRGBA((enemy.specialColor || [])[0] || '#FF6A6A'),
+							this._buildFont(14, true), width);
+						break;
+					case 2:
+						// Step 1: 计算字体
+						var text = enemy.specialText[0] + "  " + enemy.specialText[1];
+						core.setFontForMaxWidth('ui', text, width, this._buildFont(14, true));
+						// Step 2: 计算总宽度
+						var totalWidth = core.calWidth('ui', text);
+						var leftWidth = core.calWidth('ui', enemy.specialText[0]);
+						var rightWidth = core.calWidth('ui', enemy.specialText[1]);
+						// Step 3: 绘制
+						core.fillText('ui', enemy.specialText[0], left + (width + leftWidth - totalWidth) / 2,
+							top + 38, core.arrayToRGBA((enemy.specialColor || [])[0] || '#FF6A6A'));
+						core.fillText('ui', enemy.specialText[1], left + (width + totalWidth - rightWidth) / 2,
+							top + 38, core.arrayToRGBA((enemy.specialColor || [])[1] || '#FF6A6A'));
+						break;
+					default:
+						core.fillText('ui', '多属性...', left + width / 2,
+							top + 38, '#FF6A6A', this._buildFont(14, true), width);
+				}
+				core.fillText('ui', enemy.level, left + width / 2,
+					top + 56, core.arrayToRGBA(levelToColors[enemy.level] || '#DDDDDD'), this._buildFont(14, true));
+			}
+		}
+
+		// 也可以复写其他的属性颜色如怪物攻防等，具体参见下面的例子的注释部分
+		core.ui._drawBook_drawRow1 = function (index, enemy, top, left, width, position) {
+			// 绘制第一行
+			core.setTextAlign('ui', 'left');
+			var b13 = this._buildFont(13, true),
+				f13 = this._buildFont(13, false);
+			var col1 = left,
+				col2 = left + width * 9 / 25,
+				col3 = left + width * 17 / 25;
+			core.fillText('ui', '生命', col1, position, '#DDDDDD', f13);
+			core.fillText('ui', core.formatBigNumber(enemy.hp || 0), col1 + 30, position, /*'red' */ null, b13);
+			core.fillText('ui', '攻击', col2, position, null, f13);
+			core.fillText('ui', core.formatBigNumber(enemy.atk || 0), col2 + 30, position, /* '#FF0000' */ null, b13);
+			core.fillText('ui', '防御', col3, position, null, f13);
+			core.fillText('ui', core.formatBigNumber(enemy.def || 0), col3 + 30, position, /* [255, 0, 0, 1] */ null, b13);
+		}
+	}""",
+}
+
+_V28_PLUGIN_BODIES = {
+    "init": """function () {
+
+	console.log("插件编写测试");
+
+	// 可以写一些直接执行的代码
+	// 在这里写的代码将会在【资源加载前】被执行，此时图片等资源尚未被加载。
+	// 请勿在这里对包括bgm，图片等资源进行操作。
+
+
+	this._afterLoadResources = function () {
+		// 本函数将在所有资源加载完毕后，游戏开启前被执行
+		// 可以在这个函数里面对资源进行一些操作，比如切分图片等。
+
+		// 这是一个将assets.png拆分成若干个32x32像素的小图片并保存的样例。
+		// var arr = core.splitImage("assets.png", 32, 32);
+		// for (var i = 0; i < arr.length; i++) {
+		//     core.material.images.images["asset"+i+".png"] = arr[i];
+		// }
+
+	}
+
+	// 可以在任何地方（如afterXXX或自定义脚本事件）调用函数，方法为 core.plugin.xxx();
+	// 从V2.6开始，插件中用this.XXX方式定义的函数也会被转发到core中，详见文档-脚本-函数的转发。
+}""",
+    "drawLight": """function () {
+
+	// 绘制灯光/漆黑层效果。调用方式 core.plugin.drawLight(...)
+	// 【参数说明】
+	// name：必填，要绘制到的画布名；可以是一个系统画布，或者是个自定义画布；如果不存在则创建
+	// color：可选，只能是一个0~1之间的数，为不透明度的值。不填则默认为0.9。
+	// lights：可选，一个数组，定义了每个独立的灯光。
+	//        其中每一项是三元组 [x,y,r] x和y分别为该灯光的横纵坐标，r为该灯光的半径。
+	// lightDec：可选，0到1之间，光从多少百分比才开始衰减（在此范围内保持全亮），不设置默认为0。
+	//        比如lightDec为0.5代表，每个灯光部分内圈50%的范围全亮，50%以后才开始快速衰减。
+	// 【调用样例】
+	// core.plugin.drawLight('curtain'); // 在curtain层绘制全图不透明度0.9，等价于更改画面色调为[0,0,0,0.9]。
+	// core.plugin.drawLight('ui', 0.95, [[25,11,46]]); // 在ui层绘制全图不透明度0.95，其中在(25,11)点存在一个半径为46的灯光效果。
+	// core.plugin.drawLight('test', 0.2, [[25,11,46,0.1]]); // 创建一个test图层，不透明度0.2，其中在(25,11)点存在一个半径为46的灯光效果，灯光中心不透明度0.1。
+	// core.plugin.drawLight('test2', 0.9, [[25,11,46],[105,121,88],[301,221,106]]); // 创建test2图层，且存在三个灯光效果，分别是中心(25,11)半径46，中心(105,121)半径88，中心(301,221)半径106。
+	// core.plugin.drawLight('xxx', 0.3, [[25,11,46],[105,121,88,0.2]], 0.4); // 存在两个灯光效果，它们在内圈40%范围内保持全亮，40%后才开始衰减。
+	this.drawLight = function (name, color, lights, lightDec) {
+
+		// 清空色调层；也可以修改成其它层比如animate/weather层，或者用自己创建的canvas
+		var ctx = core.getContextByName(name);
+		if (ctx == null) {
+			if (typeof name == 'string')
+				ctx = core.createCanvas(name, 0, 0, core.__PIXELS__, core.__PIXELS__, 98);
+			else return;
+		}
+
+		ctx.mozImageSmoothingEnabled = false;
+		ctx.webkitImageSmoothingEnabled = false;
+		ctx.msImageSmoothingEnabled = false;
+		ctx.imageSmoothingEnabled = false;
+
+		core.clearMap(name);
+		// 绘制色调层，默认不透明度
+		if (color == null) color = 0.9;
+		ctx.fillStyle = "rgba(0,0,0," + color + ")";
+		ctx.fillRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+
+		lightDec = core.clamp(lightDec, 0, 1);
+
+		// 绘制每个灯光效果
+		ctx.globalCompositeOperation = 'destination-out';
+		lights.forEach(function (light) {
+			// 坐标，半径，中心不透明度
+			var x = light[0],
+				y = light[1],
+				r = light[2];
+			// 计算衰减距离
+			var decDistance = parseInt(r * lightDec);
+			// 正方形区域的直径和左上角坐标
+			var grd = ctx.createRadialGradient(x, y, decDistance, x, y, r);
+			grd.addColorStop(0, "rgba(0,0,0,1)");
+			grd.addColorStop(1, "rgba(0,0,0,0)");
+			ctx.beginPath();
+			ctx.fillStyle = grd;
+			ctx.arc(x, y, r, 0, 2 * Math.PI);
+			ctx.fill();
+		});
+		ctx.globalCompositeOperation = 'source-over';
+		// 可以在任何地方（如afterXXX或自定义脚本事件）调用函数，方法为  core.plugin.xxx();
+	}
+}""",
+    "enemyLevel": """function () {
+	// 此插件将提供怪物手册中的怪物境界显示
+	// 使用此插件需要先给每个怪物定义境界，方法如下：
+	// 点击怪物的【配置表格】，找到“【怪物】相关的表格配置”，然后在【名称】仿照增加境界定义：
+	/*
+	 "level": {
+\t \t"_leaf": true,
+\t \t"_type": "textarea",
+\t \t"_string": true,
+\t \t"_data": "境界"
+	 },
+	 */
+	// 然后保存刷新，可以看到怪物的属性定义中出现了【境界】。再开启本插件即可。
+
+	// 是否开启本插件，默认禁用；将此改成 true 将启用本插件。
+	var __enable = false;
+	if (!__enable) return;
+
+	// 这里定义每个境界的显示颜色；可以写'red', '#RRGGBB' 或者[r,g,b,a]四元数组
+	var levelToColors = {
+		"萌新一阶": "red",
+		"萌新二阶": "#FF0000",
+		"萌新三阶": [255, 0, 0, 1],
+	};
+
+	// 复写 _drawBook_drawName
+	var originDrawBook = core.ui._drawBook_drawName;
+	core.ui._drawBook_drawName = function (index, enemy, top, left, width) {
+		// 如果没有境界，则直接调用原始代码绘制
+		if (!enemy.level) return originDrawBook.call(core.ui, index, enemy, top, left, width);
+		// 存在境界，则额外进行绘制
+		core.setTextAlign('ui', 'center');
+		if (enemy.specialText.length == 0) {
+			core.fillText('ui', enemy.name, left + width / 2,
+				top + 27, '#DDDDDD', this._buildFont(17, true));
+			core.fillText('ui', enemy.level, left + width / 2,
+				top + 51, core.arrayToRGBA(levelToColors[enemy.level] || '#DDDDDD'), this._buildFont(14, true));
+		} else {
+			core.fillText('ui', enemy.name, left + width / 2,
+				top + 20, '#DDDDDD', this._buildFont(17, true), width);
+			switch (enemy.specialText.length) {
+			case 1:
+				core.fillText('ui', enemy.specialText[0], left + width / 2,
+					top + 38, core.arrayToRGBA((enemy.specialColor || [])[0] || '#FF6A6A'),
+					this._buildFont(14, true), width);
+				break;
+			case 2:
+				// Step 1: 计算字体
+				var text = enemy.specialText[0] + "  " + enemy.specialText[1];
+				core.setFontForMaxWidth('ui', text, width, this._buildFont(14, true));
+				// Step 2: 计算总宽度
+				var totalWidth = core.calWidth('ui', text);
+				var leftWidth = core.calWidth('ui', enemy.specialText[0]);
+				var rightWidth = core.calWidth('ui', enemy.specialText[1]);
+				// Step 3: 绘制
+				core.fillText('ui', enemy.specialText[0], left + (width + leftWidth - totalWidth) / 2,
+					top + 38, core.arrayToRGBA((enemy.specialColor || [])[0] || '#FF6A6A'));
+				core.fillText('ui', enemy.specialText[1], left + (width + totalWidth - rightWidth) / 2,
+					top + 38, core.arrayToRGBA((enemy.specialColor || [])[1] || '#FF6A6A'));
+				break;
+			default:
+				core.fillText('ui', '多属性...', left + width / 2,
+					top + 38, '#FF6A6A', this._buildFont(14, true), width);
+			}
+			core.fillText('ui', enemy.level, left + width / 2,
+				top + 56, core.arrayToRGBA(levelToColors[enemy.level] || '#DDDDDD'), this._buildFont(14, true));
+		}
+	}
+
+	// 也可以复写其他的属性颜色如怪物攻防等，具体参见下面的例子的注释部分
+	core.ui._drawBook_drawRow1 = function (index, enemy, top, left, width, position) {
+		// 绘制第一行
+		core.setTextAlign('ui', 'left');
+		var b13 = this._buildFont(13, true),
+			f13 = this._buildFont(13, false);
+		var col1 = left,
+			col2 = left + width * 9 / 25,
+			col3 = left + width * 17 / 25;
+		core.fillText('ui', '生命', col1, position, '#DDDDDD', f13);
+		core.fillText('ui', core.formatBigNumber(enemy.hp || 0), col1 + 30, position, /*'red' */ null, b13);
+		core.fillText('ui', '攻击', col2, position, null, f13);
+		core.fillText('ui', core.formatBigNumber(enemy.atk || 0), col2 + 30, position, /* '#FF0000' */ null, b13);
+		core.fillText('ui', '防御', col3, position, null, f13);
+		core.fillText('ui', core.formatBigNumber(enemy.def || 0), col3 + 30, position, /* [255, 0, 0, 1] */ null, b13);
+	}
+
+
+}""",
+    "dynamicHp": """function () {
+	// 此插件允许人物血量动态进行变化
+	// 原作：Fux2（老黄鸡）
+
+	// 是否开启本插件，默认禁用；将此改成 true 将启用本插件。
+	var __enable = false;
+	if (!__enable) return;
+
+	var speed = 0.05; // 动态血量变化速度，越大越快。
+
+	var _currentHp = null;
+	var _lastStatus = null;
+	var _check = function () {
+		if (_lastStatus != core.status.hero) {
+			_lastStatus = core.status.hero;
+			_currentHp = core.status.hero.hp;
+		}
+	}
+
+	core.registerAnimationFrame('dynamicHp', true, function () {
+		_check();
+		if (core.status.hero.hp != _currentHp) {
+			var dis = (_currentHp - core.status.hero.hp) * speed;
+			if (Math.abs(dis) < 2) {
+				_currentHp = core.status.hero.hp;
+			} else {
+				_currentHp -= dis;
+			}
+			core.setStatusBarInnerHTML('hp', _currentHp);
+		}
+	});
+}""",
+}
+
+
+class H5motaAdapterTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.project = self.root / "project"
+        (self.project / "floors").mkdir(parents=True)
+        self.write("data.js", """
+            /* Template data */ var data_fixture = {
+              main: {floorIds: ['F1', 'F2']},
+              firstData: {
+                title: '合成塔 // URL https://example.test /* text */',
+                floorId: 'F1', // initial floor
+                hero: {loc: {x: 0, y: 0}, hp: 20, atk: 3, def: 2, mdef: 1,
+                       money: 1, exp: 2, items: {tools: {blueKey: 1}}},
+                startText: ['Math.random() appears in dialogue only'],
+              },
+              values: {redGem: 1, redPotion: 4,},
+            }; // trailing comment
+        """)
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '守卫', hp: 4, atk: 3, def: 0, money: 9, exp: 4,
+                    special: [1, 2, 4,]},
+            boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},
+        };""")
+        self.write("items.js", """var items_fixture = {
+            yellowKey: {cls: 'tools', name: '黄钥匙'},
+            blueKey: {cls: 'tools', name: '蓝钥匙'},
+            redGem: {cls: 'items', name: '红宝石',
+                     itemEffect: 'core.status.hero.atk += core.values.redGem * core.status.thisMap.ratio'},
+            redPotion: {cls: 'items', name: '红血瓶'},
+        };""")
+        self.write("maps.js", """var maps_fixture = {
+            1: {cls: 'terrains', id: 'yellowWall'},
+            21: {cls: 'items', id: 'yellowKey'},
+            27: {cls: 'items', id: 'redPotion'},
+            31: {cls: 'items', id: 'redGem'},
+            81: {cls: 'animates', id: 'yellowDoor', trigger: 'openDoor',
+                 doorInfo: {keys: {yellowKey: 1}}},
+            87: {cls: 'terrains', id: 'upFloor', canPass: true},
+            88: {cls: 'terrains', id: 'downFloor', canPass: true},
+            101: {cls: 'npcs', id: 'moneyShop'},
+            201: {cls: 'enemys', id: 'slime'},
+            202: {cls: 'enemys', id: 'boss'},
+        };""")
+        self.write("floors/F1.js", """main.floors.F1 = {
+            floorId: 'F1', width: 7, height: 2, ratio: 2,
+            map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],
+            events: {'5,1': [{type: 'choices', choices: [{
+                text: '攻击+4', need: 'status:money >= 10', action: [
+                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},
+                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},
+                ],
+            }]}]},
+            changeFloor: {'6,0': {floorId: ':next', stair: 'downFloor'}},
+        };""")
+        self.write("floors/F2.js", """main.floors['F2'] = {
+            floorId: 'F2', width: 2, height: 1, map: [[88, 202]],
+            changeFloor: {'0,0': {floorId: 'F1', loc: [6,0]}},
+            afterBattle: {'1,0': ['胜利！', {type: 'win'}]},
+        };""")
+        self.write("events.js", "var events_fixture = {commonEvent: {}};")
+        self.write("plugins.js", "var plugins_fixture = {init: function () { /* no-op */ },};")
+
+    def write(self, name, source):
+        (self.project / name).write_text(source, encoding="utf-8")
+
+    def edit(self, name, old, new):
+        source = (self.project / name).read_text(encoding="utf-8")
+        self.assertIn(old, source)
+        self.write(name, source.replace(old, new, 1))
+
+    def assert_unsupported(self, reason):
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S2_gimmick_or_unsupported", audit)
+        self.assertRegex(" ".join(audit["gimmick_reasons"]), reason)
+        with self.assertRaisesRegex(UnsupportedTowerError, reason):
+            load_h5mota(self.root)
+
+    def test_screens_loads_solves_and_verifies(self):
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S1_classic_static", audit)
+        self.assertEqual((audit["playable_maps"], audit["monsters_total"], audit["shops_count"]), (2, 2, 1))
+        self.assertEqual((audit["keys_total"], audit["doors_total"], audit["gems_count"], audit["potions_count"]), (1, 1, 1, 1))
+        self.assertTrue(audit["has_ending"])
+        tower = load_h5mota(self.project)
+        self.assertEqual(tower.initial.keys, (0, 1, 0, 0))
+        self.assertEqual((tower.initial.gold, tower.initial.xp, tower.initial.ward), (1, 2, 1))
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        records = list(tower.replay(solution))
+        final, counts, lowest = tower.verify_records(records)
+        self.assertEqual(final, solution.state)
+        self.assertEqual(counts, {"monster": 2, "stat": 1, "shop": 1})
+        self.assertEqual((final.hp, final.attack, final.gold, final.xp, lowest), (10, 9, 0, 6, 10))
+        self.assertIn("魔王", [event.name for event in tower.events])
+
+    def test_linear_experience_shop_counter_uses_initial_flag(self):
+        self.edit("data.js", "money: 1, exp: 2,", "money: 1, exp: 15, flags: {buys: 1},")
+        self.edit("floors/F1.js", "status:money >= 10", "status:exp >= 3 + 2 * flag:buys")
+        self.edit("floors/F1.js", "name: 'status:money', operator: '-=', value: '10'",
+                  "name: 'status:exp', operator: '-=', value: '3+flag:buys*2'")
+        self.edit("floors/F1.js", "{type: 'setValue', name: 'status:atk'",
+                  "{type: 'setValue', name: 'flag:buys', operator: '+=', value: '1'},\n"
+                  "{type: 'setValue', name: 'status:atk'")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S1_classic_static", audit)
+        tower = load_h5mota(self.root)
+        shop, = tower.shops
+        self.assertEqual((shop.currency, shop.pricing), ("xp", ("linear", 3, 2)))
+        self.assertEqual(shop.price(0, tower.initial.shop_counts), 5)
+        next_state = tower.resolve_shop(tower.initial, 0, 0, tower.initial.at)
+        self.assertEqual((next_state.xp, shop.price(0, next_state.shop_counts)), (10, 7))
+
+    def test_explicit_objective_and_s0_without_a_shop(self):
+        self.edit("floors/F1.js", "type: 'choices'", "type: 'comment'")
+        self.edit("floors/F2.js", "{type: 'win'}", "{type: 'comment'}")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S0_pure_static", audit)
+        self.assertFalse(audit["has_ending"])
+        with self.assertRaisesRegex(UnsupportedTowerError, "objective"):
+            load_h5mota(self.root)
+        tower = load_h5mota(self.root, objective=("F1", 5, 0))
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        self.assertEqual(tower.verify_records(list(tower.replay(solution)))[0].at, tower.exit_at)
+
+    def test_rejects_nonempty_plugin(self):
+        self.write("plugins.js", "var plugins_fixture = {init: function () { core.setFlag('mode', 1); }};")
+        self.assert_unsupported(r"plugins\.js")
+
+    def test_accepts_official_plugin_versions_across_newlines_and_bom(self):
+        # The second V2.8 drawLight fingerprint differs by one character in a comment.
+        alternate = {
+            **_V28_PLUGIN_BODIES,
+            "drawLight": _V28_PLUGIN_BODIES["drawLight"].replace("，40%后", "，且40%后"),
+        }
+        for version, bodies in (
+            ("2.10.3", _V210_PLUGIN_BODIES),
+            ("2.8", _V28_PLUGIN_BODIES),
+            ("2.8 alternate drawLight", alternate),
+        ):
+            entries = ",\n".join(f'"{name}": {body}' for name, body in bodies.items())
+            script = f"/* prefix */ var plugins_fixture = {{ {entries}, spare: null }};"
+            for newline in ("\n", "\r\n", "\r"):
+                for encoding in ("utf-8", "utf-8-sig"):
+                    with self.subTest(version=version, newline=newline, encoding=encoding):
+                        path = self.project / "plugins.js"
+                        path.write_bytes(script.replace("\n", newline).encode(encoding))
+                        audit = screen_h5mota_project(self.root)
+                        self.assertEqual(audit["tier"], "S1_classic_static", audit["gimmick_reasons"])
+
+    def test_rejects_modified_reused_or_invoked_v28_plugin_body(self):
+        body = _V28_PLUGIN_BODIES["dynamicHp"]
+        for entry, reason in (
+            (f"dynamicHp: {body.replace('0.05', '0.06')}", r"unrecognized body for plugin 'dynamicHp'"),
+            (f"drawLight: {body}", r"unrecognized body for plugin 'drawLight'"),
+            (f"dynamicHp: {body}()", r"parse_error:plugins\.js"),
+        ):
+            with self.subTest(reason=reason):
+                self.write("plugins.js", f"var plugins_fixture = {{{entry}}};")
+                self.assert_unsupported(reason)
+
+    def test_rejects_unrecognized_plugin_keys_and_modified_approved_body(self):
+        for body in (
+            f"drawLight: {OFFICIAL_INIT}",
+            f"init: {OFFICIAL_INIT.replace('this._afterLoadResources', 'core.getDamageInfo')}",
+            "unknown: function () {}",
+            "statusBar: function () { core.ui.updateStatusBar = function () {}; }",
+            "override: function () { core.enemys.getDamageInfo = function () {}; }",
+            "checkBlock: function () { return Math.random(); }",
+        ):
+            with self.subTest(body=body):
+                self.write("plugins.js", f"var plugins_fixture = {{{body}}};")
+                self.assert_unsupported(r"plugins\.js")
+
+    def test_rejects_plugins_outside_single_object_grammar(self):
+        for script in (
+            "",
+            "var plugins_fixture = {init: null, 'init': null};",
+            r"var plugins_fixture = {init: null, '\u0069nit': null};",
+            "var plugins_fixture = {['init']: null};",
+            "var plugins_fixture = {...source};",
+            "var plugins_fixture = {__proto__: null};",
+            "var plugins_fixture = {}; core.setFlag('x', 1);",
+            "var plugins_fixture = {}; // comment\u2028core.setFlag('x', 1);",
+        ):
+            with self.subTest(script=script):
+                self.write("plugins.js", script)
+                self.assert_unsupported(r"parse_error:plugins\.js")
+
+    def test_accepts_v28_default_functions_fingerprint(self):
+        digest = "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75"
+        self.assertIn(digest, _STANDARD_FUNCTIONS_SHA256)
+        self.write("functions.js", "var functions_fixture = {enemys: {getDamageInfo: function () {}}};")
+        with patch("mota.adapters.h5mota.functions_digest", return_value=digest):
+            self.assertEqual(screen_h5mota_project(self.root)["tier"], "S1_classic_static")
+            self.assertEqual(load_h5mota(self.root).metadata["engine"], "h5mota")
+
+    def setup_open_shop(self, *, visited=False, quick=False, currency="money"):
+        # The project has a shop entry. Stub its exact approved fingerprint offline.
+        body = "function () { this.openShop = function () {}; }"
+        plugin = len(body), sha256(body.encode()).hexdigest()
+        patcher = patch.dict(_STANDARD_PLUGIN_BODIES, {"shop": (plugin,)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.write("plugins.js", f"var plugins_fixture = {{shop: {body}}};")
+        self.edit("data.js", "floorId: 'F1', // initial floor", """floorId: 'F1',
+          shops: [{id: 'statShop', mustEnable: true, choices: [{
+            text: '攻击+4', need: 'status:CURRENCY >= PRICE', action: [
+              {type: 'setValue', name: 'status:CURRENCY', operator: '-=', value: 'PRICE'},
+              {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},
+            ],
+          }]}],""".replace("CURRENCY", currency).replace("PRICE", "6" if currency == "exp" else "10"))
+        if visited:
+            self.edit("data.js", "money: 1, exp: 2,", "money: 1, exp: 2, flags: {__shops__: {statShop: {visited: true}}},")
+        for floor in ("F1", "F2"):
+            self.edit(f"floors/{floor}.js", "height:", f"canUseQuickShop: {str(quick).lower()}, height:")
+        source = (self.project / "floors/F1.js").read_text(encoding="utf-8")
+        start, end = source.index("events:"), source.index("changeFloor:")
+        self.write("floors/F1.js", source[:start] + "events: {'5,1': [{type: 'openShop', id: 'statShop', open: true}]},\n" + source[end:])
+
+    def test_open_shop_with_quick_shopping_disabled_solves_and_replays(self):
+        self.setup_open_shop()
+        tower = load_h5mota(self.root)
+        shop, = tower.shops
+        self.assertEqual((shop.remote, shop.at), (False, (1, 5, 1)))
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        final, counts, lowest = tower.verify_records(list(tower.replay(solution)))
+        self.assertEqual((final.hp, counts["shop"], lowest), (10, 1, 10))
+
+    def test_open_shop_already_enabled_is_one_remote_experience_shop(self):
+        self.setup_open_shop(visited=True, quick=True, currency="exp")
+        tower = load_h5mota(self.root)
+        shop, = tower.shops
+        self.assertEqual((shop.remote, shop.currency), (True, "xp"))
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        final, counts, _ = tower.verify_records(list(tower.replay(solution)))
+        self.assertEqual((final.xp, counts["shop"]), (0, 1))
+
+    def test_rejects_open_shop_that_adds_remote_permission_or_has_mixed_floor_permissions(self):
+        self.setup_open_shop(quick=True)
+        self.assert_unsupported("dynamically unlocks quick shopping")
+        self.edit("data.js", "money: 1, exp: 2,", "money: 1, exp: 2, flags: {__shops__: {statShop: {visited: true}}},")
+        self.edit("floors/F2.js", "canUseQuickShop: true", "canUseQuickShop: false")
+        self.assert_unsupported("availability varies by floor")
+
+    def test_open_shop_rejects_key_trading_level_up_and_multiple_counters(self):
+        self.setup_open_shop()
+        data = (self.project / "data.js").read_text(encoding="utf-8")
+        effect = "name: 'status:atk', operator: '+=', value: '4'"
+        for name, new, reason in (
+            ("keys", "name: 'item:yellowKey', operator: '+=', value: '1'", "key trading"),
+            ("level", "name: 'status:lv', operator: '+=', value: '1'", "status:lv"),
+            ("counters", "name: 'flag:one', operator: '+=', value: '1'}, "
+             "{type: 'setValue', name: 'flag:two', operator: '+=', value: '1'", "flag:two"),
+        ):
+            with self.subTest(mode=name):
+                self.write("data.js", data.replace(effect, new, 1))
+                self.assert_unsupported(reason)
+
+    def test_rejects_custom_combat_hook(self):
+        self.write("functions.js", "var functions_fixture = {enemys: {getDamageInfo: function () { return 0; }}};")
+        self.assert_unsupported("getDamageInfo")
+
+    def test_accepts_standard_functions_but_rejects_a_changed_combat_formula(self):
+        source = (
+            "var functions_fixture = {\n"
+            "  enemys: {getDamageInfo: function () { return {damage: 7}; }},\n"
+            "  events: {changingFloor: function () { playMusic(Math.random()); }},\n"
+            "};"
+        )
+        digest = sha256(source.encode("utf-8")).hexdigest()
+        path = self.project / "functions.js"
+        path.write_bytes((source.replace("\n", "\r\n") + "\r\n").encode("utf-8-sig"))
+        with patch("mota.adapters.h5mota._STANDARD_FUNCTIONS_SHA256", {digest}):
+            audit = screen_h5mota_project(self.root)
+            self.assertEqual(audit["tier"], "S1_classic_static", audit)
+            self.assertFalse(audit["has_combat_rng"])
+            self.assertEqual(load_h5mota(self.root).metadata["engine"], "h5mota")
+            self.edit("functions.js", "damage: 7", "damage: 0")
+            self.assert_unsupported("getDamageInfo")
+
+    def test_rejects_rng_in_event(self):
+        self.edit("floors/F2.js", "{type: 'win'}", "{type: 'function', function: 'function(){ Math /* RNG */ . random(); }'}")
+        self.assert_unsupported("rng")
+
+    def test_rejects_dynamic_event_and_unsupported_monster_special(self):
+        self.edit("floors/F2.js", "{type: 'win'}", "{type: 'hide'}")
+        self.assert_unsupported("hide")
+        self.edit("floors/F2.js", "{type: 'hide'}", "{type: 'win'}")
+        self.edit("enemys.js", "[1, 2, 4,]", "[12]")
+        self.assert_unsupported("special.*12")

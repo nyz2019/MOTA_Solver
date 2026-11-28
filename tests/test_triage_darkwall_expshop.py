@@ -1,0 +1,712 @@
+from contextlib import ExitStack
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+import zlib
+
+from mota import static_solver
+from mota.adapters import load_rmxp_7630
+from mota.batch_bench import (
+    _evaluate_rmxp_tower, _format_shop_buys, _render_report, _render_shop_report, _tower_fingerprint,
+)
+from mota.corpus_screen import (
+    _detect_custom_combat_formula,
+    _detect_nonstandard_gimmick,
+    screen_rmxp_tower,
+)
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
+from mota.lightq_sample import Node
+from mota.paths import resolve_corpus_root
+from mota.rgss import Table, load
+
+
+CORPUS_ROOT = resolve_corpus_root()
+KNOWN = Path("已知作者的魔塔")
+UNKNOWN = Path("未知作者的魔塔")
+XIAOMING = KNOWN / "挖出兔宝宝 - 拯救小明"
+SHENYIN = KNOWN / "结界卫兵 - 结界卫兵拯救神隐之风"
+POND = KNOWN / "数码宝贝51 - 魔塔水潭"
+DEMON = KNOWN / "herbsmog - 魔塔——恶魔刀锋10层测试版"
+LIMIT = KNOWN / "凌波·骑士 - 魔塔——极限10层版"
+MAZE = UNKNOWN / "魔界迷踪1.1"
+DISCONNECTED = UNKNOWN / "超简单魔塔6"
+HUNT = KNOWN / "笑傲魔塔 - 狩猎：百怪之塔"
+SMALL = UNKNOWN / "小塔"
+LEVEL_POINT_TOWERS = (
+    (UNKNOWN / "小亮闯魔塔", 4),
+    (UNKNOWN / "逃出魔塔", 9),
+    (UNKNOWN / "AA魔塔10层正式版", 8),
+)
+P1_TOWERS = (
+    (KNOWN / "641_6700417 - 勇士中毒死了", "death_disabled_on_combat"),
+    (UNKNOWN / "死塔", "forced_death_objective"),
+    (UNKNOWN / "魔塔——DJ", "unfinished_top_floor"),
+)
+
+
+def _at(x, y=0):
+    return 1, x, y
+
+
+def _tower(events, cells, *, gold=0, xp=0, shops=()):
+    return StaticTowerIR(
+        "synthetic", cells, {}, events,
+        IRState(_at(0), 100, 5, 0, 0, xp, 0, (0, 0, 0, 0), 0, gold=gold),
+        events[-1].at, _at(99), shops=shops,
+    )
+
+
+def _monster(eid, at, *, attack=1, defense=0, xp=0, gold=0):
+    return EventIR(eid, at, "monster", (10, attack, defense, xp, 0, False, 1, 0, gold),
+                   "怪物001", "绿头怪")
+
+
+def _toll_tower(gold=0, farming=False):
+    toll = EventIR(1, _at(1), "toll", 10, "付费门")
+    goal = EventIR(3, _at(3), "goal", False, "终点")
+    events = [_monster(2, _at(0, 1), gold=10)] if farming else []
+    return _tower([toll, *events, goal], {_at(0), _at(1), _at(2)}, gold=gold)
+
+
+def _script(title, source):
+    return [1, title.encode(), zlib.compress(source.encode())]
+
+
+def _cmd(code, *params, indent=0):
+    return SimpleNamespace(code=code, parameters=list(params), indent=indent)
+
+
+def _event(x, *cmds, name="", trigger=0):
+    page = SimpleNamespace(
+        list=cmds, move_type=0, trigger=trigger, through=False,
+        graphic=SimpleNamespace(tile_id=0, character_name=b"item"),
+        condition=SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                  variable_valid=False, self_switch_valid=False),
+    )
+    return SimpleNamespace(x=x, y=0, name=name, pages=[page])
+
+
+def _rmxp_fixture(*, start=(), floor=(), top=None, extra=None, common=None, overlay=0):
+    def map_data(events, upper_tile=0):
+        tiles = Table((12, 1, 3), (384,) * 12 + (upper_tile,) + (0,) * 23)
+        return SimpleNamespace(width=12, height=1, tileset_id=0, data=tiles,
+                               events=dict(enumerate(events, 1)))
+
+    ce = [None] * 18
+    for cid, commands in (common or {}).items():
+        ce[cid] = SimpleNamespace(name="", list=commands)
+    names = {2: "开始地图", 4: "1:1"}
+    db = {
+        "system.rxdata": SimpleNamespace(start_map_id=2, elements=[]),
+        "commonevents.rxdata": ce,
+        "enemies.rxdata": [None, SimpleNamespace(name="守卫", maxhp=5, atk=1)],
+        "items.rxdata": [None, SimpleNamespace(name="黄钥匙"), None, None,
+                         SimpleNamespace(name="手册")],
+        "tilesets.rxdata": [None],
+        "map002.rxdata": map_data([_event(0, *start, _cmd(201, 0, 4, 0, 0))]),
+        "map004.rxdata": map_data([_event(11, _cmd(117, 1), name="怪物001"), *floor]),
+    }
+    if top is not None:
+        names[5] = "1:2"
+        db["map005.rxdata"] = map_data(top, overlay)
+    if extra is not None:
+        names[8] = "备用"
+        db["map008.rxdata"] = map_data(extra)
+    db["mapinfos.rxdata"] = {mid: SimpleNamespace(name=name) for mid, name in names.items()}
+    return db
+
+
+def _fixture_loader(db):
+    def files(directory):
+        return {name: name for name in db} if Path(directory).name == "Data" else {"data": Path("Data")}
+
+    stack = ExitStack()
+    for module in ("mota.corpus_screen", "mota.adapters.rmxp_7630"):
+        stack.enter_context(patch(f"{module}._resolve_case_map", files))
+        stack.enter_context(patch(f"{module}.load", db.__getitem__))
+    return stack
+
+
+class RmxpCommandTriageTests(unittest.TestCase):
+    def test_named_magic_uses_enemy_property_script_and_first_two_fields(self):
+        source = """class Enemy_property
+  def cal_enemy
+    @p1=$data_enemies[@enemyid].name.split(':')[1].to_i
+    @p2=$data_enemies[@enemyid].name.split(':')[2].to_i
+    if @p1==64 or @p2==64 # magic attack
+      @magicatk=@md*$game_variables[57]
+    end
+  end
+end
+"""
+        cases = (
+            ("法师:64", 3, 0.5),
+            ("水银法师:64:512", 3, 0.5),
+            ("组合:512:64", 3, 0.5),
+            ("编号:640", 3, 0),
+            ("杂项:16:512:64", 3, 0),
+            ("守卫", 1, 0),
+        )
+        floor = [_event(i, _cmd(117, 1), name=f"怪物{i:03d}") for i in range(1, len(cases) + 1)]
+        db = _rmxp_fixture(start=[_cmd(355, "$game_variables[57] = 0.5")], floor=floor)
+        db["system.rxdata"].elements = ["", "魔攻", "先攻", "连击", "坚固"]
+        db["enemies.rxdata"] = [None, *(
+            SimpleNamespace(name=name, maxhp=5, atk=1, eva=3,
+                            element_ranks=Table((5, 1, 1), (0, rank, 1, 1, 1)))
+            for name, rank, _ in cases
+        )]
+
+        for uses_name, script in ((True, source), (False, "# different combat script")):
+            with self.subTest(uses_name=uses_name):
+                db["scripts.rxdata"] = [_script("■enemy property", script)]
+                with _fixture_loader(db):
+                    ir, _ = load_rmxp_7630("synthetic")
+                actual = {e.display_name: e.value[4:8] for e in ir.events if e.kind == "monster"}
+                expected = {name: (1, magic if uses_name else (0.5 if rank == 1 else 0), 3, 1)
+                            for name, rank, magic in cases}
+                self.assertEqual(actual, expected)
+
+    def test_named_core_traits_and_unmodeled_audit(self):
+        source = """class Enemy_property
+  def cal_enemy
+    @p1=$data_enemies[@enemyid].name.split(':')[1].to_i
+    @p2=$data_enemies[@enemyid].name.split(':')[2].to_i
+    if @p1==8 or @p2==8
+      @epdef=(@ma-$game_variables[54]).to_i
+    end
+    if @p1==16 or @p2==16
+      @first=$game_variables[55]
+    end
+    if @p1==64 or @p2==64
+      @magicatk=@md*$game_variables[57]
+    end
+    if @p1==128 or @p2==128
+      @turnatk=$data_enemies[@enemyid].eva
+    end
+  end
+end
+"""
+        cases = (
+            ("坚固怪:8", 0, 0, 1, 1),
+            ("先攻怪:16", 1, 0, 1, 0),
+            ("魔攻怪:64", 0, 0.5, 1, 0),
+            ("连击怪:128", 0, 0, 3, 0),
+            ("双特怪:16:128", 1, 0, 3, 0),
+            ("爆击法:64:512", 0, 0.5, 1, 0),
+        )
+        floor = [_event(i, _cmd(117, 1), name=f"怪物{i:03d}") for i in range(1, len(cases) + 1)]
+        db = _rmxp_fixture(start=[_cmd(355, "$game_variables[57] = 0.5")], floor=floor)
+        db["system.rxdata"].elements = ["", "魔攻", "先攻", "连击", "坚固"]
+        db["scripts.rxdata"] = [_script("■enemy property", source)]
+        db["enemies.rxdata"] = [None, *(
+            SimpleNamespace(name=name, maxhp=5, atk=1, eva=3,
+                            element_ranks=Table((5, 1, 1), (0, 3, 3, 3, 3)))
+            for name, *_ in cases
+        )]
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        actual = {e.display_name: e.value[4:8] for e in ir.events if e.kind == "monster"}
+        expected = {name: tuple(tup) for name, *tup in cases}
+        self.assertEqual(actual, expected)
+        self.assertEqual(audit["unmodeled_named_traits"], {512: 1})
+
+    def _assert_p1(self, db, reason):
+        with _fixture_loader(db):
+            rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
+            self.assertIsNone(rec["parse_error"])
+            self.assertEqual(rec["nonstandard_gimmick"], reason)
+            if reason:
+                self.assertEqual(rec["tier"], "S2_gimmick_or_unsupported")
+                self.assertIn(f"nonstandard_gimmick:{reason}", rec["tier_reasons"])
+                with self.assertRaisesRegex(UnsupportedTowerError, reason):
+                    load_rmxp_7630("synthetic")
+            else:
+                self.assertTrue(load_rmxp_7630("synthetic")[0].events)
+
+    def test_battle_loss_call_and_ce12_true_branch(self):
+        guard = _cmd(111, 1, 19, 0, 2, 0)
+        end = _cmd(354, indent=1)
+        close = _cmd(412)
+        loss = (_cmd(122, 19, 19, 0, 0, 1), _cmd(117, 12))
+        for ce12, combat, reason in (
+            ((guard, end, close), loss, "death_disabled_on_combat"),
+            ((guard, end, close, _cmd(353)), loss, None),
+            ((guard, end, _cmd(411), end, close), loss, None),
+            ((guard, end, close, _cmd(111, 1, 19, 0, 1, 0), close), loss, None),
+            ((guard, end, close), (_cmd(117, 12), loss[0]), None),
+            ((guard, end, close), (loss[0], _cmd(122, 19, 19, 0, 0, 2), loss[1]), None),
+        ):
+            with self.subTest(ce12=ce12, combat=combat):
+                self._assert_p1(_rmxp_fixture(common={1: [_cmd(117, 2)], 2: combat, 12: ce12}), reason)
+
+    def test_forced_death_requires_battle_then_ending_on_same_page(self):
+        battle = _cmd(117, 1)
+        choice = _cmd(101, "赢或输都是死！")
+        ending = (_cmd(101, "结局MAX："), _cmd(401, "勇士死喽。"), _cmd(354))
+        split = _event(3, battle, choice, name="怪物001")
+        split.pages.extend(_event(3, *ending).pages)
+        for event, reason in (
+            (_event(3, battle, choice, *ending, name="怪物001"), "forced_death_objective"),
+            (_event(3, battle, *ending, name="怪物001"), None),
+            (_event(3, battle, choice, ending[-1], name="怪物001"), None),
+            (_event(3, choice, *ending, battle, name="怪物001"), None),
+            (split, None),
+        ):
+            with self.subTest(event=event):
+                self._assert_p1(_rmxp_fixture(floor=[event]), reason)
+
+    def test_unfinished_floor_requires_blank_template_and_missing_ending(self):
+        up = _event(1, _cmd(121, 2, 2, 1), _cmd(117, 7), name="上楼")
+        down = _event(2, _cmd(121, 2, 2, 0), _cmd(117, 7), name="下楼")
+        top = [up, down, _event(3, _cmd(117, 17), trigger=4),
+               _event(4, _cmd(241), _cmd(116), trigger=3)]
+        self._assert_p1(_rmxp_fixture(floor=[up], top=top), "unfinished_top_floor")
+        for kwargs in (
+            {"top": [*top, _event(5, _cmd(126, 1, 0, 0, 1))]},
+            {"top": top[1:]},
+            {"overlay": 385},
+            {"extra": [_event(5, _cmd(353))]},
+            {"start": [_cmd(117, 12)]},
+            {"floor": [up, _event(5, _cmd(101, "恭喜通关！"))]},
+        ):
+            with self.subTest(kwargs=kwargs):
+                self._assert_p1(_rmxp_fixture(**({"floor": [up], "top": top} | kwargs)), None)
+
+    def test_ce11_modes_in_start_shop_map_and_screen(self):
+        def call(iid, category):
+            return (_cmd(122, 20, 20, 0, 0, iid), _cmd(122, 78, 78, 0, 0, category),
+                    _cmd(117, 11))
+
+        category = [
+            cmd for index, kind in enumerate(("item", "weapon", "armor"), 1)
+            for cmd in (_cmd(111, 1, 78, 0, index, 0),
+                        _cmd(355, f"$game_party.gain_{kind}($game_variables[20],", indent=1),
+                        _cmd(655, " +1)", indent=1), _cmd(412))
+        ]
+        explicit = _cmd(126, 1, 0, 0, 5)
+        rewards = (*call(1, 1), *call(1, 2), *call(1, 3), explicit)
+        for ce11, yellow, ignored in (
+            (category, (1, 0, 0, 5), 7),
+            ([_cmd(355, "$game_party.gain_item($game_variables[20], 1)")], (1, 1, 1, 5), 0),
+            ([_cmd(108, "$game_party.gain_item($game_variables[20], +1)")], (0, 0, 0, 5), 0),
+        ):
+            with self.subTest(ce11=ce11):
+                shop = _event(6, _cmd(102, ["购买"], 0), _cmd(402, 0),
+                              _cmd(125, 1, 0, 1, indent=1),
+                              *(_cmd(c.code, *c.parameters, indent=1) for c in rewards), _cmd(404),
+                              name="商店")
+                floor = [
+                    _event(1, *call(1, 1)), _event(2, *call(1, 2), name="黄钥匙"),
+                    _event(3, *call(1, 3)), _event(4, explicit),
+                    _event(5, *call(4, 2)), shop,
+                ]
+                db = _rmxp_fixture(start=rewards, floor=floor, common={11: ce11})
+                with _fixture_loader(db):
+                    ir, audit = load_rmxp_7630("synthetic")
+                    rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
+                self.assertEqual(ir.initial.keys, (sum(yellow), 0, 0, 0))
+                self.assertEqual({e.at[1]: e.value for e in ir.events if e.kind == "key"},
+                                 {x: (0, q) for x, q in enumerate(yellow, 1) if q})
+                self.assertEqual(ir.shops[0].options[0].keys, ((0, sum(yellow)),))
+                self.assertEqual(audit["ignored_equip_items"], ignored)
+                self.assertEqual(audit["ignored_passive_items"], int(yellow[1] != 0))
+                if ignored:
+                    self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
+                    self.assertTrue({(4, x, 0) for x in (2, 3, 5)} <= ir.cells)
+                self.assertIsNone(rec["parse_error"])
+                self.assertEqual(rec["keys_by_name"], {"黄钥匙": 2 * sum(yellow)})
+
+
+class StaticTriageTests(unittest.TestCase):
+    def test_level_points_unlock_boss_via_remote_shop_and_replay(self):
+        # Remote shop shares a coordinate with a necessary corridor tile.
+        shop = ShopIR(0, _at(1), "加点", "lp", ("fixed",), -1,
+                      (ShopOption("加攻", 1, attack=1),))
+        ir = _tower([EventIR(1, _at(1), "lp", 2, "黄宝石"),
+                     _monster(2, _at(2), defense=6, xp=3),
+                     EventIR(3, _at(3), "goal", False, "终点")],
+                    {_at(0), _at(1), _at(2)}, xp=7,
+                    shops=(replace(shop, remote=True),))
+        self.assertIn(_at(1), ir.cells)
+        self.assertEqual(static_solver.validate_tower_health(ir), (True, None))
+        self.assertIsNone(ir.resolve_shop(ir.initial, 0, 0, ir.initial.at))
+        sol, meta = static_solver.solve_tower(ir, seconds=1, width=30)
+        self.assertIsNotNone(sol, meta)
+        records = ir.unpack_route(sol)
+        self.assertEqual([r["类别"] for r in records], ["lp", "shop", "shop", "monster", "goal"])
+        self.assertEqual([r["属性点"] for r in records], [2, 1, 0, 0, 0])
+        self.assertEqual(_format_shop_buys(ir, records), "+1攻x2")
+        for record in records[1:3]:
+            self.assertEqual((record["起格"], record["接触方向"], record["步行"]),
+                             (_at(0), "remote", []))
+        final, _, _ = ir.verify_records(records)
+        self.assertEqual((final.attack, final.xp, final.lp), (7, 10, 0))
+        with self.assertRaisesRegex(ValueError, "level point state differs"):
+            ir.verify_records([dict(records[0], 属性点=3), *records[1:]])
+        with self.assertRaisesRegex(ValueError, "invalid shop input"):
+            ir.verify_records([records[0], dict(records[1], 接触方向="右"), *records[2:]])
+
+    def test_unverified_level_items_remain_ignored(self):
+        from mota.adapters.rmxp_7630 import _level_point_gain, _level_pickup
+
+        def command(code, *parameters, indent=0):
+            return SimpleNamespace(code=code, parameters=list(parameters), indent=indent)
+
+        condition = SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                    variable_valid=False, self_switch_valid=False)
+        page = SimpleNamespace(trigger=1, condition=condition, list=[
+            command(122, 11, 11, 0, 0, 201), command(117, 3),
+        ])
+        blank = SimpleNamespace(condition=SimpleNamespace(
+            **dict(vars(condition), self_switch_valid=True, self_switch_ch=b"A")
+        ), list=[])
+        pages = (page, blank)
+        variables = {68: 2, 80: 4}
+        switches = {42: True, 29: False}
+        for values, flags, flat, options in (
+            (variables, {42: False}, True, True),
+            (variables, {42: True, 29: True}, True, True),
+            (variables, switches, False, True),
+            ({68: 0, 80: 4}, switches, True, True),
+            (variables, switches, True, False),
+        ):
+            with self.subTest(values=values, flags=flags, flat=flat, options=options):
+                audit = {"ignored_level_items": 0}
+                gain = _level_point_gain(values, flags, flat, options)
+                self.assertEqual(_level_pickup(pages, [201], gain, audit), 0)
+                self.assertEqual(audit["ignored_level_items"], 1)
+        gain = _level_point_gain(variables, switches, True, True)
+        audit = {"ignored_level_items": 0}
+        self.assertEqual(_level_pickup(pages, [201], gain, audit), 8)
+        self.assertEqual(audit["ignored_level_items"], 0)
+        self.assertEqual(_level_pickup(pages, [202], gain, audit), 0)
+        self.assertEqual(_level_pickup(pages[:1], [201], gain, audit), 0)
+        self.assertEqual(audit["ignored_level_items"], 2)
+
+    def test_initial_level_points_independent_of_pickup_gain(self):
+        from mota.adapters.rmxp_7630 import _initial_level_points, _level_point_gain
+
+        values = {68: 0, 80: 4, 81: 5}
+        switches = {42: True, 29: False}
+        self.assertEqual(_level_point_gain(values, switches, True, True), 0)
+        self.assertEqual(_initial_level_points(values, switches, True, True), 5)
+        for vals, flags, flat, opts in (
+            (values, {42: False, 29: False}, True, True),
+            (values, {42: True, 29: True}, True, True),
+            (values, switches, False, True),
+            (values, switches, True, ()),
+            ({68: 2, 80: 4, 81: -3}, switches, True, True),
+        ):
+            with self.subTest(vals=vals, flags=flags, flat=flat, opts=opts):
+                self.assertEqual(_initial_level_points(vals, flags, flat, opts), 0)
+
+    def test_synthetic_gimmicks_and_combat_formula(self):
+        for lines, reason in (
+            (("双方", "轮流选怪"), "two_player_alternating_turns"),
+            (("本游戏要求勇士", "必须死"), "forced_death_objective"),
+        ):
+            with self.subTest(reason=reason):
+                commands = [SimpleNamespace(code=code, parameters=[line.encode()])
+                            for code, line in zip((101, 401), lines)]
+                maps = {1: SimpleNamespace(events={1: SimpleNamespace(
+                    pages=[SimpleNamespace(list=commands)]
+                )})}
+                self.assertEqual(_detect_nonstandard_gimmick(maps, [], []), reason)
+        self.assertIn("V[128]", _detect_custom_combat_formula([
+            _script("Enemy Property", "@eatk = enemy.atk + $game_variables[128]")
+        ]))
+        self.assertIsNone(_detect_custom_combat_formula([
+            _script("Enemy Property", "@eatk = enemy.atk + $game_variables[116]\n"
+                    "$game_variables[128] = @eatk\n$game_variables[128] += @eatk\n"
+                    "# @eatk += $game_variables[128]"),
+            _script("Status Window", "damage = atk + $game_variables[128]"),
+        ]))
+
+    def test_zero_gold_xp_farming_and_shop_purchase(self):
+        shop = ShopIR(3, _at(0, -1), "经验商店", "xp", ("fixed",), -1,
+                      (ShopOption("加攻", 5, attack=5),))
+        ir = _tower([_monster(1, _at(0, 1), xp=5), _monster(2, _at(1), defense=9)],
+                    {_at(0)}, shops=(shop,))
+        analysis = static_solver.TowerAnalysis(ir)
+        self.assertTrue(analysis.has_xp_shops)
+        self.assertFalse(analysis.has_gold_shops)
+        sol, meta = static_solver.solve_tower(ir, seconds=1, width=30)
+        self.assertIsNotNone(sol, meta)
+        records = ir.unpack_route(sol)
+        self.assertEqual([r["类别"] for r in records], ["monster", "shop", "monster"])
+        self.assertEqual((records[1]["货币"], records[1]["花费"]), ("xp", 5))
+        final, _, _ = ir.verify_records(records)
+        self.assertEqual((final.attack, final.gold, final.xp), (10, 0, 0))
+
+    def test_shop_payment_verification_all_currencies_and_legacy_compat(self):
+        cases = (
+            ("gold", 5, IRState(_at(0), 100, 5, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=5), False),
+            ("xp", 5, IRState(_at(0), 100, 5, 0, 0, 5, 0, (0, 0, 0, 0), 0), False),
+            ("lp", 1, IRState(_at(0), 100, 5, 0, 0, 0, 0, (0, 0, 0, 0), 0, lp=1), True),
+        )
+        for currency, cost, init_state, remote in cases:
+            with self.subTest(currency=currency):
+                shop = ShopIR(
+                    1, _at(0, -1), f"{currency}店", currency, ("fixed",), -1,
+                    (ShopOption("加攻", cost, attack=5),), remote=remote,
+                )
+                ir = StaticTowerIR(
+                    f"pay_{currency}", {_at(0)}, {}, [_monster(1, _at(1), defense=9)],
+                    init_state, _at(1), _at(99), shops=(shop,),
+                )
+                sol, meta = static_solver.solve_tower(ir, seconds=1, width=30)
+                self.assertIsNotNone(sol, meta)
+                records = ir.unpack_route(sol)
+                self.assertEqual([r["类别"] for r in records], ["shop", "monster"])
+                for bad in (
+                    dict(records[0], 花费=cost + 1),
+                    dict(records[0], 货币="other"),
+                ):
+                    with self.assertRaisesRegex(ValueError, "shop payment differs"):
+                        ir.verify_records([bad, records[1]])
+                for drop_key in ("花费", "货币"):
+                    partial = {k: v for k, v in records[0].items() if k != drop_key}
+                    with self.assertRaisesRegex(ValueError, "shop payment differs"):
+                        ir.verify_records([partial, records[1]])
+                trimmed = {k: v for k, v in records[0].items() if k not in ("花费", "货币")}
+                if currency == "lp":
+                    with self.assertRaisesRegex(ValueError, "shop payment differs"):
+                        ir.verify_records([trimmed, records[1]])
+                else:
+                    final, _, _ = ir.verify_records([trimmed, records[1]])
+                    self.assertEqual(final.attack, 10)
+
+    def test_pareto_retains_xp_tradeoff_and_rejects_dominated_state(self):
+        def entry(hp, gold, xp):
+            state = IRState(_at(0), hp, 5, 0, 0, xp, 0, (), 0, gold=gold)
+            return (Node(state), 1, 0, 0, ())
+
+        high_hp = entry(100, 4, 0)
+        high_xp = entry(90, 4, 10)
+        dominated = entry(80, 3, 9)
+        retain = static_solver._retain_currency_pareto
+        kept = retain(retain([high_hp], high_xp, True), dominated, True)
+        self.assertEqual(kept, [high_hp, high_xp])
+        self.assertEqual(retain([high_hp], high_xp, False), [high_hp])
+
+    def test_pareto_retains_level_point_tradeoff(self):
+        def entry(hp, lp):
+            state = replace(_toll_tower().initial, hp=hp, lp=lp)
+            return (Node(state), 1, 0, 0, ())
+
+        high_hp = entry(100, 0)
+        high_lp = entry(90, 2)
+        dominated = entry(80, 1)
+        retain = static_solver._retain_currency_pareto
+        kept = retain(retain([high_hp], high_lp, False, True), dominated, False, True)
+        self.assertEqual(kept, [high_hp, high_lp])
+
+    def test_toll_requires_exact_payment_and_replay_verifies_it(self):
+        poor = _toll_tower(gold=9)
+        funded = _toll_tower(gold=10)
+        self.assertIsNone(poor.resolve(poor.initial, 0, _at(0)))
+        paid = funded.resolve(funded.initial, 0, _at(0))
+        self.assertEqual(paid.gold, 0)
+        self.assertIsNone(funded.resolve(replace(paid, gold=10), 0, _at(0)))
+        analysis = static_solver.TowerAnalysis(funded)
+        root = Node(funded.initial)
+        reach = analysis.init_reach(0, root.state.at)
+        self.assertIs(static_solver.collect_free(funded, analysis, root, *reach)[0], root)
+        final = funded.resolve(paid, 1, _at(2))
+        paid_node = Node(paid, root, 0)
+        records = list(funded.replay(Node(final, paid_node, 1)))
+        self.assertEqual((records[0]["花费"], records[0]["货币"]), (10, "gold"))
+        self.assertEqual(funded.verify_records(records)[0], final)
+        with self.assertRaisesRegex(RuntimeError, "replayed state differs"):
+            list(poor.replay(Node(paid, Node(poor.initial), 0)))
+        with self.assertRaisesRegex(ValueError, "event result differs"):
+            poor.verify_records(records)
+        with self.assertRaisesRegex(ValueError, "toll payment differs"):
+            funded.verify_records([dict(records[0], 花费=9), records[1]])
+
+    def test_toll_only_tower_farms_dead_end_monster(self):
+        ir = _toll_tower(farming=True)
+        self.assertFalse(ir.shops)
+        sol, meta = static_solver.solve_tower(ir, seconds=1, width=30)
+        self.assertIsNotNone(sol, meta)
+        records = ir.unpack_route(sol)
+        self.assertEqual([r["类别"] for r in records], ["monster", "toll", "goal"])
+        self.assertEqual(ir.verify_records(records)[0].gold, 0)
+
+    def test_health_uses_full_budgets_and_escalating_prices(self):
+        shops = (
+            ShopIR(2, _at(0, 1), "金币商店", "gold", ("linear", 2, 2), 0,
+                   (ShopOption("加攻", None, attack=3),)),
+            ShopIR(3, _at(0, -1), "经验商店", "xp", ("quadratic", 2, 2), 1,
+                   (ShopOption("加攻", None, attack=4),)),
+        )
+        # Each 6-unit budget buys twice at 2 + 4. Maximum ATK is 5 + 6 + 8.
+        for defense, want in ((18, (True, None)), (19, (False, "boss_unbreakable"))):
+            with self.subTest(defense=defense):
+                ir = _tower([_monster(1, _at(1), defense=defense)], {_at(0)},
+                            gold=6, xp=6, shops=shops)
+                self.assertEqual(static_solver.validate_tower_health(ir), want)
+
+    def test_fingerprint_distinguishes_currency_price_and_toll(self):
+        toll = EventIR(99, _at(1), "toll", 10, "付费门")
+        goal = EventIR(100, _at(3), "goal", False, "终点")
+        # Place the toll past the sampled event prefix.
+        prefix = [_monster(i, _at(i + 9)) for i in range(1, 16)]
+        shop = ShopIR(101, _at(0, 1), "商店", "gold", ("linear", 2, 2), 0,
+                      (ShopOption("加攻", None, attack=3),))
+
+        def fingerprint(gate, store):
+            return _tower_fingerprint(_tower([*prefix, gate, goal], {_at(0)}, shops=(store,)))
+
+        original = fingerprint(toll, shop)
+        self.assertNotEqual(original, fingerprint(replace(toll, value=11), shop))
+        for changed in (
+            replace(shop, currency="xp"),
+            replace(shop, pricing=("linear", 2, 3)),
+            replace(shop, options=(replace(shop.options[0], attack=4),)),
+        ):
+            self.assertNotEqual(original, fingerprint(toll, changed))
+
+
+@unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
+class CorpusTriageTests(unittest.TestCase):
+    def test_level_point_pickups_and_remote_shop(self):
+        for rel, count in LEVEL_POINT_TOWERS:
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
+                self.assertEqual(audit["ignored_level_items"], 0)
+                self.assertEqual([ev.value for ev in ir.events if ev.kind == "lp"], [4] * count)
+                shop, = (shop for shop in ir.shops if shop.remote)
+                self.assertEqual((shop.currency, shop.pricing, ir.initial.lp), ("lp", ("fixed",), 0))
+                self.assertEqual(
+                    [(opt.cost, opt.hp, opt.attack, opt.defense, opt.ward) for opt in shop.options],
+                    [(1, 125, 0, 0, 0), (1, 0, 1, 0, 0), (1, 0, 0, 2, 0), (1, 0, 0, 0, 5)],
+                )
+
+    def test_gimmick_and_custom_combat_triage(self):
+        for rel, flag in (
+            (KNOWN / "641_6700417 - 画屏", "nonstandard_gimmick"),
+            (UNKNOWN / "寻死之路", "nonstandard_gimmick"),
+            (KNOWN / "641_6700417 - 假·小法师之塔", "custom_combat_formula"),
+        ):
+            with self.subTest(tower=rel):
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertEqual(rec["tier"], "S2_gimmick_or_unsupported")
+                self.assertTrue(rec[flag])
+                with self.assertRaises(UnsupportedTowerError):
+                    load_rmxp_7630(CORPUS_ROOT / rel)
+
+        for rel in (
+            KNOWN / "地獄魔魂 - 诡计魔塔（陷阱魔塔）",
+            KNOWN / "xxxxxxxxxxxl7 - 24层改版",
+        ):
+            with self.subTest(tower=rel):
+                ir, _ = load_rmxp_7630(CORPUS_ROOT / rel)
+                self.assertTrue(ir.events)
+
+    def test_p1_triage_and_playable_controls(self):
+        for rel, reason in P1_TOWERS:
+            with self.subTest(tower=rel):
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertEqual(rec["tier"], "S2_gimmick_or_unsupported")
+                self.assertIn(f"nonstandard_gimmick:{reason}", rec["tier_reasons"])
+                with self.assertRaisesRegex(UnsupportedTowerError, reason):
+                    load_rmxp_7630(CORPUS_ROOT / rel)
+        for rel in (
+            KNOWN / "641_6700417 - 雨", KNOWN / "阻激夹域 - RGB魔塔",
+            KNOWN / "鑿嘂鵽 - 魔魔塔塔我的家", KNOWN / "时光无限停止 - 剑域",
+            KNOWN / "暗de回廊 - 某塔", UNKNOWN / "夺回我的塔",
+        ):
+            with self.subTest(tower=rel):
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertIsNone(rec["parse_error"])
+                self.assertNotIn(rec["nonstandard_gimmick"], {reason for _, reason in P1_TOWERS})
+                self.assertTrue(load_rmxp_7630(CORPUS_ROOT / rel)[0].events)
+
+        rel = UNKNOWN / "拯救死刑者测试版"
+        rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+        self.assertEqual(rec["tier"], "S1_classic_static")
+        self.assertIsNone(rec["nonstandard_gimmick"])
+        with self.assertRaisesRegex(UnsupportedTowerError, "autonomous moving events"):
+            load_rmxp_7630(CORPUS_ROOT / rel)
+
+    def test_ce11_equipment_collision_in_corpus(self):
+        for rel, positions, keys in (
+            (KNOWN / "130_709 - 刘氏十层塔", {(15, 12, 11), (15, 14, 11)},
+             {"黄钥匙": 27, "蓝钥匙": 8, "红钥匙": 1}),
+            (UNKNOWN / "雪莲魔塔", {(9, 7, 2), (10, 17, 7), (14, 11, 12), (15, 7, 2)},
+             {"黄钥匙": 30, "蓝钥匙": 4}),
+        ):
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
+                self.assertFalse(positions & {event.at for event in ir.events if event.kind == "key"})
+                self.assertTrue(positions <= ir.cells)
+                self.assertEqual(audit["ignored_equip_items"], len(positions))
+                self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
+                rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                self.assertEqual(rec["keys_by_name"], keys)
+
+    def test_cosmetic_dark_walls_open_and_gated_events_stay_blocked(self):
+        for rel, opened, points, walkable in (
+            (POND, 7, {10: range(24, 30), 12: (8,)}, True),
+            (DEMON, 0, {4: (27,), 5: range(17, 21)}, False),
+            (LIMIT, None, {10: range(5, 10)}, False),
+            (MAZE, None, {1: (7,), 9: (12,)}, True),
+        ):
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
+                if opened is not None:
+                    screen = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
+                    self.assertEqual(screen["dark_wall_count"], 7 if walkable else 11)
+                    self.assertEqual(audit["pure_dark_walls_opened"], opened)
+                for mid, eids in points.items():
+                    raw = load(CORPUS_ROOT / rel / "Data" / f"Map{mid:03d}.rxdata")
+                    for eid in eids:
+                        event = raw.events[eid]
+                        with self.subTest(map=mid, event=eid):
+                            self.assertEqual((mid, event.x, event.y) in ir.cells, walkable)
+        rel = KNOWN / "0819XBW - 极简塔v1.1"
+        self.assertGreater(screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")["dark_wall_count"], 0)
+
+    def test_real_xp_shops_and_paid_toll(self):
+        for rel, expected in ((XIAOMING, {(9, 26)}), (SHENYIN, {(13, 12), (21, 10)})):
+            with self.subTest(tower=rel):
+                ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
+                xp_shops = {(shop.at[0], shop.id) for shop in ir.shops if shop.currency == "xp"}
+                self.assertTrue(expected <= xp_shops)
+                self.assertEqual(audit["exp_shops_parsed"], len(xp_shops))
+                if rel == SHENYIN:
+                    self.assertIn((23, 39, 500), {(e.at[0], e.id, e.value)
+                                                 for e in ir.events if e.kind == "toll"})
+                    self.assertGreater(audit["tolls_parsed"], 0)
+
+    def test_real_health_checks_and_batch_status(self):
+        rejected = {DISCONNECTED: "goal_unreachable", HUNT: "opening_deadlock", SMALL: "boss_unbreakable"}
+        rows = []
+        for rel, reason in rejected.items():
+            with self.subTest(tower=rel):
+                entry, ir = _evaluate_rmxp_tower(CORPUS_ROOT, str(rel), "7630", "small", 0, 1)
+                self.assertEqual(static_solver.validate_tower_health(ir), (False, reason))
+                self.assertEqual((entry["status"], entry["note"]), ("invalid_static", f"health_check:{reason}"))
+                rows.append(entry)
+        for rel in (
+            KNOWN / "魔唤天空kmt - 天空魔塔1", KNOWN / "魔唤天空kmt - 天空魔塔2",
+            UNKNOWN / "RGB!", KNOWN / "加文斯利 - 杂鱼魔塔", MAZE,
+            UNKNOWN / "雪莲魔塔", KNOWN / "结界卫兵 - 雪山魔塔",
+        ):
+            with self.subTest(tower=rel):
+                ir, _ = load_rmxp_7630(CORPUS_ROOT / rel)
+                self.assertEqual(static_solver.validate_tower_health(ir), (True, None))
+        s0_report = _render_report([], rows)
+        self.assertIn("8/23", s0_report)
+        self.assertIn("0 / 0", s0_report)
+        shop_report = _render_shop_report([], rows, rows)
+        self.assertIn("1/7", shop_report)
+        self.assertIn("2/11", shop_report)
+        self.assertIn("0 / 0", shop_report)
+
+
+if __name__ == "__main__":
+    unittest.main()

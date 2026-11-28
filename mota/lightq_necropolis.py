@@ -93,10 +93,8 @@ def main():
         print(verify_records(tower, document["回放"]))
     else:
         result = run(tower, args.first_seconds, args.first_width, args.improve_seconds, args.width)
-        output = args.output
-        if output is None:
-            OUTPUT_DIR.mkdir(exist_ok=True)
-            output = OUTPUT_DIR / "LIGHTQ_NECROPOLIS_RESULT.json"
+        output = args.output if args.output is not None else OUTPUT_DIR / "LIGHTQ_NECROPOLIS_RESULT.json"
+        output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result, ensure_ascii=False, indent=2)+"\n",
                           encoding="utf-8")
 

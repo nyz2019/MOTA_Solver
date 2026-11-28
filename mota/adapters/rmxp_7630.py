@@ -1,19 +1,31 @@
 """General Adapter for 7630-family unpacked RMXP Magic Towers into StaticTowerIR."""
+from collections import Counter
 from pathlib import Path
 import re
+import zlib
 
 from ..corpus_screen import (
     FLOOR_COLON_RE,
     FLOOR_V1_RE,
     MONSTER_NAME_RE,
+    OBSTACLE_KEYWORDS,
     STANDARD_KEY_NAMES,
     STANDARD_SWITCHES,
+    VICTORY_TEXT_RE,
+    _ce11_grant_kind,
+    _ce11_mode,
+    _detect_custom_combat_formula,
+    _detect_nonstandard_gimmick,
+    _detect_p1_gimmick,
+    _event_messages,
+    _item_grants,
     _resolve_case_map,
+    _update_ce11_args,
     find_playable_maps,
 )
 from ..ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
 from ..lightq_sample import State
-from ..rgss import load, string
+from ..rgss import load, script_source, string
 
 
 COLOR_INDEX = {"黄": 0, "蓝": 1, "红": 2, "绿": 3}
@@ -38,6 +50,10 @@ GAIN_GOLD_RE = re.compile(r"\$game_party\.gain_gold\(\s*(-?\d+)\s*\)")
 GOLD_VAR_COND_RE = re.compile(r"\$game_party\.gold\s*>=\s*\$game_variables\[(\d+)\]")
 RUBY_WHEN_RE = re.compile(r"when\s+(\d+)(?:\s*(\.\.\.|\.\.)\s*(\d+))?")
 RUBY_V49_RE = re.compile(r"\$game_variables\[49\]\s*=\s*(\d+)")
+
+
+EXP_MIN_RE = re.compile(r"\$game_actors\[\s*1\s*\]\.exp\s*>=\s*(\d+)")
+EXP_COST_RE = re.compile(r"\$game_actors\[\s*1\s*\]\.exp\s*-=\s*(\d+)")
 
 
 def _extract_cmds_selected_branch(cmds):
@@ -95,6 +111,9 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
     start_keys = [0, 0, 0, 0]
     start_gold = 0
     start_transfer = None
+    ce11_mode = _ce11_mode(ce_list)
+    ce11_args = {}
+    ignored_equip_items = 0
 
     item_names = {}
     item_prices = {}
@@ -115,22 +134,17 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
     executed_ces = set()
 
     def _scan_cmds(cmds, depth=0):
-        nonlocal start_transfer, start_gold
-        last_v20 = None
-        last_v78 = 1
+        nonlocal start_transfer, start_gold, ignored_equip_items
         for cmd in _extract_cmds_selected_branch(cmds):
             if cmd.code == 121 and len(cmd.parameters) >= 3:
                 val = cmd.parameters[2] == 0
                 for sw in range(cmd.parameters[0], cmd.parameters[1] + 1):
                     sw_state[sw] = val
             elif cmd.code == 122 and len(cmd.parameters) >= 5:
+                _update_ce11_args(ce11_args, cmd.parameters)
                 v0, v1, op, src, val = cmd.parameters[:5]
                 if v0 == v1 and op == 0 and src == 0:
                     vars_init[v0] = val
-                    if v0 == 20:
-                        last_v20 = val
-                    elif v0 == 78:
-                        last_v78 = val
             elif cmd.code == 125 and len(cmd.parameters) >= 3:
                 op, src, amt = cmd.parameters[:3]
                 if src == 0:
@@ -145,10 +159,14 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
                     start_transfer = (dst_mid, dst_x, dst_y)
             elif cmd.code == 117 and cmd.parameters:
                 cid = cmd.parameters[0]
-                if cid == 11 and last_v20 is not None:
-                    _add_key_item(last_v20, last_v78)
-                    last_v20 = None
-                    last_v78 = 1
+                if cid == 11:
+                    iid = ce11_args.get(20)
+                    if iid and iid > 0:
+                        kind = _ce11_grant_kind(ce11_mode, ce11_args.get(78))
+                        if kind == "item":
+                            _add_key_item(iid, 1)
+                        elif kind in ("weapon", "armor"):
+                            ignored_equip_items += 1
                 elif (
                     cid not in NON_INIT_CES
                     and cid not in active_ces
@@ -174,6 +192,8 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
                     vid = int(m.group(1))
                     raw_num = m.group(2)
                     vars_init[vid] = float(raw_num) if "." in raw_num else int(raw_num)
+                    if vid in (20, 78):
+                        ce11_args[vid] = int(raw_num) if "." not in raw_num else None
                 for m in SW_ASSIGN_RE.finditer(line):
                     sw_state[int(m.group(1))] = m.group(2) == "true"
                 for m in GAIN_ITEM_RE.finditer(line):
@@ -238,6 +258,8 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
         "start_at": start_transfer,
         "item_names": item_names,
         "item_prices": item_prices,
+        "ce11_mode": ce11_mode,
+        "ignored_equip_items": ignored_equip_items,
     }
 
 
@@ -533,6 +555,340 @@ def _strip_inner_else(cmds):
     return out
 
 
+def _has_page_gate(page):
+    condition = page.condition
+    return condition.switch1_valid or condition.switch2_valid or condition.variable_valid
+
+
+def _has_graphic(page):
+    graphic = getattr(page, "graphic", None)
+    return bool(graphic and (graphic.tile_id or string(graphic.character_name)))
+
+
+def _blank_final_page(pages):
+    return len(pages) > 1 and not _has_graphic(pages[-1]) and not any(c.code for c in pages[-1].list)
+
+
+def _clears_final_page(cmd, pages):
+    if not _blank_final_page(pages):
+        return False
+    condition = pages[-1].condition
+    if not condition.self_switch_valid:
+        return False
+    switch = string(condition.self_switch_ch)
+    if cmd.code == 117:
+        return cmd.parameters == [13] and switch == "A"
+    return cmd.code == 123 and len(cmd.parameters) == 2 and cmd.parameters[1] == 0 and string(cmd.parameters[0]) == switch
+
+
+def _standard_switch_command(cmd):
+    return len(cmd.parameters) >= 3 and all(
+        switch in STANDARD_SWITCHES for switch in range(cmd.parameters[0], cmd.parameters[1] + 1)
+    )
+
+
+def _is_template_arg_var(cmd):
+    return (
+        cmd.code == 122
+        and len(cmd.parameters) >= 5
+        and cmd.parameters[0] == cmd.parameters[1]
+        and cmd.parameters[0] in (9, 10, 11, 20, 78)
+        and cmd.parameters[2] == 0
+        and cmd.parameters[3] == 0
+    )
+
+
+def _presentation_command(cmd):
+    if cmd.code in (101, 104, 106, 108, 207, 210, 221, 222, 223, 224, 225, 250, 251, 401, 408, 509):
+        return True
+    if cmd.code == 121:
+        return _standard_switch_command(cmd)
+    if cmd.code == 209 and cmd.parameters[0] == 0:
+        # A local event's animation, graphic and facing may change while it clears.
+        return all(c.code in {0, 15, *range(17, 27), *range(29, 44)} for c in cmd.parameters[1].list)
+    return False
+
+
+def _interaction_paths(cmds):
+    """Yield (conditions, choice label, commands) for structured 111/102 blocks."""
+    if not cmds:
+        yield (), None, ()
+        return
+    first, *rest = cmds
+    if first.code in (115, 353, 354):
+        yield (), None, (first,)
+        return
+    if first.code not in (111, 102):
+        for guards, label, body in _interaction_paths(rest):
+            yield guards, label, (first, *body)
+        return
+
+    markers = (411, 412) if first.code == 111 else (402, 403, 404)
+    end_code = markers[-1]
+    bounds = []
+    for i, cmd in enumerate(rest):
+        if cmd.indent == first.indent and cmd.code in markers:
+            bounds.append(i)
+            if cmd.code == end_code:
+                break
+    if not bounds or rest[bounds[-1]].code != end_code:
+        return
+    end = bounds[-1]
+    if first.code == 111:
+        split = bounds[0]
+        alternatives = [
+            ((first, True), None, rest[:split]),
+            ((first, False), None, rest[split + 1:end]),
+        ]
+    else:
+        alternatives = [
+            (None, string(rest[start].parameters[1]) if rest[start].code == 402 else None, rest[start + 1:stop])
+            for start, stop in zip(bounds, bounds[1:])
+        ]
+
+    for guard, label, branch in alternatives:
+        for inner_guards, inner_label, body in _interaction_paths(branch):
+            conditions = (guard, *inner_guards) if guard else inner_guards
+            choice = inner_label if inner_label is not None else label
+            if body and body[-1].code in (115, 353, 354):
+                yield conditions, choice, body
+                continue
+            for later_guards, later_label, later_body in _interaction_paths(rest[end + 1:]):
+                yield conditions + later_guards, later_label if later_label is not None else choice, body + later_body
+
+
+def _payment_guard(guards, currency):
+    cost = None
+    for command, taken in guards:
+        params = command.parameters
+        if params == [0, 9, 0] and not taken:  # Outside a common event (Switch 9).
+            continue
+        if not taken or cost is not None:
+            return None
+        if currency == "gold" and len(params) == 3 and params[0] == 7 and params[2] == 0:
+            cost = params[1]
+        elif currency == "xp" and len(params) == 2 and params[0] == 12:
+            match = EXP_MIN_RE.fullmatch(string(params[1]).strip())
+            if match:
+                cost = int(match[1])
+        if type(cost) is not int or cost < 1:
+            return None
+    return cost
+
+
+def _flat_actor_levels(scripts, actors, party_members):
+    """Recognize the 7630 actor implementation that uses a level counter only."""
+    if party_members != [1] or len(actors) < 2 or actors[1] is None:
+        return False
+    actor_rows = [row for row in scripts if row[2] and re.search(r"\bGame_Actor\b", string(row[1]))]
+    if len(actor_rows) != 1:
+        return False
+    source = "\n".join(line.split("#", 1)[0] for line in script_source(actor_rows[0]).splitlines())
+    if re.search(r"\.parameters\[[^\]\n]*\b(?:@level|level)\b", source):
+        return False
+    level = re.search(r"^\s*def level=\(level\)\s*(.*?)^\s*end\b", source, re.M | re.S)
+    exp = re.search(r"^\s*def exp=\(exp\)\s*(.*?)^\s*end\b", source, re.M | re.S)
+    return bool(
+        level and level[1].split() == [
+            "level", "=", "[[level,", "$data_actors[@actor_id].final_level].min,", "1].max",
+            "@level", "+=", "level", "-", "self.level",
+        ] and exp and re.fullmatch(r"@exp\s*=\s*\[\[exp,\s*\d+\]\.min,\s*0\]\.max", exp[1].strip())
+    )
+
+
+def _parse_level_point_options(scripts, sw_state):
+    """Read the 7630 Scene_Lvup's fixed, one-point allocations."""
+    rows = [row for row in scripts if row[2] and "level point" in string(row[1]).lower()]
+    if len(rows) != 1:
+        return ()
+    lines = [line.split("#", 1)[0].strip() for line in script_source(rows[0]).splitlines()]
+    source = "\n".join(line for line in lines if line)
+    _, marker, scene = source.partition("\nclass Scene_Lvup\n")
+    balance = "$game_variables[@actor.id + LEVEL_UP_VARIABLE]"
+    if not (marker and re.search(r"^LEVEL_UP_VARIABLE\s*=\s*80$", source, re.M)
+            and f"\n$point = {balance}\n" in scene and f"\n{balance} = $point\n" in scene
+            and "\nif $point == 0\n" in scene):
+        return ()
+
+    main = scene.split("\ndef main\n", 1)[-1].split("\ndef ", 1)[0]
+    allocations = scene.split("\ncase @command_window.index\n", 2)
+    if len(allocations) != 3:
+        return ()
+    branches = dict(re.findall(r"^when (\d+)\n(.*?)(?=^when \d+\n|\Z)", allocations[1], re.M | re.S))
+    options = []
+    targets = dict(hp="hp", str="attack", dex="defense", int="ward")
+    for index, label in (("0", "加血"), ("1", "加攻"), ("2", "加防"), ("3", "加魔防")):
+        if index == "3" and not sw_state.get(19, False):
+            continue
+        branch = branches.get(index, "")
+        if (branch.splitlines().count("$point -= 1") != 1
+                or (index == "3" and "if !$game_switches[19]\n" not in branch)):
+            return ()
+        gains = {}
+        for stat, var in re.findall(r"^\$temp_(\w+)\s*\+=\s*@(\w+)$", branch, re.M):
+            values = re.findall(rf"^@{var}\s*=\s*(\d+)$", main, re.M)
+            actor_stat = "maxsp" if stat == "sp" else stat
+            if len(values) != 1 or not re.search(rf"^@actor\.{actor_stat}\s*\+=\s*\$temp_{stat}$", scene, re.M):
+                return ()
+            if int(values[0]):
+                if stat not in targets:
+                    return ()
+                gains[targets[stat]] = int(values[0])
+        if not gains:
+            return ()
+        options.append(ShopOption(label, 1, **gains))
+    return tuple(options)
+
+
+def _has_level_point_events(ce_list):
+    if len(ce_list) <= 13 or any(ce_list[i] is None for i in (3, 6, 13)):
+        return False
+    gems, menu, clear = (ce_list[i] for i in (3, 6, 13))
+    ruby = re.sub(r"\s+", "", "\n".join(_join_scripts(gems.list)))
+    return (
+        "$game_variables[$game_variables[1]+81]+=$game_variables[80]*$game_variables[13]" in ruby
+        and any(c.code == 122 and c.parameters == [13, 13, 0, 1, 68] for c in gems.list)
+        and any(c.code == 117 and c.indent == 0 and c.parameters == [13] for c in gems.list)
+        and any(c.code == 123 and string(c.parameters[0]) == "A" and c.parameters[1] == 0
+                for c in clear.list)
+        and menu.trigger == 2
+        and any(c.code == 111 and c.parameters == [12, b"Kboard.press?($R_Key_A)"] for c in menu.list)
+        and any(c.code == 355 and string(c.parameters[0]).strip() == "$scene = Scene_Lvup.new"
+                for c in menu.list)
+    )
+
+
+def _level_point_gain(vars_init, sw_state, flat_levels, options):
+    if options and flat_levels and sw_state.get(42, False) and not sw_state.get(29, False):
+        return max(0, int(vars_init.get(68, 0) * vars_init.get(80, 0)))
+    return 0
+
+
+def _initial_level_points(vars_init, sw_state, flat_levels, options):
+    if options and flat_levels and sw_state.get(42, False) and not sw_state.get(29, False):
+        return max(0, int(vars_init.get(81, 0)))
+    return 0
+
+
+def _level_pickup(pages, selectors, gain, audit):
+    if (gain and selectors == [201] and len(pages) == 2
+            and pages[0].trigger in (1, 2)
+            and not any(_has_page_gate(page) for page in pages)
+            and not pages[0].condition.self_switch_valid
+            and [(c.code, c.parameters) for c in pages[0].list
+                 if c.code not in (0, 108, 408)] == [(122, [11, 11, 0, 0, 201]), (117, [3])]
+            and _blank_final_page(pages)
+            and pages[1].condition.self_switch_valid
+            and string(pages[1].condition.self_switch_ch) == "A"):
+        return gain
+    audit["ignored_level_items"] += sum(k >= 201 for k in selectors)
+    return 0
+
+
+def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
+    if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
+        return None
+    if len(pages) > 1 and (
+        len(pages) != 2 or not _blank_final_page(pages) or not pages[-1].condition.self_switch_valid
+    ):
+        return None
+    cmds = [c for c in pages[0].list if c.code]
+    options = []
+    for guards, label, branch in _interaction_paths(cmds):
+        changes = [c for c in branch if not _presentation_command(c) and c.code not in (115, 353, 354)]
+        if not changes:
+            continue
+        cost = _payment_guard(guards, "xp")
+        if cost is None or any(c.code in (115, 353, 354) for c in branch):
+            return None
+        charges = []
+        gains = {0: 0, 2: 0, 3: 0, 5: 0}
+        for c in changes:
+            p = c.parameters
+            if c.code == 315 and len(p) >= 4 and p[0] in actor_selectors and p[1:3] == [1, 0]:
+                charges.append(p[3])
+            elif c.code == 311 and len(p) >= 4 and p[0] in actor_selectors and p[1:3] == [0, 0] and p[3] > 0:
+                gains[0] += p[3]
+            elif c.code == 317 and len(p) >= 5 and p[0] in actor_selectors and p[1] in (2, 3, 5) and p[2:4] == [0, 0] and p[4] > 0:
+                gains[p[1]] += p[4]
+            elif c.code == 316 and flat_levels and len(p) >= 4 and p[0] in actor_selectors and p[1:3] == [0, 0] and p[3] > 0:
+                continue
+            elif c.code in (355, 655) and p and (match := EXP_COST_RE.fullmatch(string(p[0]).strip())):
+                charges.append(int(match[1]))
+            else:
+                return None
+        if charges != [cost] or not any(gains.values()):
+            return None
+        options.append(ShopOption(label or ename, cost, hp=gains[0], attack=gains[2], defense=gains[3], ward=gains[5]))
+    if options:
+        return ShopIR(eid, pos, ename or "经验商店", "xp", ("fixed",), -1, tuple(options))
+    return None
+
+
+def _parse_paid_toll(pages):
+    if len(pages) != 2 or any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
+        return None
+    if pages[0].through or not _has_graphic(pages[0]):
+        return None
+    cost = None
+    cmds = [c for c in pages[0].list if c.code]
+    for guards, _, branch in _interaction_paths(cmds):
+        effects = [c for c in branch if not _presentation_command(c) and c.code not in (115, 353, 354)]
+        if not effects:
+            continue
+        if len(effects) != 2 or any(c.code in (115, 353, 354) for c in branch):
+            return None
+        charge, clear = effects
+        branch_cost = _payment_guard(guards, "gold")
+        if (
+            branch_cost is None
+            or charge.code != 125
+            or charge.parameters != [1, 0, branch_cost]
+            or not _clears_final_page(clear, pages)
+            or cost not in (None, branch_cost)
+        ):
+            return None
+        cost = branch_cost
+    return cost
+
+
+def _is_cosmetic_dark_wall(pages):
+    if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
+        return False
+    if not _blank_final_page(pages) or len(pages) != 2:
+        return False
+    cmds = [c for c in pages[0].list if c.code]
+    if any(
+        not (_presentation_command(c) or _clears_final_page(c, pages)
+             or (c.code == 111 and c.parameters == [0, 9, 0]) or c.code in (115, 411, 412))
+        for c in cmds
+    ):
+        return False
+    active_paths = [
+        branch
+        for guards, _, branch in _interaction_paths(cmds)
+        if not any(taken for _, taken in guards)
+    ]
+    return bool(active_paths) and all(any(_clears_final_page(c, pages) for c in branch) for branch in active_paths)
+
+
+def _is_explicit_ending(pages, ename, is_monster):
+    for page in pages:
+        cmds = page.list
+        if any(c.code == 117 and c.parameters == [12] for c in cmds):
+            return True
+        if any(c.code == 303 for c in cmds):
+            continue
+        endings = [c for c in cmds if c.code in (353, 354)]
+        if is_monster and any(c.code == 354 and c.indent == 0 for c in endings):
+            return True
+        if any(VICTORY_TEXT_RE.search(message) for message in _event_messages(cmds)) and (
+            endings or (any(kw in ename for kw in GOAL_NAME_KEYWORDS) and any(_clears_final_page(c, pages) for c in cmds))
+        ):
+            return True
+    return False
+
+
 def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, ename):
     """Parse hand-written RMXP 102+125 gold shop (fixed or linear escalating)."""
     item_names = init_info["item_names"]
@@ -578,8 +934,6 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                 d_def = 0
                 d_ward = 0
                 key_gains = {}
-                last_v20 = None
-                last_v78 = 1
                 bad_exp_cost = False
 
                 for bc in b_cmds:
@@ -594,11 +948,6 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                         v0, v1, op, src, val = bc.parameters[:5]
                         if v0 == v1 and op == 1 and src == 0:
                             step_vars[v0] = step_vars.get(v0, 0) + int(val)
-                        elif v0 == v1 and op == 0 and src == 0:
-                            if v0 == 20:
-                                last_v20 = int(val)
-                            elif v0 == 78:
-                                last_v78 = int(val)
                     elif bc.code == 317 and len(bc.parameters) >= 5 and bc.parameters[2] == 0 and bc.parameters[3] == 0:
                         sc, gain = int(bc.parameters[1]), int(bc.parameters[4])
                         if sc == 2:
@@ -609,18 +958,11 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                             d_ward += gain
                     elif bc.code == 311 and len(bc.parameters) >= 4 and bc.parameters[1] == 0 and bc.parameters[2] == 0:
                         d_hp += int(bc.parameters[3])
-                    elif bc.code == 126 and len(bc.parameters) >= 4 and bc.parameters[1] == 0 and bc.parameters[2] == 0:
-                        iname = item_names.get(int(bc.parameters[0]), "")
-                        if iname in KEY_COLOR_MAP:
-                            c_i = KEY_COLOR_MAP[iname]
-                            key_gains[c_i] = key_gains.get(c_i, 0) + int(bc.parameters[3])
-                    elif bc.code == 117 and bc.parameters == [11] and last_v20 is not None:
-                        iname = item_names.get(last_v20, "")
-                        if iname in KEY_COLOR_MAP:
-                            c_i = KEY_COLOR_MAP[iname]
-                            key_gains[c_i] = key_gains.get(c_i, 0) + last_v78
-                        last_v20 = None
-                        last_v78 = 1
+
+                for kind, iid, qty in _item_grants(b_cmds, init_info["ce11_mode"]):
+                    if kind == "item" and (iname := item_names.get(iid)) in KEY_COLOR_MAP:
+                        c_i = KEY_COLOR_MAP[iname]
+                        key_gains[c_i] = key_gains.get(c_i, 0) + qty
 
                 for block in _join_scripts(b_cmds):
                     for m in ACTOR_GAIN_RE.finditer(block):
@@ -796,6 +1138,39 @@ def _pick_ce7_landing(dst_mid, dst_map, direction, use_alt_stair, cells):
     return candidates[0] if candidates else None
 
 
+def _detect_named_enemy_traits(scripts):
+    """Detect Enemy_property @p1/@p2 named traits implemented by the script."""
+    header = {
+        "classEnemy_property",
+        "@p1=$data_enemies[@enemyid].name.split(':')[1].to_i",
+        "@p2=$data_enemies[@enemyid].name.split(':')[2].to_i",
+    }
+    trait_sigs = {
+        8: {"if@p1==8or@p2==8", "@epdef=(@ma-$game_variables[54]).to_i"},
+        16: {"if@p1==16or@p2==16", "@first=$game_variables[55]"},
+        64: {"if@p1==64or@p2==64", "@magicatk=@md*$game_variables[57]"},
+        128: {"if@p1==128or@p2==128", "@turnatk=$data_enemies[@enemyid].eva"},
+    }
+    for row in scripts:
+        if not isinstance(row, list) or len(row) < 3 or not row[2]:
+            continue
+        if not re.search(r"enemy[ _]property", string(row[1]), re.I):
+            continue
+        try:
+            lines = script_source(row).splitlines()
+        except (ValueError, zlib.error):
+            continue
+        stripped = {"".join(line.split("#", 1)[0].split()) for line in lines}
+        if header <= stripped:
+            return frozenset(code for code, sig in trait_sigs.items() if sig <= stripped)
+    return frozenset()
+
+
+def _uses_named_magic_trait(scripts):
+    """Compatibility helper reporting whether :64 named magic attack is active."""
+    return 64 in _detect_named_enemy_traits(scripts)
+
+
 def load_rmxp_7630(game_dir, objective="auto"):
     """Load an unpacked 7630-family RMXP static Magic Tower into StaticTowerIR."""
     root_path = Path(game_dir)
@@ -813,7 +1188,16 @@ def load_rmxp_7630(game_dir, objective="auto"):
     items = load(fmap["items.rxdata"]) if "items.rxdata" in fmap else []
     actors = load(fmap["actors.rxdata"]) if "actors.rxdata" in fmap else []
 
+    scripts_path = fmap.get("scripts.rxdata") or fmap.get("script.rxdata")
+    scripts = (load(scripts_path) or []) if scripts_path else []
     playable_mids, loaded_maps, _ = find_playable_maps(fmap, sys_obj, minfos, ce_list)
+    if reason := (
+        _detect_p1_gimmick(fmap, sys_obj, minfos, ce_list, playable_mids, loaded_maps)
+        or _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
+    ):
+        raise UnsupportedTowerError(f"Non-standard tower gimmick: {reason}")
+    if reason := _detect_custom_combat_formula(scripts):
+        raise UnsupportedTowerError(f"Custom combat formula: {reason}")
     if not playable_mids:
         raise UnsupportedTowerError(f"No reachable playable maps in {game_dir}")
 
@@ -844,6 +1228,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
     solid_gap_val = int(vars_init.get(54, 1))
     first_val = int(vars_init.get(55, 1))
     magic_ratio_val = vars_init.get(57, 1)
+    named_traits = _detect_named_enemy_traits(scripts)
+    unmodeled_named_traits = Counter()
 
     cells = set()
     portals = {}
@@ -868,13 +1254,26 @@ def load_rmxp_7630(game_dir, objective="auto"):
         return cid
 
     ce14_spec = _parse_ce14_shop_spec(ce_list, vars_init)
+    party_members = getattr(sys_obj, "party_members", [])
+    flat_levels = _flat_actor_levels(scripts, actors, party_members)
+    actor_selectors = (0, 1) if party_members == [1] else (1,)
+    lp_options = ()
+    if flat_levels and sw_state.get(42, False) and not sw_state.get(29, False):
+        if _has_level_point_events(ce_list):
+            lp_options = _parse_level_point_options(scripts, sw_state)
+    lp_gain = _level_point_gain(vars_init, sw_state, flat_levels, lp_options)
+    has_lp_pickup = False
 
     audit = {
         "ignored_shops": 0,
         "shops_parsed": 0,
+        "exp_shops_parsed": 0,
+        "tolls_parsed": 0,
+        "pure_dark_walls_opened": 0,
         "gold_pickups": 0,
         "ignored_npcs": 0,
         "ignored_passive_items": 0,
+        "ignored_equip_items": init_info["ignored_equip_items"],
         "ignored_level_items": 0,
         "unhandled_events": 0,
         "goal_source": None,
@@ -973,18 +1372,19 @@ def load_rmxp_7630(game_dir, objective="auto"):
             if pos in occupied_coords:
                 continue
 
-            has_uncond_353 = (353 in codes_present) and (
-                (102 not in codes_present)
-                or any(c.code == 353 and c.indent == 0 for c in all_cmds)
-            )
-            is_explicit_end = (
-                (12 in ce_calls)
-                or has_uncond_353
-                or (354 in codes_present)
-                or any(kw in ename for kw in GOAL_NAME_KEYWORDS)
-            )
             mm = MONSTER_NAME_RE.match(ename)
             is_monster = (1 in ce_calls) or (301 in codes_present) or (bool(mm) and 101 not in codes_present)
+
+            if not is_monster and 125 in codes_present and 111 in codes_present:
+                cost = _parse_paid_toll(pages)
+                if cost is not None:
+                    events.append(EventIR(eid, pos, "toll", cost, ename))
+                    occupied_coords.add(pos)
+                    cells.add(pos)
+                    audit["tolls_parsed"] += 1
+                    continue
+
+            is_explicit_end = _is_explicit_ending(pages, ename, is_monster)
 
             # 2. Monsters
             if is_monster:
@@ -1010,15 +1410,29 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     ei = elem_idx.get(trait_name)
                     return ei is not None and ei < len(ranks) and ranks[ei] == 1
 
-                first = first_val if _has_trait("先攻") else 0
-                magic = magic_ratio_val if _has_trait("魔攻") else 0
-                hits = max(eva, 1) if _has_trait("连击") else 1
-                solid = solid_gap_val if _has_trait("坚固") else 0
+                disp = string(getattr(en, "name", "")).strip()
+                trait_codes = set()
+                if named_traits:
+                    # Enemy_property calls Ruby's to_i on only the first two fields after the name.
+                    for field in disp.split(":", 3)[1:3]:
+                        if code := re.match(r"\s*[+-]?[0-9]+(?:_[0-9]+)*", field):
+                            val_code = int(code[0])
+                            if val_code:
+                                trait_codes.add(val_code)
+                                if val_code not in (8, 16, 64, 128):
+                                    unmodeled_named_traits[val_code] += 1
+                has_solid = (8 in trait_codes) if 8 in named_traits else _has_trait("坚固")
+                has_first = (16 in trait_codes) if 16 in named_traits else _has_trait("先攻")
+                has_magic = (64 in trait_codes) if 64 in named_traits else _has_trait("魔攻")
+                has_multi = (128 in trait_codes) if 128 in named_traits else _has_trait("连击")
+                first = first_val if has_first else 0
+                magic = magic_ratio_val if has_magic else 0
+                hits = max(eva, 1) if has_multi else 1
+                solid = solid_gap_val if has_solid else 0
                 gold = int(ov.get("gold", getattr(en, "gold", 0)))
-                disp = string(getattr(en, "name", "")).strip() or ename
                 val = (maxhp, atk, pdef, exp, first, magic, hits, solid, gold)
 
-                ev_ir = EventIR(eid, pos, "monster", val, ename, display_name=disp)
+                ev_ir = EventIR(eid, pos, "monster", val, ename, display_name=disp or ename)
                 ev_idx = len(events)
                 events.append(ev_ir)
                 occupied_coords.add(pos)
@@ -1042,6 +1456,33 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 explicit_goals.append((floor_order, ev_idx, ev_ir, requires_full))
                 continue
 
+            item_grants = [
+                grant for page in pages for grant in _item_grants(page.list, init_info["ce11_mode"])
+            ]
+            equip_grants = sum(kind in ("weapon", "armor") for kind, _, _ in item_grants)
+            audit["ignored_equip_items"] += equip_grants
+
+            # EXP purchases must be claimed before the pickup parsers inspect their rewards.
+            exp_purchase = any(
+                (c.code == 315 and len(c.parameters) >= 2 and c.parameters[1] == 1)
+                or (c.code in (355, 655) and c.parameters and re.search(r"\.exp\s*-=", string(c.parameters[0])))
+                or (c.code == 111 and len(c.parameters) == 2 and c.parameters[0] == 12
+                    and EXP_MIN_RE.fullmatch(string(c.parameters[1]).strip()))
+                for c in all_cmds
+            )
+            if exp_purchase:
+                shop = _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename)
+                occupied_coords.add(pos)
+                blocked_npc_cells.add(pos)
+                if shop is None:
+                    audit["ignored_shops"] += 1
+                else:
+                    shops.append(shop)
+                    has_mdef_gem |= any(option.ward > 0 for option in shop.options)
+                    audit["shops_parsed"] += 1
+                    audit["exp_shops_parsed"] += 1
+                continue
+
             # 4. Gems / stat upgrades (CE 3 or direct 317)
             if (3 in ce_calls) or (317 in codes_present) or ("宝石" in ename):
                 stat_pairs = []
@@ -1051,11 +1492,19 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:4] == [11, 11, 0, 0]
                 ]
                 if v11_vals and (3 in ce_calls):
+                    if any(k >= 201 for k in v11_vals):
+                        points = _level_pickup(pages, v11_vals, lp_gain, audit)
+                        if points:
+                            events.append(EventIR(eid, pos, "lp", points, ename))
+                            occupied_coords.add(pos)
+                            cells.add(pos)
+                            has_lp_pickup = True
+                            continue
                     for k in v11_vals:
+                        if k >= 201:
+                            continue
                         if k in stat_table:
                             stat_pairs.append(stat_table[k])
-                        elif k >= 201:
-                            audit["ignored_level_items"] += 1
                         else:
                             sc = 2 if k <= 50 else (3 if k <= 100 else (5 if k <= 200 else 0))
                             if sc:
@@ -1130,29 +1579,14 @@ def load_rmxp_7630(game_dir, objective="auto"):
             # 6. Keys (CE 11 or 126 or standard key name) and passive utility pickups
             granted_keys = []
             non_key_items = []
-            last_v20 = None
-            last_v78 = 1
-            for c in all_cmds:
-                if c.code == 126 and len(c.parameters) >= 4 and c.parameters[1] == 0 and c.parameters[2] == 0:
-                    iid = c.parameters[0]
-                    iname = init_info["item_names"].get(iid, "")
-                    if iname in KEY_COLOR_MAP:
-                        granted_keys.append((KEY_COLOR_MAP[iname], c.parameters[3]))
-                    else:
-                        non_key_items.append((iid, iname))
-                elif c.code == 122 and len(c.parameters) >= 5 and c.parameters[2] == 0 and c.parameters[3] == 0:
-                    if c.parameters[:2] == [20, 20]:
-                        last_v20 = c.parameters[4]
-                    elif c.parameters[:2] == [78, 78]:
-                        last_v78 = c.parameters[4]
-                elif c.code == 117 and c.parameters == [11] and last_v20 is not None:
-                    iname = init_info["item_names"].get(last_v20, "")
-                    if iname in KEY_COLOR_MAP:
-                        granted_keys.append((KEY_COLOR_MAP[iname], last_v78))
-                    else:
-                        non_key_items.append((last_v20, iname))
-                    last_v20 = None
-                    last_v78 = 1
+            for kind, iid, qty in item_grants:
+                if kind != "item":
+                    continue
+                iname = init_info["item_names"].get(iid, "")
+                if iname in KEY_COLOR_MAP:
+                    granted_keys.append((KEY_COLOR_MAP[iname], qty))
+                else:
+                    non_key_items.append((iid, iname))
             if granted_keys:
                 # Emit first key grant (for standard single-key pickups qty is sum if same color)
                 c0, q0 = granted_keys[0][0], sum(q for c_idx, q in granted_keys if c_idx == granted_keys[0][0])
@@ -1160,7 +1594,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 occupied_coords.add(pos)
                 cells.add(pos)
                 continue
-            if ename in KEY_COLOR_MAP:
+            if 11 not in ce_calls and ename in KEY_COLOR_MAP:
                 events.append(EventIR(eid, pos, "key", (KEY_COLOR_MAP[ename], 1), ename))
                 occupied_coords.add(pos)
                 cells.add(pos)
@@ -1209,8 +1643,22 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     audit["gold_pickups"] += 1
                     continue
 
+            is_dark = 15 in ce_calls or any(kw in ename for kw in OBSTACLE_KEYWORDS)
+            if is_dark and 15 not in ce_calls and _is_cosmetic_dark_wall(pages):
+                occupied_coords.add(pos)
+                cells.add(pos)
+                audit["pure_dark_walls_opened"] += 1
+                continue
+
             # 8. Remaining ignored shops/NPCs/decorations: remove permanently blocking tiles from cells
             is_shop = is_shop_like or ("商店" in ename)
+            if equip_grants and not is_shop and all(
+                _is_template_arg_var(c) or _presentation_command(c)
+                or c.code == 214 or (c.code == 117 and c.parameters in ([11], [13]))
+                for c in all_cmds
+            ):
+                cells.add(pos)
+                continue
             if is_shop:
                 audit["ignored_shops"] += 1
             elif ename == "npc" or (101 in codes_present and not codes_present - {101, 401, 108, 408, 121, 111, 115, 411, 412, 250, 106, 123, 117}):
@@ -1219,35 +1667,34 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 audit["unhandled_events"] += 1
 
             sel_cmds0 = _extract_cmds_selected_branch(cmds0)
-            has_gate = any(
-                c.code == 111 and c.parameters and c.parameters[0] in (1, 8)
-                for c in sel_cmds0
+            has_command_gate = any(
+                (c.code == 111 and c.parameters and c.parameters[0] in (1, 7, 8, 12))
+                or (c.code == 121 and not _standard_switch_command(c))
+                or (c.code == 122 and not _is_template_arg_var(c))
+                or (c.code == 125 and c.parameters and c.parameters[0] == 1)
+                for c in all_cmds
             )
-            has_vanish_cmd = (not has_gate) and any(
+            has_vanish_cmd = any(
                 (c.code == 214)
                 or (c.code == 117 and c.parameters == [13])
                 or (c.code == 123 and len(c.parameters) >= 2 and c.parameters[1] == 0)
                 for c in sel_cmds0
             )
-            has_blank_final_page = (
-                len(pages) >= 2
-                and not [c for c in (getattr(pages[-1], "list", ()) or ()) if c.code]
-                and (
-                    getattr(pages[-1], "graphic", None) is None
-                    or (
-                        getattr(pages[-1].graphic, "tile_id", 0) == 0
-                        and not string(getattr(pages[-1].graphic, "character_name", ""))
-                    )
-                )
+            has_gate = has_command_gate or any(_has_page_gate(page) for page in pages)
+            is_autorun_cutscene = (
+                not (is_shop or is_dark or has_command_gate)
+                and len(pages) >= 2
+                and getattr(pg0, "trigger", 0) == 3
+                and not pg0.condition.variable_valid
+                and _blank_final_page(pages)
+                and not _has_page_gate(pages[-1])
+                and any(_clears_final_page(c, pages) for c in sel_cmds0)
             )
-            is_vanishing = (not is_shop) and (has_vanish_cmd or has_blank_final_page)
-
-            graphic = getattr(pg0, "graphic", None)
-            has_graphic = bool(
-                graphic is not None
-                and (getattr(graphic, "tile_id", 0) > 0 or string(getattr(graphic, "character_name", "")))
+            is_vanishing = is_autorun_cutscene or (
+                not (is_shop or is_dark or has_gate)
+                and (has_vanish_cmd or _blank_final_page(pages))
             )
-            if has_graphic and not getattr(pg0, "through", False) and not is_vanishing:
+            if not is_vanishing and any(_has_graphic(page) and not page.through for page in pages):
                 blocked_npc_cells.add(pos)
 
     start_at = init_info["start_at"]
@@ -1303,6 +1750,9 @@ def load_rmxp_7630(game_dir, objective="auto"):
             resolved_objective = "reach_goal"
 
     audit["resolved_objective"] = resolved_objective
+    audit["unmodeled_named_traits"] = dict(sorted(unmodeled_named_traits.items()))
+    if audit["ignored_equip_items"]:
+        audit["ignored_equip_reason"] = "manual_equip_slot"
 
     # Determine effective ward usage (Switch[19] in 7630)
     if 19 in sw_state:
@@ -1310,12 +1760,17 @@ def load_rmxp_7630(game_dir, objective="auto"):
     else:
         use_ward = init_info["actor_stats"].get("int", 0) > 0 or has_mdef_gem
 
+    init_lp = _initial_level_points(vars_init, sw_state, flat_levels, lp_options)
+    if has_lp_pickup or init_lp > 0:
+        shops.append(ShopIR(0, (0, 0, 0), "属性加点", "lp", ("fixed",), -1, lp_options, remote=True))
+        audit["shops_parsed"] += 1
+
     a_stats = init_info["actor_stats"]
     init_hp = max(a_stats.get("hp", 100), 1)
     init_atk = a_stats.get("str", 10)
     init_def = a_stats.get("dex", 10)
     init_ward = a_stats.get("int", 0) if use_ward else 0
-    if shops:
+    if shops or audit["tolls_parsed"]:
         initial = IRState(
             at=start_at,
             hp=init_hp,
@@ -1328,6 +1783,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
             done=0,
             gold=init_info["start_gold"],
             shop_counts=tuple(init_shop_counts),
+            lp=init_lp,
         )
     else:
         initial = State(

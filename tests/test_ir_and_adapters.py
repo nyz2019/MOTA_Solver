@@ -1,3 +1,4 @@
+from collections import Counter
 import json
 import unittest
 
@@ -10,10 +11,8 @@ from mota.static_solver import solve_tower
 
 CORPUS_ROOT = legacy_corpus_root()
 require_legacy_corpus = unittest.skipUnless(
-    CORPUS_ROOT is not None, "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
+    CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
 )
-
-
 require_lightq = unittest.skipUnless(
     (DATA / "Tileset.rxdata").is_file(), "optional LightQ data unavailable"
 )
@@ -149,13 +148,45 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
                 load_rmxp_7630(CORPUS_ROOT / rel)
 
     @require_legacy_corpus
-    def test_rmxp_7630_real_stats_and_verified_solves(self):
+    def test_rmxp_7630_real_named_magic_traits(self):
         cases = (
-            ("已知作者的魔塔/641_6700417 - 雨", 16),
-            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 1171),
-            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 1774),
+            ("未知作者的魔塔/逃出魔塔", {
+                ("蓝法师:64", (0, 1, 1, 0)): 6,
+                ("红法师:64", (0, 1, 1, 0)): 4,
+                ("魔王", (0, 0, 1, 0)): 1,
+            }),
+            ("已知作者的魔塔/结界卫兵 - 雪山魔塔", {
+                ("初级法师:64", (0, 1, 1, 0)): 6,
+                ("高级法师:64", (0, 1, 1, 0)): 4,
+                ("高级骑士", (0, 0, 1, 0)): 2,
+                ("魔王", (0, 0, 1, 0)): 1,
+            }),
+            ("已知作者的魔塔/潜海的喀秋莎 - 单层魔塔四合一/这也是魔塔", {
+                ("十字:8", (0, 0, 1, 1)): 3,
+                ("死人:16", (1, 0, 1, 0)): 3,
+                ("魔人:64", (0, 1, 1, 0)): 3,
+                ("剑逼:128", (0, 0, 2, 0)): 3,
+            }),
         )
-        for rel, expected_min_hp in cases:
+        for rel, expected in cases:
+            with self.subTest(tower=rel):
+                ir, _ = load_rmxp_7630(CORPUS_ROOT / rel)
+                names = {name for name, _ in expected}
+                actual = Counter((e.display_name, e.value[4:8]) for e in ir.events
+                                 if e.kind == "monster" and e.display_name in names)
+                self.assertEqual(actual, expected)
+
+    @require_legacy_corpus
+    def test_rmxp_7630_real_stats_and_verified_solves(self):
+        standard_search = {"seconds": 8.0, "width": 300}
+        cases = (
+            ("已知作者的魔塔/641_6700417 - 雨", 16, standard_search),
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 723, {"seconds": 12.0, "width": 300}),
+            # Magic, first-strike, solid, and multi-hit traits apply true named damage.
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 1364,
+             {"seconds": 60.0, "width": 600, "enable_macros": True}),
+        )
+        for rel, expected_min_hp, search in cases:
             with self.subTest(tower=rel):
                 ir, audit = load_rmxp_7630(CORPUS_ROOT / rel, objective="auto")
                 self.assertNotEqual(
@@ -165,7 +196,7 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
                 self.assertLess(ir.initial.attack, 999)
                 self.assertEqual(audit["ignored_shops"], 0)
 
-                sol, _ = solve_tower(ir, seconds=8.0, width=300)
+                sol, _ = solve_tower(ir, **search)
                 self.assertIsNotNone(sol)
                 records = ir.unpack_route(sol)
                 final, counts, minimum = ir.verify_records(records)

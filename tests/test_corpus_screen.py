@@ -14,7 +14,7 @@ from mota.corpus_screen import classify_tower, discover_corpus, screen_rmxp_towe
 
 CORPUS_ROOT = paths.legacy_corpus_root()
 require_legacy_corpus = unittest.skipUnless(
-    CORPUS_ROOT is not None, "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
+    CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Set MOTA_LEGACY_CORPUS to run historical RMXP fixtures"
 )
 
 

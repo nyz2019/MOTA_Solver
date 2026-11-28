@@ -1,6 +1,6 @@
 """Unified static Magic Tower Intermediate Representation (Layer 2) and Replay Oracle."""
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from .lightq_sample import DIRECTIONS, Node, State
@@ -16,7 +16,7 @@ class EventIR:
 
     id: int
     at: tuple
-    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "goal" | "talk"
+    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "lp" | "toll" | "goal" | "talk"
     value: object
     name: str
     display_name: str = ""
@@ -28,6 +28,7 @@ class IRState(State):
 
     gold: int = 0
     shop_counts: tuple = ()
+    lp: int = 0
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class ShopIR:
     pricing: tuple
     counter_id: int
     options: tuple
+    remote: bool = False
 
     def price(self, option_idx, shop_counts=()):
         """Compute current cost for option_idx given current global/local shop_counts."""
@@ -114,15 +116,25 @@ class StaticTowerIR:
         self.sentry_events = frozenset(sentry_events)
         self.metadata = dict(metadata or {})
 
+        self.events = list(events)
         self.shops = tuple(shops)
+        tolls = [event for event in self.events if event.kind == "toll"]
+        if any(type(event.value) is not int or event.value < 1 for event in tolls):
+            raise ValueError("Toll cost must be a positive integer")
+        self.uses_gold_state = bool(self.shops or tolls)
+        self.uses_lp_state = (bool(getattr(initial, "lp", 0))
+                              or any(s.currency == "lp" for s in self.shops)
+                              or any(e.kind == "lp" for e in self.events))
         self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
+        map_shop_at = {s.at: i for i, s in enumerate(self.shops) if not s.remote}
+        self._shop_refs = {(s.at, s.id): i for i, s in enumerate(self.shops)}
 
         max_counter = max((s.counter_id for s in self.shops), default=-1)
         default_counts = tuple(self.metadata.get("init_shop_counts", ()))
         if len(default_counts) <= max_counter:
             default_counts = default_counts + (0,) * (max_counter + 1 - len(default_counts))
 
-        if self.shops and not isinstance(initial, IRState):
+        if (self.uses_gold_state or self.uses_lp_state) and not isinstance(initial, IRState):
             self.initial = IRState(
                 at=initial.at,
                 hp=initial.hp,
@@ -137,26 +149,17 @@ class StaticTowerIR:
                 shop_counts=default_counts,
             )
         elif self.shops and len(initial.shop_counts) <= max_counter:
-            self.initial = IRState(
-                at=initial.at,
-                hp=initial.hp,
-                attack=initial.attack,
-                defense=initial.defense,
-                ward=initial.ward,
-                xp=initial.xp,
-                rank=initial.rank,
-                keys=initial.keys,
-                done=initial.done,
-                gold=initial.gold,
+            self.initial = replace(
+                initial,
                 shop_counts=initial.shop_counts + (0,) * (max_counter + 1 - len(initial.shop_counts)),
             )
         else:
             self.initial = initial
 
-        self.cells = set(cells) - (self.shop_at.keys() - {self.initial.at})
+        self.cells = set(cells) - (map_shop_at.keys() - {self.initial.at})
         self.cells.add(self.initial.at)
+        self.cells.update(event.at for event in tolls)
         self.portals = dict(portals)
-        self.events = list(events)
         self.event_at = {e.at: i for i, e in enumerate(self.events)}
 
         if self.objective == "full_clear":
@@ -174,7 +177,7 @@ class StaticTowerIR:
             if (e.at[0], e.id) in self.sentry_events
         )
 
-        walkable_or_nodes = self.cells | self.event_at.keys() | self.shop_at.keys()
+        walkable_or_nodes = self.cells | self.event_at.keys() | map_shop_at.keys()
         self.neighbors = {}
         for pos in walkable_or_nodes:
             mid, x, y = pos
@@ -184,10 +187,10 @@ class StaticTowerIR:
                 if (mid, x + dx, y + dy) in walkable_or_nodes
             ]
 
-        self._build_packed_graph()
+        self._build_packed_graph(map_shop_at)
         self._neighborhood_cache = lru_cache(maxsize=40000)(self._compute_neighborhood)
 
-    def _build_packed_graph(self):
+    def _build_packed_graph(self, map_shop_at):
         blockers = {p: self.event_at[p] for p in self.cells if p in self.event_at}
         dynamic = blockers.keys() | ({self.gate_at} if self.gate_at is not None else set())
         links = {
@@ -233,8 +236,8 @@ class StaticTowerIR:
                 for target, _ in self.neighbors[position]:
                     if target in self.event_at:
                         contacts[self.event_at[target]] = position
-                    elif target in self.shop_at:
-                        s_contacts[self.shop_at[target]] = position
+                    elif target in map_shop_at:
+                        s_contacts[map_shop_at[target]] = position
             bit = 1 << group_id
             self.edges.append(edges & ~bit)
             self.contacts.append(contacts)
@@ -331,6 +334,7 @@ class StaticTowerIR:
         at, hp, keys = origin, state.hp, state.keys
         attack, defense, ward, xp, rank = state.attack, state.defense, state.ward, state.xp, state.rank
         gold_gain = 0
+        lp = getattr(state, "lp", 0)
         is_boss = event.at == self.boss_at
 
         if event.kind == "goal":
@@ -378,6 +382,14 @@ class StaticTowerIR:
             hp += value
         elif event.kind == "gold":
             gold_gain = int(value)
+        elif event.kind == "lp":
+            if state.done & (1 << index):
+                return None
+            lp += value
+        elif event.kind == "toll":
+            if state.done & (1 << index) or getattr(state, "gold", 0) < value:
+                return None
+            gold_gain = -value
         elif event.kind == "key":
             color_idx, qty = (value, 1) if isinstance(value, int) else value
             count = keys[color_idx] + qty
@@ -387,7 +399,7 @@ class StaticTowerIR:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
 
-        if self.shops or isinstance(state, IRState):
+        if self.uses_gold_state or self.uses_lp_state or isinstance(state, IRState):
             return IRState(
                 at,
                 hp,
@@ -400,6 +412,7 @@ class StaticTowerIR:
                 state.done | (1 << index),
                 gold=getattr(state, "gold", 0) + gold_gain,
                 shop_counts=getattr(state, "shop_counts", ()),
+                lp=lp,
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, state.done | (1 << index))
 
@@ -411,6 +424,7 @@ class StaticTowerIR:
         cost = shop.price(option_idx, shop_counts)
         gold = getattr(state, "gold", 0)
         xp = state.xp
+        lp = getattr(state, "lp", 0)
         if shop.currency == "gold":
             if gold < cost:
                 return None
@@ -419,6 +433,10 @@ class StaticTowerIR:
             if xp < cost:
                 return None
             xp -= cost
+        elif shop.currency == "lp":
+            if lp < cost:
+                return None
+            lp -= cost
         else:
             raise ValueError(f"Unsupported shop currency {shop.currency!r}")
 
@@ -451,12 +469,15 @@ class StaticTowerIR:
             state.done,
             gold=gold,
             shop_counts=shop_counts,
+            lp=lp,
         )
 
-    def _find_shop_contact(self, parents, shop_at):
+    def _find_shop_contact(self, parents, shop, position):
+        if shop.remote:
+            return position, "remote"
         for origin in parents:
             for target, direction in self.neighbors[origin]:
-                if target == shop_at:
+                if target == shop.at:
                     return origin, direction
         return None
 
@@ -475,7 +496,7 @@ class StaticTowerIR:
                 _, shop_idx, option_idx = ev_ref
                 shop = self.shops[shop_idx]
                 opt = shop.options[option_idx]
-                contact = self._find_shop_contact(parents, shop.at)
+                contact = self._find_shop_contact(parents, shop, state.at)
                 if contact is None:
                     raise RuntimeError("shop unreachable during replay", shop)
                 origin, direction = contact
@@ -541,12 +562,17 @@ class StaticTowerIR:
                     "钥匙": result.keys,
                     "结算落点": result.at,
                 }
-                if isinstance(result, IRState):
+                if self.uses_gold_state or isinstance(result, IRState):
                     rec["金币"] = result.gold
-                if self.shops:
+                if self.shops or self.uses_gold_state:
                     rec["商店计数"] = result.shop_counts
+                if event.kind == "toll":
+                    rec["花费"] = event.value
+                    rec["货币"] = "gold"
                 if event.kind == "monster" and event.display_name:
                     rec["怪物名"] = event.display_name
+            if self.uses_lp_state:
+                rec["属性点"] = result.lp
             yield rec
             state = result
         if state.at != self.exit_at or (state.done & self.required) != self.required:
@@ -557,10 +583,11 @@ class StaticTowerIR:
         order = []
         cur = result
         while cur.parent is not None:
-            order.append(cur.event)
+            order.append(cur)
             cur = cur.parent
         node = Node(self.initial)
-        for item in reversed(order):
+        for packed_node in reversed(order):
+            item = packed_node.event
             contacts, cells = self.reach(node.state.done, node.state.at)
             candidates, groups = self.neighborhood(node.state.done, node.state.at)
             packed_cells = {
@@ -570,20 +597,21 @@ class StaticTowerIR:
                 raise ValueError("packed walk graph disagrees with coordinate graph")
             if isinstance(item, tuple) and len(item) == 3 and item[0] == "shop":
                 _, shop_idx, opt_idx = item
-                sc = self._find_shop_contact(cells, self.shops[shop_idx].at)
+                sc = self._find_shop_contact(cells, self.shops[shop_idx], node.state.at)
                 if sc is None:
                     raise ValueError("packed shop unreachable during unpack")
                 origin, _ = sc
                 successor = self.resolve_shop(node.state, shop_idx, opt_idx, origin)
                 if successor is None:
                     raise ValueError("packed shop purchase cannot be replayed")
-                node = Node(successor, node, item)
             else:
                 origin, _ = contacts[item]
                 successor = self.resolve(node.state, item, origin)
                 if successor is None:
                     raise ValueError("packed route cannot be replayed")
-                node = Node(successor, node, item)
+            if self.uses_lp_state and successor.lp != packed_node.state.lp:
+                raise ValueError("packed level point state differs")
+            node = Node(successor, node, item)
         records = list(self.replay(node))
         self.verify_records(records, require_economy=True)
         return records
@@ -612,19 +640,29 @@ class StaticTowerIR:
             target = tuple(record["事件位置"])
             previous_hp = state.hp
             if record["类别"] == "shop":
-                shop_idx = self.shop_at[target]
+                shop_idx = self._shop_refs.get((target, record["事件ID"]))
+                if shop_idx is None:
+                    raise ValueError((step, "invalid shop input", target))
                 shop = self.shops[shop_idx]
+                direction = record["接触方向"]
+                valid_contact = direction == "remote" if shop.remote else (
+                    (target, direction) in self.neighbors[position]
+                )
                 if (
                     position != tuple(record["起格"])
-                    or (target, record["接触方向"]) not in self.neighbors[position]
-                    or shop.id != record["事件ID"]
+                    or not valid_contact
                 ):
                     raise ValueError((step, "invalid shop input", target))
-                option = record["选项索引"]
-                _verify_economy_field(record, "花费", shop.price(option, state.shop_counts), step,
-                                      required=require_economy)
-                _verify_economy_field(record, "货币", shop.currency, step, required=require_economy)
-                state = self.resolve_shop(state, shop_idx, option, position)
+                option_idx = record["选项索引"]
+                expected_price = shop.price(option_idx, state.shop_counts)
+                need_payment = (
+                    require_economy or shop.currency == "lp" or "花费" in record or "货币" in record
+                )
+                if need_payment and record.get("花费") != expected_price:
+                    raise ValueError((step, "shop payment differs", "花费", target))
+                if need_payment and record.get("货币") != shop.currency:
+                    raise ValueError((step, "shop payment differs", "货币", target))
+                state = self.resolve_shop(state, shop_idx, option_idx, position)
             else:
                 index = self.event_at[target]
                 if (
@@ -632,8 +670,13 @@ class StaticTowerIR:
                     or (target, record["接触方向"]) not in self.neighbors[position]
                     or (state.done & (1 << index))
                     or self.events[index].id != record["事件ID"]
+                    or self.events[index].kind != record["类别"]
                 ):
                     raise ValueError((step, "invalid event input", target))
+                if self.events[index].kind == "toll" and (
+                    record.get("花费"), record.get("货币")
+                ) != (self.events[index].value, "gold"):
+                    raise ValueError((step, "toll payment differs", target))
                 state = self.resolve(state, index, position)
 
             if state is None or (
@@ -659,10 +702,18 @@ class StaticTowerIR:
             ):
                 raise ValueError((step, "event result differs", target))
 
-            if isinstance(state, IRState):
-                _verify_economy_field(record, "金币", state.gold, step, required=require_economy or bool(self.shops))
+            if self.uses_gold_state or isinstance(state, IRState):
+                _verify_economy_field(
+                    record, "金币", state.gold, step,
+                    required=require_economy or self.uses_gold_state or bool(self.shops),
+                )
             if self.shops and state.shop_counts != tuple(record["商店计数"]):
                 raise ValueError((step, "shop state result differs", target))
+            elif self.uses_gold_state and "商店计数" in record and state.shop_counts != tuple(record["商店计数"]):
+                raise ValueError((step, "currency state result differs", target))
+            if self.uses_lp_state or "属性点" in record:
+                if getattr(state, "lp", 0) != record.get("属性点"):
+                    raise ValueError((step, "level point state differs", target))
 
             kind = "shop" if record["类别"] == "shop" else self.events[index].kind
             if kind in counts:

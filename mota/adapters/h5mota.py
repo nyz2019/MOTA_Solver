@@ -1,0 +1,947 @@
+"""Import the declarative, static subset of mota-js projects without running JavaScript."""
+import re
+from collections import Counter
+from hashlib import sha256
+from pathlib import Path
+
+from ..ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
+
+
+_KEYS = ("yellowKey", "blueKey", "redKey", "greenKey")
+_KEY_NAMES = ("黄", "蓝", "红", "绿")
+_DOORS = {key.removesuffix("Key") + "Door": key for key in _KEYS}
+_STATS = {"atk": 2, "def": 3, "mdef": 5}
+_GEMS = {"redGem": "atk", "blueGem": "def", "greenGem": "mdef"}
+_POTIONS = {"redPotion", "bluePotion", "yellowPotion", "greenPotion", "whitePotion"}
+_ITEMS = _GEMS | dict.fromkeys(_POTIONS, "hp")
+_UI_ACTIONS = {"comment", "text", "autoText", "scrollText", "tip", "playSound",
+               "playBgm", "pauseBgm", "resumeBgm", "showStatusBar", "hideStatusBar",
+               "setText", "sleep"}
+_TOKEN = re.compile(
+    r"(?P<skip>[ \t\v\f\r\n\u2028\u2029\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\ufeff]+"
+    r"|//[^\r\n\u2028\u2029]*|/\*[\s\S]*?\*/)"
+    r"|(?P<string>\"(?:\\[\s\S]|[^\"\\\r\n])*\"|'(?:\\[\s\S]|[^'\\\r\n])*')"
+    r"|(?P<number>-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?)"
+    r"|(?P<ident>[^\W\d][\w$]*|\$[\w$]*)|(?P<punct>[\s\S])"
+)
+_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|\r\n|[\s\S])")
+_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "b": "\b", "f": "\f", "v": "\v", "0": "\0",
+            "\r": "", "\n": "", "\r\n": ""}
+_RNG = re.compile(
+    r"\b(?:Math\s*(?:\.\s*random\b|\[\s*['\"]random['\"]\s*\])"
+    r"|core\s*\.\s*(?:rand2?|random)\b|rand2?\s*\()"
+)
+_COMBAT_HOOK = re.compile(r"\b(?:getDamageInfo|getRealDamage|getDamage|getEnemyInfo|checkBlock|"
+                          r"beforeBattle|afterBattle|battle)\b")
+# ckcz123/mota-js@3efb548e407ad2b8007b498cb98401e2012a0b55, project/functions.js.
+# Match the whole script so changes outside the named combat hooks also fail the check.
+_STANDARD_FUNCTIONS_SHA256 = frozenset({
+    "88121031495093224005d52e373418dc909e7286bab6d86e37254e91a722e9ec",
+    # v2.8-release, same special 0–6 damage/award rules in the supported subset.
+    "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
+})
+# Function spans (character count, LF-normalized SHA-256) from mota-js.
+# Fixed spans let us skip approved code without lexing arbitrary JavaScript bodies.
+# Existing v2.10.3-release spans come first where a v2.8-release span was added.
+_STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
+    "init": (
+        (93, "99a6b795aaf952beb05ace927828ec014a4bc37cee7a537bb5f8bcbf3b666226"),
+        (567, "6053bf77b94c124ffa217748ed7eb859834db7032884cb64a1ff7517c9b853b1"),
+    ),
+    "drawLight": (
+        (2346, "d2778d0d64309e914efff7f19ca213ff64a81950a85bb497f2ad0c9498825920"),
+        (2267, "e3076ef3d9685e5e97b9ec244e1dd5d5d2b7574d4c73f57db659cee0c94323a1"),
+        (2266, "b4133250478f8987477dad2b4ff00462148439ef4927e3cfda4e14c2475f56b5"),
+    ),
+    "shop": ((6304, "eab62c1ff27acd16b2c8c466364290d7a1b80be52baea0a874f3fa422d576011"),),
+    "removeMap": ((3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),),
+    "fiveLayers": ((5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),),
+    "itemShop": ((9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),),
+    "enemyLevel": (
+        (3445, "d889fdb1ce1c6ab5c4eb84bd3220f24ae66b6c1c2b28178401a6fd42f60e5dd1"),
+        (3340, "247f8140239da0ef4a32ad3bd40cbcc6f31447201a45736ff448f0e5b10b9f89"),
+    ),
+    "dynamicHp": ((710, "3ca4b8602e53215ebb9f12c5aea2e3119948cc868a602611dfa5f663c323bb01"),),
+    "multiHeros": ((4543, "add13f9494585e0d28b38c728acdecf1a554334d415dc50ad75a0ebe3ecc61e5"),),
+    "heroFourFrames": ((2019, "c9fbd1f677cc9a6393534423d194bd545491ec47064aa35de224acade738eeb7"),),
+    "routeFixing": ((3768, "5a1e0d64340b426430b646bf97e7dad70a888cb0e16e7879f626024bf67224e5"),),
+    "numpad": ((6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),),
+    "sprites": ((5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),),
+    "hotReload": ((7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),),
+    # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
+    "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
+}
+_PLUGIN_COMBAT_KEYS = {"override", "checkBlock", "getDamageInfo", "getDamage", "getEnemyInfo", "battle"}
+
+
+def _unquote(token):
+    def decode(match):
+        code = match[1]
+        if len(code) > 1 and code[0] in "ux":
+            return chr(int(code[1:], 16))
+        return _ESCAPES.get(code, code)
+
+    return _ESCAPE.sub(decode, token[1:-1])
+
+
+def _code(source):
+    """Blank comments while preserving string literals and token boundaries."""
+    return "".join(
+        " " if match.lastgroup == "skip" else match[0] for match in _TOKEN.finditer(source)
+    )
+
+
+def _reject(reason, where, detail):
+    raise UnsupportedTowerError(f"{reason}:{where}: {detail}")
+
+
+def _check_rng(value, where):
+    if isinstance(value, str) and _RNG.search(_code(value)):
+        _reject("rng", where, "random expression")
+
+
+class _LiteralParser:
+    def __init__(self, source, where):
+        self.where = where
+        self.source = source
+        self.seek(0)
+
+    def seek(self, offset):
+        self.tokens = (m for m in _TOKEN.finditer(self.source, offset) if m.lastgroup != "skip")
+        self.current = next(self.tokens, None)
+
+    def take(self, expected=None):
+        match = self.current
+        if match is None or (expected is not None and match[0] != expected):
+            self.fail(f"expected {expected or 'a token'}")
+        self.current = next(self.tokens, None)
+        return match
+
+    def accept(self, token):
+        if self.current is not None and self.current[0] == token:
+            self.take()
+            return True
+        return False
+
+    def fail(self, message):
+        found = "end of file" if self.current is None else repr(self.current[0][:40])
+        _reject("parse_error", self.where, f"{message}, found {found}")
+
+    def assignment(self, family, floor_id=None):
+        if self.current is None and family == "functions":
+            return {}
+        self.accept("var") or self.accept("let") or self.accept("const")
+        lhs = self.take()[0]
+        if floor_id is not None and lhs == "main":
+            self.take(".")
+            self.take("floors")
+            if self.accept("."):
+                lhs = self.take()[0]
+            else:
+                self.take("[")
+                token = self.take()
+                if token.lastgroup != "string":
+                    self.fail("expected a quoted floor ID")
+                lhs = _unquote(token[0])
+                self.take("]")
+            if lhs != floor_id:
+                self.fail(f"expected floor assignment for {floor_id}")
+        elif family == "plugins":
+            if not re.fullmatch(r"plugins_[A-Za-z0-9_$]+", lhs):
+                self.fail("expected a plugins_* assignment")
+        elif not (lhs == family or lhs.startswith(f"{family}_")):
+            self.fail(f"expected {family} assignment")
+        self.take("=")
+        value = self.plugins() if family == "plugins" else self.value()
+        self.accept(";")
+        if self.current is not None:
+            self.fail("unexpected code after assignment")
+        return _object(value, self.where)
+
+    def plugins(self):
+        self.take("{")
+        entries = {}
+        while not self.accept("}"):
+            token = self.take()
+            if token.lastgroup not in ("ident", "string") or "\\" in token[0]:
+                self.fail("expected a literal plugin key without escapes")
+            name = token[0][1:-1] if token.lastgroup == "string" else token[0]
+            if name in entries or name == "__proto__":
+                self.fail(f"duplicate or reserved plugin key {name!r}")
+            self.take(":")
+            entries[name] = None if self.accept("null") else self.plugin_function(name)
+            if self.accept("}"):
+                break
+            self.take(",")
+        return entries
+
+    def plugin_function(self, name):
+        if self.current is None or self.current[0] != "function":
+            self.fail("expected a plugin function or null")
+        start = self.current.start()
+        for length, digest in _STANDARD_PLUGIN_BODIES.get(name, ()):
+            if sha256(self.source[start:start + length].encode("utf-8")).hexdigest() == digest:
+                self.seek(start + length)
+                return True
+        if name == "init":
+            # Legacy empty init stubs can only install an empty post-load callback.
+            for token in ("function", "(", ")", "{"):
+                self.take(token)
+            if self.accept("this"):
+                for token in (".", "_afterLoadResources", "=", "function", "(", ")", "{", "}"):
+                    self.take(token)
+                self.accept(";")
+            if self.accept("}"):
+                return True
+        reason = "custom_combat_formula" if name in _PLUGIN_COMBAT_KEYS else "nonstandard_gimmick"
+        _reject(reason, self.where, f"unrecognized body for plugin {name!r}")
+
+    def value(self):
+        if self.accept("{"):
+            return self.collection("}", {})
+        if self.accept("["):
+            return self.collection("]", [])
+        match = self.take()
+        token = match[0]
+        if match.lastgroup == "string":
+            return _unquote(token)
+        if match.lastgroup == "number":
+            return float(token) if any(c in token for c in ".eE") else int(token)
+        if token in ("true", "false", "null"):
+            return {"true": True, "false": False, "null": None}[token]
+        self.fail(f"unsupported JavaScript value {token!r}")
+
+    def collection(self, end, value):
+        while not self.accept(end):
+            if isinstance(value, dict):
+                key = self.take()
+                if key.lastgroup not in ("string", "ident", "number"):
+                    self.fail("expected an object key")
+                name = _unquote(key[0]) if key.lastgroup == "string" else key[0]
+                self.take(":")
+                value[name] = self.value()
+            else:
+                value.append(self.value())
+            if self.accept(end):
+                break
+            self.take(",")
+        return value
+
+
+def functions_digest(source):
+    """Hash functions.js consistently across BOM and newline styles."""
+    normalized = source.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")
+    return sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def _parse_source(source, where, family, floor_id=None):
+    if family == "functions" and functions_digest(source) in _STANDARD_FUNCTIONS_SHA256:
+        return {}
+
+    if family == "functions":
+        code = _code(source)
+        hook = _COMBAT_HOOK.search(code)
+        if hook:
+            _reject("custom_combat_formula", where, f"{hook[0]} in unrecognized script")
+        _check_rng(code, where)
+        # Retain support for empty legacy script stubs.
+        code = re.sub(r"\bfunction\s*\(\s*\)\s*\{\s*this\s*\.\s*_afterLoadResources"
+                      r"\s*=\s*function\s*\(\s*\)\s*\{\s*\}\s*;?\s*\}", "null", code)
+        code = re.sub(r"\bfunction\s*\(\s*\)\s*\{\s*\}", "null", code)
+        try:
+            stubs = _LiteralParser(code, where).assignment(family)
+        except UnsupportedTowerError:
+            _reject("nonstandard_gimmick", where, "unrecognized executable script hook")
+        if any(value is not None for value in stubs.values()):
+            _reject("nonstandard_gimmick", where, "unrecognized script hook")
+        return stubs
+
+    try:
+        if family == "plugins":
+            source = source.replace("\r\n", "\n").replace("\r", "\n")
+        return _LiteralParser(source, where).assignment(family, floor_id)
+    except UnsupportedTowerError:
+        if family != "plugins":
+            _check_rng(source, where)
+        raise
+    except (RecursionError, ValueError) as exc:
+        _reject("parse_error", where, str(exc))
+
+
+def _read(path, family, floor_id=None):
+    where = f"floors/{path.name}" if floor_id is not None else path.name
+    try:
+        source = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        _reject("parse_error", where, str(exc))
+    return _parse_source(source, where, family, floor_id)
+
+
+def _object(value, where):
+    if not isinstance(value, dict):
+        _reject("parse_error", where, "expected an object")
+    return value
+
+
+def _array(value, where):
+    if not isinstance(value, list):
+        _reject("parse_error", where, "expected an array")
+    return value
+
+
+def _number(value, where, minimum=0):
+    if isinstance(value, str) and re.fullmatch(r"\d+", value.strip()):
+        value = int(value)
+    if type(value) is not int or value < minimum:
+        _reject("unsupported_value", where, f"expected an integer >= {minimum}, got {value!r}")
+    return value
+
+
+def _hero_inventory(hero):
+    inventory = Counter()
+    for name, entry in _object(hero.get("items", {}), "data.js hero.items").items():
+        where = f"hero.items.{name}"
+        if name in ("keys", "tools", "constants", "equips"):
+            inventory.update({key: _number(count, f"{where}.{key}")
+                              for key, count in _object(entry, where).items()})
+        else:
+            inventory[name] += _number(entry, where)
+    for name, count in inventory.items():
+        if count and name not in (*_KEYS, "book"):
+            _reject("unsupported_item", "data.js hero.items", name)
+    return inventory
+
+
+def _xy(value, where):
+    if isinstance(value, str):
+        value = value.split(",")
+    if not isinstance(value, (tuple, list)) or len(value) != 2:
+        _reject("parse_error", where, f"invalid coordinate {value!r}")
+    return tuple(_number(part, where) for part in value)
+
+
+def _executables(value, where):
+    """Scan executable fields, without interpreting dialogue as JavaScript."""
+    if isinstance(value, list):
+        for entry in value:
+            _executables(entry, where)
+    elif isinstance(value, dict):
+        if value.get("type") in ("comment", "text"):
+            return
+        for name, entry in value.items():
+            if name in {"condition", "function", "itemEffect", "canUseItemEffect", "useItemEffect",
+                        "need", "parallelDo", "script", "value"}:
+                _check_rng(entry, where)
+            _executables(entry, where)
+
+
+def _actions(raw, where, common, stack=()):
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        raw = [raw]
+    result = []
+    for action in _array(raw, where):
+        if isinstance(action, str):
+            continue
+        action = _object(action, where)
+        kind = action.get("type")
+        if kind in _UI_ACTIONS:
+            continue
+        if kind == "insert":
+            name = action.get("name")
+            if not isinstance(name, str) or name not in common or name in stack or action.get("args"):
+                _reject("dynamic_event", where, f"unsupported common event insertion {name!r}")
+            result.extend(_actions(common[name], where, common, (*stack, name)))
+        else:
+            result.append(action)
+    return result
+
+
+def _price(value, where):
+    expr = re.sub(r"\s+", "", str(value))
+    if expr.isdecimal():
+        return int(expr), 0, None
+    # The editor emits e.g. 20+2*flag:shop1, with -= and a separate counter increment.
+    base, sep, increment = expr.partition("+")
+    if not sep or not base.isdecimal():
+        _reject("unsupported_shop", where, f"unsupported price {value!r}")
+    factors = increment.split("*")
+    if len(factors) == 1:
+        factors.insert(0, "1")
+    if len(factors) == 2:
+        step, flag = factors
+        if flag.isdecimal():
+            step, flag = flag, step
+        if step.isdecimal() and int(step) > 0 and re.fullmatch(r"flag:[\w$]+", flag):
+            return int(base), int(step), flag[5:]
+    _reject("unsupported_shop", where, f"unsupported price {value!r}")
+
+
+def _shop_choice(choice, where, common, *, declared=False):
+    choice = _object(choice, where)
+    if choice.get("condition") not in (None, "", "true", True) or choice.get("_disabled"):
+        _reject("unsupported_shop", where, "conditional choice")
+    gains = Counter()
+    price = currency = counter = None
+    actions = _actions(choice.get("action"), where, common)
+    if "need" not in choice and actions in ([], [{"type": "break"}]):
+        return None
+    for action in actions:
+        kind = action.get("type")
+        if kind == "break" and action is actions[-1]:
+            continue
+        name = action.get("name")
+        operator = "+=" if kind == "addValue" else action.get("operator")
+        value = action.get("value")
+        if kind not in ("setValue", "addValue") or not isinstance(name, str):
+            _reject("unsupported_shop", where, f"unsupported purchase action {kind!r}")
+        if declared and name in {f"item:{key}" for key in _KEYS}:
+            _reject("unsupported_shop", where, f"key trading ({name})")
+        if name in ("status:money", "status:exp") and operator == "-=" and price is None:
+            currency = name
+            price = _price(value, where)
+            if counter is not None:
+                _reject("unsupported_shop", where, "counter advances before payment")
+        elif name.startswith("flag:") and operator == "+=" and counter is None and str(value) == "1":
+            counter = name[5:]
+        elif operator == "+=" and (name in {"status:hp", "status:atk", "status:def", "status:mdef"}
+                                   or name in {f"item:{key}" for key in _KEYS}):
+            gains[name] += _number(value, where)
+        else:
+            _reject("unsupported_shop", where, f"unsupported purchase effect {name!r}")
+    need = re.sub(r"\s+", "", str(choice.get("need", "")))
+    if currency is None or not need.startswith(currency + ">=") or not gains:
+        _reject("unsupported_shop", where, "expected a guarded currency payment and fixed rewards")
+    if _price(need.split(">=", 1)[1], where) != price or (price[2] and price[2] != counter):
+        _reject("unsupported_shop", where, "purchase guard, payment, or price counter disagree")
+    base, step, _ = price
+    if base <= 0:
+        _reject("unsupported_shop", where, "base price must be positive")
+    option = ShopOption(
+        str(choice.get("text", "")), None if step else base, gains["status:hp"],
+        gains["status:atk"], gains["status:def"], gains["status:mdef"],
+        tuple((index, gains[f"item:{key}"]) for index, key in enumerate(_KEYS)
+              if gains[f"item:{key}"]),
+    )
+    return currency, counter, (base, step), option
+
+
+def _enemy(enemy, where, flags):
+    special = enemy.get("special", 0)
+    special = special if isinstance(special, list) else [special]
+    if any(type(entry) is not int or entry not in range(7) for entry in special):
+        _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
+    if flags.get("enableAddPoint") and enemy.get("point", 0):
+        _reject("unsupported_enemy", where, "battle triggers an attribute point event")
+    hits = (2 if 4 in special else 1) * (3 if 5 in special else 1)
+    if 6 in special:
+        hits *= _number(enemy.get("n") or 4, where, 1)
+    return (
+        _number(enemy.get("hp"), where, 1),
+        _number(enemy.get("atk"), where),
+        _number(enemy.get("def"), where),
+        _number(enemy.get("exp", 0), where),
+        int(1 in special), 2 in special, hits, int(3 in special),
+        _number(enemy.get("money", 0), where),
+    )
+
+
+def _item_effect(item_id, item, ratio, values, where):
+    stat = _ITEMS.get(item_id)
+    effect = item.get("itemEffect")
+    if stat is None:
+        _reject("unsupported_item", where, "item has no known static effect")
+    if effect is None:
+        return stat, _number(values.get(item_id), where) * ratio
+    if isinstance(effect, str):
+        match = re.fullmatch(
+            r"core\.status\.hero\.(hp|atk|def|mdef)\s*\+=\s*"
+            r"(\d+|core\.values\.[\w$]+)(\s*\*\s*core\.status\.thisMap\.ratio)?\s*;?",
+            effect.strip(),
+        )
+        if match:
+            stat, amount, multiply = match.groups()
+            if amount.startswith("core.values."):
+                amount = values.get(amount.removeprefix("core.values."))
+            return stat, _number(amount, where) * (ratio if multiply else 1)
+    _reject("unsupported_item", where, "custom itemEffect")
+
+
+class _Project:
+    def __init__(self, directory):
+        root = Path(directory)
+        self.directory = root if (root / "data.js").is_file() else root / "project"
+        self.report = {
+            "name": root.name, "template_family": "mota-js", "parse_error": None,
+            "nonstandard_gimmick": None, "custom_combat_formula": None, "has_combat_rng": False,
+            "total_maps": 0, "playable_maps": 0, "monsters_total": 0, "monster_types": 0,
+            "keys_total": 0, "keys_by_name": {}, "doors_total": 0, "doors_by_name": {},
+            "gems_count": 0, "potions_count": 0, "shops_count": 0, "has_ending": False,
+        }
+        self.cells = set()
+        self.events = {}
+        self.goals = set()
+        self.portals = {}
+        self.shops = []
+        self.counters = {}
+        self.enemy_ids = set()
+        self.shop_defs = {}
+        self.shop_locations = {}
+        self.stairs = {}
+
+    def scan(self):
+        self.plugins = self.read("plugins")
+        if (self.directory / "functions.js").is_file():
+            self.read("functions")
+        data = self.read("data")
+        main = _object(data.get("main", {}), "data.js main")
+        first = _object(data.get("firstData"), "data.js firstData")
+        self.first = first
+        self.hero = _object(first.get("hero"), "data.js hero")
+        self.flags = _object(data.get("flags", {}), "data.js flags")
+        self.hero_flags = _object(self.hero.get("flags", {}), "data.js hero.flags")
+        self.values = _object(data.get("values", {}), "data.js values")
+        self.enemies = self.read("enemys")
+        self.items = self.read("items")
+        self.tiles = self.read("maps")
+        common = self.read("events")
+        self.common = _object(common.get("commonEvent", {}), "events.js commonEvent")
+        _executables(common, "events.js")
+        if set(common) - {"commonEvent"}:
+            _reject("dynamic_event", "events.js", "unrecognized global events")
+
+        floor_ids = _array(main.get("floorIds"), "data.js main.floorIds")
+        self.report["total_maps"] = len(floor_ids)
+        self.floors = {}
+        self.floor_numbers = {}
+        for index, floor_id in enumerate(floor_ids, 1):
+            if (not isinstance(floor_id, str) or not re.fullmatch(r"[\w-]+", floor_id)
+                    or floor_id in self.floor_numbers):
+                _reject("parse_error", "data.js main.floorIds", f"invalid or repeated floor ID {floor_id!r}")
+            floor = _read(self.directory / "floors" / f"{floor_id}.js", "floor", floor_id)
+            if floor.get("floorId", floor_id) != floor_id:
+                _reject("parse_error", floor_id, "declared floorId differs from assignment")
+            self.floor_numbers[floor_id] = index
+            self.floors[floor_id] = floor
+        if not self.floors:
+            _reject("parse_error", "data.js main.floorIds", "no floors")
+
+        self._validate_configuration(main, first)
+        self.quick_shop_availability = {floor.get("canUseQuickShop") is not False for floor in self.floors.values()}
+        visited = _object(self.hero_flags.get("__shops__", {}), "hero.flags.__shops__")
+        for shop in _array(first.get("shops", []), "data.js firstData.shops"):
+            shop = _object(shop, "data.js firstData.shops")
+            shop_id = shop.get("id")
+            if not isinstance(shop_id, str) or shop_id in self.shop_defs:
+                _reject("parse_error", "data.js firstData.shops", f"invalid or repeated shop ID {shop_id!r}")
+            self.shop_defs[shop_id] = shop
+        self.previsited_shops = {
+            shop_id for shop_id in self.shop_defs
+            if _object(visited.get(shop_id, {}), f"hero.flags.__shops__.{shop_id}").get("visited")
+        }
+        for floor_id, floor in self.floors.items():
+            self._scan_floor(floor_id, floor)
+        self._resolve_portals()
+        self._remote_shops()
+
+        self.initial = self._initial_state()
+        self.report["has_ending"] = bool(self.goals)
+        if len(self.goals) > 1:
+            _reject("unsupported_ending", "floors", "multiple win coordinates")
+        if self.initial.at in self.goals:
+            _reject("unsupported_ending", "floors", "win on the initial coordinate")
+
+    def read(self, family):
+        return _read(self.directory / f"{family}.js", family)
+
+    def _validate_configuration(self, main, first):
+        if main.get("floorPartitions") or self.flags.get("startUsingCanvas"):
+            _reject("dynamic_event", "data.js", "floor partitions or executable start canvas")
+        difficulty = _array(main.get("levelChoose", []), "data.js main.levelChoose")
+        for choice in difficulty:
+            choice = _object(choice, "data.js main.levelChoose")
+            self._effect(choice.get("action"), "data.js main.levelChoose")
+        status_bar = _array(self.flags.get("statusBarItems", []), "data.js flags.statusBarItems")
+        for flag in ("enableNegativeDamage", "enableHPMax"):
+            if self.flags.get(flag) or flag in status_bar:
+                _reject("nonstandard_gimmick", "data.js flags", flag)
+        if first.get("levelUp") and ("enableLevelUp" in status_bar or self.flags.get("enableLevelUp")):
+            _reject("dynamic_event", "data.js firstData.levelUp", "automatic level-up")
+        for flag in ("poison", "weak", "curse", "skill", "enemyOnPoint", "__extraTurn__"):
+            if self.hero_flags.get(flag):
+                _reject("nonstandard_gimmick", "data.js hero.flags", flag)
+        self._effect(first.get("startText"), "data.js firstData.startText")
+
+    def _position(self, floor_id, coord, where):
+        if not isinstance(floor_id, str) or floor_id not in self.floor_numbers:
+            _reject("unsupported_floor", where, f"unknown floor {floor_id!r}")
+        return self.floor_numbers[floor_id], *_xy(coord, where)
+
+    def _initial_state(self):
+        hero = self.hero
+        loc = _object(hero.get("loc"), "data.js hero.loc")
+        at = self._position(self.first.get("floorId"), (loc.get("x"), loc.get("y")), "data.js hero.loc")
+        if at not in self.cells or at in self.events:
+            _reject("unsupported_floor", "data.js hero.loc", "initial position is not clear ground")
+        if hero.get("equipment"):
+            _reject("unsupported_item", "data.js hero.equipment", "equipped items")
+        inventory = _hero_inventory(hero)
+        return IRState(
+            at=at, hp=_number(hero.get("hp"), "hero.hp", 1),
+            attack=_number(hero.get("atk"), "hero.atk"), defense=_number(hero.get("def"), "hero.def"),
+            ward=_number(hero.get("mdef", 0), "hero.mdef"), xp=_number(hero.get("exp", 0), "hero.exp"),
+            rank=_number(hero.get("lv", 1), "hero.lv", 1) - 1,
+            keys=tuple(inventory[key] for key in _KEYS), gold=_number(hero.get("money", 0), "hero.money"),
+            shop_counts=tuple(_number(self.hero_flags.get(name, 0), f"hero.flags.{name}")
+                              for name in self.counters),
+        )
+
+    def _effect(self, raw, where, allowed=()):
+        _executables(raw, where)
+        actions = _actions(raw, where, self.common)
+        if not actions:
+            return None
+        kind = actions[0].get("type")
+        if len(actions) == 1 and kind in allowed:
+            return actions[0]
+        _reject("dynamic_event", where, f"unsupported actions {[act.get('type') for act in actions]!r}")
+
+    def _coordinate_table(self, floor, key, bounds, where):
+        entries = _object(floor.get(key) or {}, f"{where} {key}")
+        table = {}
+        for coord, value in entries.items():
+            pos = _xy(coord, f"{where} {key}")
+            if pos not in bounds or pos in table:
+                _reject("parse_error", f"{where} {key}", f"out of bounds or repeated coordinate {coord!r}")
+            if value is not None:
+                table[pos] = value
+        return table
+
+    def _scan_floor(self, floor_id, floor):
+        where = f"floors/{floor_id}.js"
+        _executables(floor, where)
+        if any(floor.get(field) for field in ("cannotMove", "cannotMoveIn", "autoEvent", "parallelDo")):
+            _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+        for hook in ("firstArrive", "eachArrive"):
+            self._effect(floor.get(hook), f"{where} {hook}")
+        rows = _array(floor.get("map"), where)
+        height = _number(floor.get("height", len(rows)), where, 1)
+        width = _number(floor.get("width", len(rows[0]) if rows and isinstance(rows[0], list) else 0),
+                        where, 1)
+        if len(rows) != height or any(not isinstance(row, list) or len(row) != width for row in rows):
+            _reject("parse_error", where, "map dimensions do not match grid")
+        bounds = {(x, y) for y in range(height) for x in range(width)}
+        for (x, y), action in self._coordinate_table(floor, "beforeBattle", bounds, where).items():
+            self._effect(action, f"{where} ({x},{y}) beforeBattle")
+        tables = {key: self._coordinate_table(floor, key, bounds, where)
+                  for key in ("events", "changeFloor", "afterBattle", "afterOpenDoor", "afterGetItem")}
+        ratio = _number(floor.get("ratio", 1), f"{where} ratio", 1)
+        floor_num = self.floor_numbers[floor_id]
+        for y, row in enumerate(rows):
+            for x, tile in enumerate(row):
+                at = (floor_num, x, y)
+                loc = f"{where} ({x},{y})"
+                entries = {key: table.get((x, y)) for key, table in tables.items()}
+                self._scan_cell(at, tile, entries, ratio, loc)
+        self.report["playable_maps"] += 1
+
+    def _scan_cell(self, at, number, entries, ratio, where):
+        tile_key = str(_number(number, where))
+        tile = _object(self.tiles.get(tile_key, {}) if tile_key == "0" else self.tiles.get(tile_key), where)
+        tile_id = tile.get("id", "")
+        cls = tile.get("cls", "")
+        if not isinstance(tile_id, str) or not isinstance(cls, str):
+            _reject("parse_error", where, "invalid map tile ID or class")
+        _executables(tile, where)
+        if tile.get("script") or tile.get("event") or tile.get("cannotMove") or tile.get("cannotMoveIn"):
+            _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
+
+        walkable = tile_key == "0" or (not tile["noPass"] if tile.get("noPass") is not None
+                                      else tile.get("canPass", cls == "items"))
+        trigger = tile.get("trigger")
+        raw = entries["events"]
+        if isinstance(raw, dict):
+            extra = set(raw) - {"data", "trigger", "enable", "noPass", "animate", "opacity", "filter"}
+            if extra or raw.get("enable") is False or raw.get("trigger") not in (None, "action"):
+                _reject("dynamic_event", where, f"unsupported tile event override {sorted(extra)!r}")
+            if raw.get("noPass") is not None:
+                walkable = not raw["noPass"]
+            trigger = raw.get("trigger") or trigger
+            raw = raw.get("data")
+
+        event = self._effect(raw, where, ("win", "changeFloor", "choices", "openShop"))
+        is_enemy = cls.startswith("enemy") or trigger == "battle"
+        is_door = tile_id in _DOORS or trigger == "openDoor" or "doorInfo" in tile
+        is_item = cls == "items" or trigger == "getItem"
+        if sum((is_enemy, is_door, is_item)) > 1:
+            _reject("unsupported_tile", where, f"ambiguous tile {tile_id!r}")
+
+        if is_enemy:
+            if walkable or event or trigger not in (None, "battle"):
+                _reject("unsupported_enemy", where, f"nonstandard trigger or passability for {tile_id!r}")
+            self.report["monsters_total"] += 1
+            self.enemy_ids.add(tile_id)
+            self.report["monster_types"] = len(self.enemy_ids)
+            enemy = _object(self.enemies.get(tile_id), f"{where} enemy {tile_id}")
+            _executables(enemy, where)
+            enemy_where = f"{where} enemy {tile_id}"
+            self._effect(enemy.get("beforeBattle"), f"{enemy_where} beforeBattle")
+            ending = self._effect_combined(entries["afterBattle"], enemy.get("afterBattle"), enemy_where)
+            if ending:
+                self.goals.add(at)
+            self._add_event(at, "monster", _enemy(enemy, enemy_where, self.flags), enemy.get("name") or tile_id)
+        elif is_door:
+            if walkable or event or trigger not in (None, "openDoor"):
+                _reject("unsupported_door", where, f"nonstandard trigger or passability for {tile_id!r}")
+            default = {_DOORS[tile_id]: 1} if tile_id in _DOORS else {}
+            door = _object(tile.get("doorInfo", {}), where)
+            keys = _object(door.get("keys", default), where)
+            if len(keys) != 1:
+                _reject("unsupported_door", where, f"door requires {keys!r}")
+            key, count = next(iter(keys.items()))
+            if key not in _KEYS or type(count) is not int or count != 1:
+                _reject("unsupported_door", where, f"door requires {keys!r}")
+            color = _KEYS.index(key)
+            name = tile.get("name") or f"{_KEY_NAMES[color]}门"
+            self._count_named("doors", name)
+            self._add_event(at, "door", color, name)
+        elif is_item:
+            if event or trigger not in (None, "getItem"):
+                _reject("unsupported_item", where, f"nonstandard trigger for {tile_id!r}")
+            self._scan_item(at, tile_id, ratio, where)
+        elif trigger not in (None, "null", "action", "changeFloor"):
+            _reject("unsupported_tile", where, f"{tile_id!r} uses trigger {trigger!r}")
+        elif tile_id in ("lavaNet", "poisonNet", "weakNet", "curseNet", "ice"):
+            _reject("unsupported_tile", where, f"hazard {tile_id!r}")
+
+        for key, applies in (("afterBattle", is_enemy), ("afterOpenDoor", is_door), ("afterGetItem", is_item)):
+            if key != "afterBattle" or not applies:
+                self._effect(entries[key], f"{where} {key}")
+
+        if walkable or is_enemy or is_door or is_item:
+            self.cells.add(at)
+        if tile_id in ("upFloor", "downFloor"):
+            self.stairs.setdefault((at[0], tile_id), []).append(at)
+        portal = entries["changeFloor"]
+        if event:
+            kind = event["type"]
+            if kind == "win":
+                self.goals.add(at)
+                self._add_event(at, "goal", None, event.get("reason") or "胜利")
+            elif kind == "changeFloor" and portal is None:
+                portal = event
+            elif kind in ("choices", "openShop") and portal is None and not walkable:
+                self._local_shop(at, event, where)
+            else:
+                _reject("dynamic_event", where, f"unsupported {kind} placement")
+        if portal is not None:
+            if at not in self.cells or at in self.events:
+                _reject("unsupported_portal", where, "portal overlaps a blocker or interaction")
+            self.portals[at] = _object(portal, where)
+        elif trigger == "changeFloor":
+            _reject("unsupported_portal", where, "missing changeFloor destination")
+
+    def _count_named(self, category, name):
+        self.report[f"{category}_total"] += 1
+        counts = self.report[f"{category}_by_name"]
+        counts[name] = counts.get(name, 0) + 1
+
+    def _add_event(self, at, kind, value, name):
+        self.events[at] = EventIR(len(self.events) + 1, at, kind, value, str(name), str(name))
+
+    def _effect_combined(self, first, second, where):
+        actions = _actions(first, where, self.common) + _actions(second, where, self.common)
+        if not actions:
+            return False
+        if len(actions) == 1 and actions[0].get("type") == "win":
+            return True
+        _reject("dynamic_event", where, f"unsupported afterBattle actions {[act.get('type') for act in actions]!r}")
+
+    def _scan_item(self, at, tile_id, ratio, where):
+        item = _object(self.items.get(tile_id), f"{where} item {tile_id}")
+        _executables(item, where)
+        name = str(item.get("name") or tile_id)
+        if tile_id in (*_KEYS, "book"):
+            if any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")):
+                _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+            if tile_id in _KEYS:
+                self._count_named("keys", name)
+                self._add_event(at, "key", _KEYS.index(tile_id), name)
+            return
+        if item.get("useItemEvent") or item.get("equip") or item.get("cls", "items") != "items":
+            _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
+        stat, amount = _item_effect(tile_id, item, ratio, self.values, f"{where} item {tile_id}")
+        if stat == "hp":
+            self.report["potions_count"] += 1
+            self._add_event(at, "hp", amount, name)
+        else:
+            self.report["gems_count"] += 1
+            self._add_event(at, "stat", (_STATS[stat], amount), name)
+
+
+    def _local_shop(self, at, event, where):
+        if event["type"] == "choices":
+            if event.get("timeout"):
+                _reject("unsupported_shop", where, "timed choices")
+            self._add_shop(event, where, at)
+            return
+        shop_id = event.get("id")
+        if not isinstance(shop_id, str) or shop_id not in self.shop_defs:
+            _reject("unsupported_shop", where, f"unknown shop {shop_id!r}")
+        if not self.plugins.get("shop"):
+            _reject("unsupported_shop", where, "openShop requires the standard shop plugin")
+        if shop_id in self.shop_locations:
+            _reject("unsupported_shop", where, f"openShop {shop_id!r} appears at multiple coordinates")
+        self.shop_locations[shop_id] = at
+        if True in self.quick_shop_availability and shop_id not in self.previsited_shops:
+            _reject("unsupported_shop", where, "openShop dynamically unlocks quick shopping")
+        if event.get("open") is not True:
+            _reject("unsupported_shop", where, "openShop must open the shop immediately")
+        if True not in self.quick_shop_availability:
+            self._add_shop(self.shop_defs[shop_id], where, at, declared=True)
+
+    def _remote_shops(self):
+        for shop_id, definition in self.shop_defs.items():
+            if shop_id not in self.previsited_shops or True not in self.quick_shop_availability:
+                continue
+            where = f"data.js shop {shop_id}"
+            if len(self.quick_shop_availability) > 1:
+                _reject("unsupported_shop", where, "quick shop availability varies by floor")
+            if not self.plugins.get("shop"):
+                _reject("unsupported_shop", where, "quick shop requires the standard shop plugin")
+            self._add_shop(definition, where, (0, len(self.shops), 0), remote=True, declared=True)
+
+    def _add_shop(self, definition, where, at, *, remote=False, declared=False):
+        if definition.get("item") or definition.get("commonEvent"):
+            _reject("unsupported_shop", where, "item shop or common-event shop")
+        _executables(definition, where)
+        choices = []
+        for raw in _array(definition.get("choices"), where):
+            choice = _shop_choice(raw, where, self.common, declared=declared)
+            if choice is not None:
+                choices.append(choice)
+        if not choices:
+            _reject("unsupported_shop", where, "no purchase options")
+        currency, counter, _, _ = choices[0]
+        if any(c[:2] != (currency, counter) for c in choices):
+            _reject("unsupported_shop", where, "choices must share currency and counter update")
+        linear = {price for _, _, price, option in choices if option.cost is None}
+        if len(linear) > 1:
+            _reject("unsupported_shop", where, "choices must share the same linear price")
+        counter_id = self.counters.setdefault(counter, len(self.counters)) if counter is not None else -1
+        pricing = ("linear", *next(iter(linear))) if linear else ("fixed",)
+        name = definition.get("textInList") or definition.get("id") or "商店"
+        self.shops.append(ShopIR(
+            len(self.shops) + 1, at, str(name), "gold" if currency == "status:money" else "xp",
+            pricing, counter_id, tuple(option for _, _, _, option in choices), remote,
+        ))
+        self.report["shops_count"] += 1
+
+    def _resolve_portals(self):
+        floor_ids = list(self.floors)
+        for at, portal in self.portals.items():
+            index, x, y = at
+            offset = {":before": -1, ":next": 1}
+            floor_id = portal.get("floorId")
+            if floor_id is None or floor_id == ":now":
+                floor_id = floor_ids[index - 1]
+            elif isinstance(floor_id, str) and floor_id in offset:
+                target_index = index - 1 + offset[floor_id]
+                if not 0 <= target_index < len(floor_ids):
+                    _reject("unsupported_portal", at, f"relative floor {floor_id} is out of range")
+                floor_id = floor_ids[target_index]
+            where = f"changeFloor at {floor_ids[index - 1]} ({x},{y})"
+            if not isinstance(floor_id, str) or floor_id not in self.floors:
+                _reject("unsupported_portal", where, f"unknown floor {floor_id!r}")
+            stair = portal.get("stair")
+            if stair in ("upFloor", "downFloor", "flyPoint"):
+                coord = self.floors[floor_id].get(stair)
+                if coord is None:
+                    positions = self.stairs.get((self.floor_numbers[floor_id], stair), ())
+                    if len(positions) != 1:
+                        _reject("unsupported_portal", where, f"target {stair}: expected one landing")
+                    coord = positions[0][1:]
+            elif stair in (None, ""):
+                coord = portal.get("loc") or (x, y)
+            elif stair == ":now":
+                coord = (x, y)
+            else:
+                _reject("unsupported_portal", where, f"unsupported stair {stair!r}")
+            target = self._position(floor_id, coord, where)
+            if target not in self.cells or target in self.events:
+                _reject("unsupported_portal", where, f"landing {floor_id} {coord!r} is not clear ground")
+            self.portals[at] = target
+
+    def tower(self, objective):
+        goal = next(iter(self.goals), None)
+        mode = "reach_goal"
+        if isinstance(objective, (list, tuple)) and len(objective) == 3:
+            at = self._position(objective[0], objective[1:], "objective")
+            if goal is not None and at != goal:
+                _reject("unsupported_ending", "objective", "target differs from the project's terminal win")
+            goal = at
+        elif objective in ("full_clear", "reach_goal"):
+            mode = objective
+        elif objective != "auto":
+            _reject("unsupported_ending", "objective", f"unsupported objective {objective!r}")
+        if goal is None:
+            _reject("unsupported_ending", "objective", "no win event; specify (floorId, x, y)")
+        at = goal
+        if (at == self.initial.at or at in self.portals or at in self.portals.values()
+                or (at not in self.cells and at not in self.events)):
+            _reject("unsupported_ending", "objective", "target is an initial position, portal, or blocked tile")
+        existing = self.events.get(at)
+        if existing is None:
+            self._add_event(at, "goal", None, "目标")
+        elif existing.kind not in ("goal", "monster"):
+            _reject("unsupported_ending", "objective", "target overlaps a non-terminal interaction")
+        self.cells.add(at)
+        return StaticTowerIR(
+            str(self.first.get("title") or self.report["name"]), self.cells, self.portals,
+            self.events.values(), self.initial, at, at, objective=mode, shops=self.shops,
+            key_names=_KEY_NAMES, metadata={"floor_ids": dict(self.floor_numbers), "engine": "h5mota"},
+        )
+
+
+def _scan(project_dir):
+    project = _Project(project_dir)
+    report = project.report
+    try:
+        project.scan()
+    except UnsupportedTowerError as exc:
+        reason = str(exc)
+        code, _, detail = reason.partition(":")
+        if code in ("parse_error", "custom_combat_formula"):
+            report[code] = detail
+        elif code == "rng":
+            report["has_combat_rng"] = True
+        else:
+            report["nonstandard_gimmick"] = reason
+        tier, reasons, gimmicks = "S2_gimmick_or_unsupported", [reason], [reason]
+    else:
+        tier, reasons, gimmicks = "S0_pure_static", [], []
+        if project.shops:
+            tier = "S1_classic_static"
+            reasons.append(f"shops={len(project.shops)}")
+        if not project.goals:
+            reasons.append("explicit_objective_required")
+    report.update(tier=tier, reasons=reasons, tier_reasons=reasons, gimmick_reasons=gimmicks)
+    return project
+
+
+def screen_h5mota_project(project_dir):
+    """Screen a game root or its project/ directory and report static-model blockers."""
+    return _scan(project_dir).report
+
+
+def load_h5mota(project_dir, objective="auto"):
+    """Import a static project. Use a win event or a (floorId, x, y) target.
+
+    'reach_goal' and 'full_clear' select the IR mode for an in-project win.
+    Portals model manual step-by-step movement and the replay is an IR replay.
+    """
+    project = _scan(project_dir)
+    if project.report["gimmick_reasons"]:
+        raise UnsupportedTowerError(project.report["gimmick_reasons"][0])
+    return project.tower(objective)
