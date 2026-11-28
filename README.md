@@ -19,10 +19,13 @@ python3 -B -m mota.datasets benchmark --offline
 
 ```text
 mota/
-  adapters/        已审计的 LightQ 和 RMXP 7630 转换器
+  adapters/        已审计的 LightQ、RMXP 7630 与 H5mota (mota-js) 转换器
   datasets/        玩家作品导入、训练数据构建与基准评测
-  ir.py            静态地图、事件、商店及回放验算
-  static_solver.py 静态路线搜索
+  ir.py            静态地图、事件、商店及回放验算（Replay Oracle）
+  static_solver.py 静态路线搜索（束搜索 / LNS / 健康检查与诊断）
+  corpus_screen.py RMXP 语料三阶段筛选管线
+  h5_screen.py     H5mota 作品静态筛选与阻塞归因
+  batch_bench.py   S0 与商店专项批量基准入口
   simulator.py     原子动作模拟
   exact.py         原子搜索与事件搜索的对照实现
 tests/             单元测试与可选素材的集成测试
@@ -31,8 +34,9 @@ benchmarks/
   replays/         历史 LightQ 回放与原生检查点
   native/          原生引擎回放驱动
 docs/
+  ROADMAP.md       长期演进架构与专题设计（外置辅助 / 生成塔 / 语料 / 求解器）
   lightq/          LightQ 与区域求解研究
-  reports/         历史实验和基准报告
+  reports/         历史实验、筛选与基准报告
 ```
 
 ## 玩家作品数据集
@@ -43,7 +47,9 @@ docs/
 
 ## 开发计划与 TODO
 
-用同一个基准入口运行不同用例集合。作品适配器负责将原作地图和规则转换为 IR，求解器搜索路线，Replay Oracle 逐步验算。按作品划分训练和评测，完整通关和开局检查点分别报告。
+用同一个基准入口运行不同用例集合。作品适配器负责将原作地图和规则转换为 IR，求解器搜索路线，Replay Oracle 逐步验算。按作品划分训练和评测，完整通关和开局检查点分别报告。完整的长期架构与设计细节见[项目演进路线图](docs/ROADMAP.md)。
+
+### 已完成里程碑
 
 - [x] **基础基准**以三层《MagicTowerGame》做完整通关评测，用 `--suite regression` 运行 Mosaico 的五条开局回归。报告搜索预算、回放结果、终局 HP、最低 HP 和耗时。[运行方式与报告字段](datasets/README.md#基准评测)
 - [x] **直链下载**支持为候选文件指定 HTTPS 直链和 SHA-256，文件可缓存到 `datasets/local/` 并离线校验。
@@ -56,9 +62,34 @@ docs/
 - [x] **Mosaico 源码数值**从固定版本的 `tower.c` 读取开局属性、怪物数值与金币、楼层倍率和道具效果。
 - [x] **《星穹塔》原生基准**在固定版本上回放原生通关路线，另用独立 Python 规则核对灼域、倍血道具、罗盘和镜面跃迁。[《星穹塔》原生回放](datasets/README.md#星穹塔原生回放)
 - [x] **《星穹塔》开局求解**统一求解器搜索首达 3F 和 5F 的两条研究路线，逐步对照原版引擎，覆盖 4F 祭坛计次定价。[开局求解和原生对照](datasets/README.md#星穹塔开局求解)
-- [ ] **合作分支对接**取得合作方的 `2b8a54e` 和 `f43ce80` 后，逐项核对收费门、EXP/LP 商店、远程加点、地图健康检查和搜索诊断。合入前同时跑无素材合成测试和双方各自的固定基准。
-- [ ] **H5 与贴吧原站采样**取得可固定版本和授权的下载后，核对规则并验算路线。云环境请求原站仍返回 HTTP 403。[候选出处](datasets/README.md#经典版本与-h5-取样)
-- [ ] **《星穹塔》后续机制**在开局基准上继续接入暗墙、动态机关和主动道具等可搜索状态与动作，逐项对照原版引擎。
+- [x] **合作分支合入**已完成 `master` 与 `codex/player-tower-benchmark` 向 `main` 的统一合并（含收费门、EXP/LP 商店、远程加点、7630 命名特性、健康检查、H5mota 适配原型与搜索诊断），并清理冗余分支。
+
+### 下一阶段 TODO
+
+#### Phase 1：公开经典塔与多引擎语料扩充
+- [ ] **本地优先采集与固定工具**新增 `mota.datasets ingest-local` 等本地导入流程，解决云机访问 H5mota / 百度贴吧返回 HTTP 403 的问题，支持本地下载后自动计算 SHA-256、登记授权信息与离线验算。[候选出处](datasets/README.md#经典版本与-h5-取样)
+- [ ] **H5mota（`mota-js`）适配深化**扩展 `mota/adapters/h5mota.py` 与 `mota/h5_screen.py`，放宽并适配常见 V2.8/V2.9 插件（`itemShop`、`shop`、`init` 变体）及静态可建模怪物特性，打通经典 24 层、经典 50 层、《5层小塔》、《小加点练习小塔》与《OneStepToHell》。
+- [ ] **贴吧与 RMXP 长尾攻克**基于[24 座未解魔塔审计](docs/reports/UNSOLVED_TOWERS_AUDIT.md)，继续解决 S0/S1 搜索瓶颈、带变量副作用的暗墙及特殊胜利谓词。
+
+#### Phase 2：符合设计美学与逻辑的程序化生成塔（PCG）
+- [ ] **美学约束生成器原型**实现“区域依赖图（DAG）→ 对称/结构化房间布局 → 临界点数值曲线”的生成器，确保楼梯呼应、锁-钥节奏与商店决策张力。
+- [ ] **Solver-in-the-Loop 质量筛选**通过健康检查、求解器最优解与贪心基线的 HP 差距（Anti-Greedy Gap ≥ 15% 或贪心不可解）自动过滤无聊或死锁塔。
+- [ ] **合成数据集独立划分**在 `datasets/sources.json` 体系中以 `split: "synthetic"` 独立接入自生成塔（记录种子、风格标签与美学指标），与真实人类作品的 `test` 集严格隔离。
+
+#### Phase 3：动态机制 IR v2 与高性能求解
+- [ ] **《星穹塔》动态机制闭环**在 IR 中扩展开关位、主动道具（罗盘/镜面跃迁）、暗墙与灼域等可搜索状态，逐项对照原版引擎。
+- [ ] **高性能求解内核**针对 `mota/static_solver.py` 的热路径（状态扩展、压缩图可达性与战损表）引入可选的 Rust (PyO3) 或 C 扩展加速，为大塔求解与亚秒级实时辅助提供算力支撑。
+- [ ] **学习引导搜索（Neural-Guided Search）**利用已验算的真实轨迹与美学合成塔轨迹，训练轻量图神经网络（GNN）价值/策略模型辅助束搜索与大商店塔规划。
+
+#### Phase 4：外置实时游玩辅助程序（终极形态）
+- [ ] **实时局部求解引擎（Local-Horizon & What-If）**支持从任意中途状态出发在 1–3 秒内规划当前区域/下个 Boss 临界点，提供偏离自动重算、商店加点边际收益排序与死锁预警。
+- [ ] **H5mota 实时辅助 MVP**通过浏览器扩展 / 本地 WebSocket 桥接读取 `core.status` 与楼层状态，配轻量侧边栏/悬浮窗验证实时推荐体验。
+- [ ] **现代桌面魔塔适配（以《绯红编年史》为标杆）**结合本地安装目录的数据/存档解析（通过环境变量或本地配置路径读取，不将商业游戏资源提交进仓库）与无侵入截屏/OCR 兜底，逐步建模天赋、装备、技能冷却与血池等现代魔塔机制。
+
+#### Phase 5：生态工具与开放基准
+- [ ] **制塔者审计工具（Designer Audit / Lint）**反向利用求解器帮助魔塔作者自动检测死锁、不可达目标、数值溢出与非预期逃课路线。
+- [ ] **交互式路线复盘可视化器**提供零依赖静态 Web 工具，载入 Replay Oracle JSON 展示逐层路径、HP/攻防曲线、战损构成与临界点提示。
+- [ ] **标准化开放基准（MOTA-Bench）**统一静态塔、商店塔、H5 经典塔、动态机制塔与合成塔的评测口径与多目标模式（Max-HP / 最少步数 / 检查点可达性）。
 
 ## 分析自己的 RMXP 数据
 
@@ -74,6 +105,7 @@ python3 -B -m mota.batch_bench --root /path/to/towers --catalog outputs/catalog.
 
 历史 RMXP 集成测试通过 `MOTA_LEGACY_CORPUS` 显式启用。`--lightq` 可为批量基准额外运行 LightQ 回归。没有对应原始游戏数据时，依赖这些数据的历史集成测试会明确跳过。求解器的输入覆盖静态或已审计的规则。随机战斗、任意游戏脚本和很多动态机关需要逐作适配。限时搜索给出的路线可复验，最优性需要另外证明。
 
+- 长期迭代架构与专题设计见 [项目演进路线图](docs/ROADMAP.md)。
 - 地图结构和事件解析见 [RGSS 数据与地图格式](docs/MAP_FORMAT.md)。
 - 原子动作模型见 [M1 模拟器设计](docs/SIMULATOR_DESIGN.md)。
-- 已有 7630 与 LightQ 结果见 [静态批量基准](docs/reports/S0_BENCHMARK_REPORT.md)和[商店基准](docs/reports/SHOP_BENCHMARK_REPORT.md)。
+- 已有 7630、H5 与 LightQ 结果见 [静态批量基准](docs/reports/S0_BENCHMARK_REPORT.md)、[商店基准](docs/reports/SHOP_BENCHMARK_REPORT.md)和[H5 筛选报告](docs/reports/H5_SCREEN_REPORT.md)。
