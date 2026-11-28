@@ -17,8 +17,9 @@ class DynamicEvent:
 @dataclass(frozen=True)
 class ActiveItemSpec:
     name: str
-    kind: str  # "double_hp", "pickaxe", "mirror_jump", "heal_flat"
+    kind: str  # "double_hp", "pickaxe", "mirror_jump", "compass", "heal_flat"
     value: int = 0
+    consumable: bool = True
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class DynamicState:
     cooldowns: tuple[int, ...] = ()
     buff_atk: int = 0
     buff_shield: int = 0
+    visited_floors: int = 0
 
 
 @dataclass(frozen=True)
@@ -65,21 +67,28 @@ class DynamicTower:
         *,
         portals: dict[tuple[int, int, int], tuple[int, int, int]] | None = None,
         aura_zones: dict[tuple[int, int, int], int] | None = None,
+        aura_nonlethal: bool = False,
         item_specs: tuple[ActiveItemSpec, ...] = (),
         skill_specs: tuple[SkillSpec, ...] = (),
         floor_bounds: dict[int, tuple[int, int]] | None = None,
+        floor_entries: dict[int, tuple[int, int, int]] | None = None,
     ):
         self.name = name
         self.cells = frozenset(cells)
         self.events = tuple(events)
         self.event_at = {ev.at: i for i, ev in enumerate(self.events)}
-        self.initial = initial
+        self.initial = replace(
+            initial,
+            visited_floors=initial.visited_floors | (1 << initial.at[0]),
+        )
         self.goal_at = goal_at
         self.portals = dict(portals or {})
         self.aura_zones = dict(aura_zones or {})
+        self.aura_nonlethal = aura_nonlethal
         self.item_specs = tuple(item_specs)
         self.skill_specs = tuple(skill_specs)
         self.floor_bounds = dict(floor_bounds or {})
+        self.floor_entries = dict(floor_entries or {})
         self.goal_index = self.event_at[goal_at]
 
         self.neighbors = {}
@@ -106,6 +115,13 @@ class DynamicTower:
         if not cooldowns:
             return ()
         return tuple(max(0, c - 1) for c in cooldowns)
+
+    def _apply_aura(self, hp: int, aura_cost: int) -> int:
+        if aura_cost <= 0:
+            return hp
+        if self.aura_nonlethal:
+            return max(1, hp - aura_cost)
+        return hp - aura_cost
 
     def _is_passable(self, pos, done, switches):
         idx = self.event_at.get(pos)
@@ -149,12 +165,13 @@ class DynamicTower:
         ev = self.events[idx]
         if ev.requires_switch and (state.switches & ev.requires_switch) != ev.requires_switch:
             return None
-        hp_after_walk = state.hp - aura_cost
+        hp_after_walk = self._apply_aura(state.hp, aura_cost)
         if hp_after_walk <= 0:
             return None
 
         done = state.done | (1 << idx)
         landed = self.portals.get(ev.at, ev.at)
+        visited = state.visited_floors | (1 << landed[0])
         cds = state.cooldowns
 
         if ev.kind == "monster":
@@ -169,6 +186,7 @@ class DynamicTower:
                 at=landed,
                 hp=hp_after_walk - loss,
                 done=done,
+                visited_floors=visited,
                 cooldowns=self._tick_cooldowns(cds),
                 buff_atk=0,
                 buff_shield=0,
@@ -179,40 +197,42 @@ class DynamicTower:
                 return None
             keys = list(state.keys)
             keys[color] -= 1
-            return replace(state, at=landed, hp=hp_after_walk, keys=tuple(keys), done=done)
+            return replace(state, at=landed, hp=hp_after_walk, keys=tuple(keys), done=done, visited_floors=visited)
         if ev.kind == "key":
             color = ev.value
             keys = list(state.keys)
             keys[color] += 1
-            return replace(state, at=landed, hp=hp_after_walk, keys=tuple(keys), done=done)
+            return replace(state, at=landed, hp=hp_after_walk, keys=tuple(keys), done=done, visited_floors=visited)
         if ev.kind == "stat":
             stat_id, gain = ev.value
             if stat_id == 2:
-                return replace(state, at=landed, hp=hp_after_walk, attack=state.attack + gain, done=done)
-            return replace(state, at=landed, hp=hp_after_walk, defense=state.defense + gain, done=done)
+                return replace(state, at=landed, hp=hp_after_walk, attack=state.attack + gain, done=done, visited_floors=visited)
+            return replace(state, at=landed, hp=hp_after_walk, defense=state.defense + gain, done=done, visited_floors=visited)
         if ev.kind == "hp":
-            return replace(state, at=landed, hp=hp_after_walk + ev.value, done=done)
+            return replace(state, at=landed, hp=hp_after_walk + ev.value, done=done, visited_floors=visited)
         if ev.kind == "switch":
-            return replace(state, at=landed, hp=hp_after_walk, switches=state.switches | (1 << ev.value), done=done)
+            return replace(state, at=landed, hp=hp_after_walk, switches=state.switches | (1 << ev.value), done=done, visited_floors=visited)
         if ev.kind == "item":
             item_idx, qty = ev.value
             items = list(state.items)
             items[item_idx] += qty
-            return replace(state, at=landed, hp=hp_after_walk, items=tuple(items), done=done)
+            return replace(state, at=landed, hp=hp_after_walk, items=tuple(items), done=done, visited_floors=visited)
         if ev.kind == "goal":
-            return replace(state, at=landed, hp=hp_after_walk, done=done)
+            return replace(state, at=landed, hp=hp_after_walk, done=done, visited_floors=visited)
         return None
 
-    def resolve_active_item(self, state: DynamicState, item_idx: int):
+    def resolve_active_item(self, state: DynamicState, item_idx: int, *, target_floor: int | None = None):
         if item_idx < 0 or item_idx >= len(self.item_specs) or state.items[item_idx] <= 0:
             return None
         spec = self.item_specs[item_idx]
         items = list(state.items)
-        items[item_idx] -= 1
+        if spec.consumable:
+            items[item_idx] -= 1
+        new_items = tuple(items)
         if spec.kind == "double_hp":
-            return replace(state, hp=state.hp * 2, items=tuple(items))
+            return replace(state, hp=state.hp * 2, items=new_items)
         if spec.kind == "heal_flat":
-            return replace(state, hp=state.hp + spec.value, items=tuple(items))
+            return replace(state, hp=state.hp + spec.value, items=new_items)
         if spec.kind == "mirror_jump":
             f, x, y = state.at
             if f not in self.floor_bounds:
@@ -223,7 +243,16 @@ class DynamicTower:
                 return None
             if target == state.at:
                 return None
-            return replace(state, at=target, items=tuple(items))
+            return replace(state, at=target, items=new_items)
+        if spec.kind == "compass":
+            if target_floor is None or target_floor == state.at[0]:
+                return None
+            if not (state.visited_floors & (1 << target_floor)):
+                return None
+            entry = self.floor_entries.get(target_floor)
+            if entry is None or entry not in self.cells or not self._is_passable(entry, state.done, state.switches):
+                return None
+            return replace(state, at=entry, items=new_items)
         return None
 
     def resolve_blood_pool(self, state: DynamicState, amount: int):
@@ -268,7 +297,8 @@ class DynamicTower:
                 aura_cost = contacts[idx][0]
                 nxt = self.resolve_event(state, idx, aura_cost)
             elif kind == "item":
-                nxt = self.resolve_active_item(state, act[1])
+                target_floor = act[2] if len(act) > 2 else None
+                nxt = self.resolve_active_item(state, act[1], target_floor=target_floor)
             elif kind == "blood_pool":
                 nxt = self.resolve_blood_pool(state, act[1])
             elif kind == "skill":
@@ -296,7 +326,10 @@ def solve_dynamic_tower(tower: DynamicTower, *, seconds=5.0, width=200):
     seen = {}
 
     def state_key(s: DynamicState):
-        return (s.at, s.done, s.switches, s.keys, s.items, s.blood_pool, s.cooldowns, s.buff_atk, s.buff_shield)
+        return (
+            s.at, s.done, s.switches, s.keys, s.items,
+            s.blood_pool, s.cooldowns, s.buff_atk, s.buff_shield, s.visited_floors,
+        )
 
     def score(s: DynamicState):
         return s.hp + 25 * s.attack + 25 * s.defense + 40 * s.done.bit_count() + 60 * s.switches.bit_count()
@@ -326,15 +359,25 @@ def solve_dynamic_tower(tower: DynamicTower, *, seconds=5.0, width=200):
                     seen[k] = nxt.hp
                     next_layer.append(child)
 
-            # 2. Active items
-            for item_idx in range(len(tower.item_specs)):
-                nxt = tower.resolve_active_item(st, item_idx)
-                if nxt is None:
-                    continue
-                k = state_key(nxt)
-                if nxt.hp > seen.get(k, -1):
-                    seen[k] = nxt.hp
-                    next_layer.append(DynamicNode(nxt, node, ("item", item_idx)))
+            # 2. Active items (including multi-floor compass warps)
+            for item_idx, spec in enumerate(tower.item_specs):
+                if spec.kind == "compass":
+                    for target_floor in tower.floor_entries:
+                        nxt = tower.resolve_active_item(st, item_idx, target_floor=target_floor)
+                        if nxt is None:
+                            continue
+                        k = state_key(nxt)
+                        if nxt.hp > seen.get(k, -1):
+                            seen[k] = nxt.hp
+                            next_layer.append(DynamicNode(nxt, node, ("item", item_idx, target_floor)))
+                else:
+                    nxt = tower.resolve_active_item(st, item_idx)
+                    if nxt is None:
+                        continue
+                    k = state_key(nxt)
+                    if nxt.hp > seen.get(k, -1):
+                        seen[k] = nxt.hp
+                        next_layer.append(DynamicNode(nxt, node, ("item", item_idx)))
 
             # 3. Blood pool (draw full remaining pool when needed)
             if st.blood_pool > 0:

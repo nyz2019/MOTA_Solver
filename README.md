@@ -22,8 +22,9 @@ mota/
   adapters/        已审计的 LightQ、RMXP 7630 与 H5mota (mota-js) 转换器
   datasets/        玩家作品导入、训练数据构建与基准评测
   ir.py            静态地图、事件、商店及回放验算（Replay Oracle）
-  dynamic_ir.py    动态机制 IR v2（开关 / 主动道具 / 灼域 / 血池 / 技能冷却）与搜索
+  dynamic_ir.py    动态机制 IR v2（开关 / 主动道具 / 灼域 / 罗盘 / 血池 / 技能冷却）与搜索
   static_solver.py 静态路线搜索（束搜索 / LNS / 健康检查与诊断）
+  neural_heuristic.py 纯 Python 学习型价值启发式（基于验算轨迹拟合，接入束搜索）
   assistant.py     实时游玩辅助核心（局部规划 / 临界点雷达 / 商店 What-If / HTTP Sidecar）
   audit.py         制塔者审计工具（死锁 / 钥匙平衡 / 逃课路线检测）
   bench.py         MOTA-Bench 标准化跨套件评测入口（PCG / Dynamic IR v2）
@@ -86,7 +87,7 @@ docs/
 - [x] **动态机制 IR v2 基座**已实现 [dynamic_ir.py](mota/dynamic_ir.py)，支持开关位、机关门、主动道具（倍血/镜面跃迁）、灼域伤害、血池回复与主动技能冷却及独立回放验算。
 - [ ] **《星穹塔》全动态机制对接**将 [dynamic_ir.py](mota/dynamic_ir.py) 对接到《星穹塔》真实楼层适配器，逐项对照原版 Node.js 引擎。
 - [ ] **高性能求解内核**针对 `mota/static_solver.py` 的热路径（状态扩展、压缩图可达性与战损表）引入可选的 Rust (PyO3) 或 C 扩展加速，为大塔求解与亚秒级实时辅助提供算力支撑。
-- [ ] **学习引导搜索（Neural-Guided Search）**利用已验算的真实轨迹与美学合成塔轨迹，训练轻量图神经网络（GNN）价值/策略模型辅助束搜索与大商店塔规划。
+- [x] **学习引导搜索原型（Learned Value Heuristic）**已实现纯标准库 [neural_heuristic.py](mota/neural_heuristic.py)，支持从 Replay Oracle JSONL 轨迹拟合价值权重并接入 `bucketed_beam_search(priority_fn=...)`；后续可演进为图神经网络（GNN）价值/策略模型。
 
 #### Phase 4：外置实时游玩辅助程序（终极形态）
 - [x] **实时局部求解引擎（Local-Horizon & What-If）**已实现 [assistant.py](mota/assistant.py)，支持 PCG / H5mota（`--h5`）/ RMXP（`--rmxp`）加载，任意中途状态限时规划下一步、临界点雷达、商店边际收益排序、死锁预警与本地 HTTP/JSON Sidecar（`--serve`）。
