@@ -181,9 +181,10 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
         standard_search = {"seconds": 8.0, "width": 300}
         cases = (
             ("已知作者的魔塔/641_6700417 - 雨", 16, standard_search),
-            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 723, {"seconds": 12.0, "width": 300}),
-            # Magic, first-strike, solid, and multi-hit traits apply true named damage.
-            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 1364,
+            # True :9920 purge trait adds deterministic mdef damage.
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔1", 433, {"seconds": 12.0, "width": 300}),
+            # True :512 break-armor and :9920 purge traits lower the achievable clear HP.
+            ("已知作者的魔塔/魔唤天空kmt - 天空魔塔2", 300,
              {"seconds": 60.0, "width": 600, "enable_macros": True}),
         )
         for rel, expected_min_hp, search in cases:

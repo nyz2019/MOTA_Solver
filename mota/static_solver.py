@@ -77,6 +77,7 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
     """Take reachable non-door, non-boss events without losing HP using incremental reach."""
     events = tower.events
     boss_at = tower.boss_at
+    step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
     while True:
         s = node.state
         rem = raw_contacts & ~s.done
@@ -100,7 +101,7 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
             successor = tower.resolve(s, index, origin)
             if successor is not None and successor.hp >= s.hp:
                 node = Node(successor, node, index)
-                vis, raw_contacts, blocked = analysis.step_reach(
+                vis, raw_contacts, blocked = step_reach_fn(
                     successor.done, successor.at, vis, raw_contacts, blocked, index
                 )
                 taken = True
@@ -248,6 +249,13 @@ class TowerAnalysis:
         self._g_contacts = self.group_contact_mask
 
         # Check grid/portal reversibility and simple gate structure for incremental flood-fill
+        has_complex_blocked = bool(
+            extra_blocked and (
+                len(extra_blocked) > 1
+                or extra_blocked[0][0] != self.gate_group_bit
+                or extra_blocked[0][1] != tower.sentries
+            )
+        )
         all_paired = all(
             tower.portals.get(dst) == src for src, dst in tower.portals.items()
         )
@@ -256,14 +264,57 @@ class TowerAnalysis:
             for u, nbrs in tower.neighbors.items()
             for v, _ in nbrs
         )
-        sym = all_paired and grid_sym
-        if extra_blocked and (
-            len(extra_blocked) > 1
-            or extra_blocked[0][0] != self.gate_group_bit
-            or extra_blocked[0][1] != tower.sentries
-        ):
-            sym = False
+        sym = all_paired and grid_sym and not has_complex_blocked
+        asym_src_mask = 0
+        if not sym and not has_complex_blocked:
+            start_grp = tower.parts.get(tower.initial.at)
+            if start_grp is not None:
+                edges = self._edges
+                reach = 1 << start_grp
+                fr = reach
+                while fr:
+                    b = fr & -fr
+                    fr ^= b
+                    g = b.bit_length() - 1
+                    add = edges[g] & ~reach
+                    reach |= add
+                    fr |= add
+                ever_blocked = 0
+                for gbit, _ in tower.blocked:
+                    ever_blocked |= gbit
+                rem_u = reach
+                while rem_u:
+                    ubit = rem_u & -rem_u
+                    rem_u ^= ubit
+                    u = ubit.bit_length() - 1
+                    rem_v = edges[u]
+                    while rem_v:
+                        vbit = rem_v & -rem_v
+                        rem_v ^= vbit
+                        v = vbit.bit_length() - 1
+                        if edges[v] & ubit:
+                            continue
+                        vis_b = vbit
+                        q_b = vbit
+                        found_ret = False
+                        while q_b:
+                            gb = q_b & -q_b
+                            q_b ^= gb
+                            gg = gb.bit_length() - 1
+                            nxt_b = edges[gg]
+                            if nxt_b & ubit:
+                                found_ret = True
+                                break
+                            add_b = nxt_b & ~(ever_blocked | vis_b)
+                            vis_b |= add_b
+                            q_b |= add_b
+                        if not found_ret:
+                            asym_src_mask |= ubit
+                            break
+                if asym_src_mask == 0:
+                    sym = True
         self.is_symmetric = sym
+        self._asym_src_mask = -1 if has_complex_blocked else asym_src_mask
         if not sym:
             # Directed steps can share a full fill across branches with the same done mask and start.
             self._cached_directed_reach = lru_cache(maxsize=16384)(self.init_reach)
@@ -275,6 +326,9 @@ class TowerAnalysis:
         self.monster_types = self._build_monster_types()
         self.mandatory_monsters = self._compute_mandatory_monsters()
         self.goal_guard_mask = self._compute_goal_guard_mask()
+        self.has_nonmonotone_traits = any(
+            e.kind == "monster" and len(e.value) > 9 and e.value[9] for e in tower.events
+        )
         self._build_lookup_tables()
         self._build_rank_caps()
         self._analyze_cuts()
@@ -300,10 +354,19 @@ class TowerAnalysis:
         return visited, raw_contacts, blocked
 
     def step_reach(self, done_next, start_next, vis, raw_contacts, blocked, idx):
-        """Incremental flood-fill after resolving event idx."""
+        """Incremental flood-fill on symmetric graphs; cached full fill on directed graphs."""
         if not self.is_symmetric:
             cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
             return cached_reach(done_next, start_next)
+        return self._step_reach_inc(done_next, start_next, vis, raw_contacts, blocked, idx)
+
+    def _step_reach_inc(self, done_next, start_next, vis, raw_contacts, blocked, idx):
+        """Incremental flood-fill while inside reversible components, falling back when directed."""
+        if not self.is_symmetric:
+            asym_mask = getattr(self, "_asym_src_mask", -1)
+            if asym_mask < 0 or (vis & asym_mask):
+                cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
+                return cached_reach(done_next, start_next)
 
         blocked_next = blocked & ~self.event_block_bit[idx]
         g = self.event_group[idx]
@@ -1113,101 +1176,49 @@ class DynamicHeuristic:
             self._shop_mt_eff = ()
             self._shop_boss_eff = 0.0
 
-    def _fast_blend_loss(self, val, ea, ed, ew):
+    @staticmethod
+    def _eval_blend_loss(val, ea, ed, ew, use_ward, easy, diff_scale):
+        """Interpolate combat loss for monster tuples including :512/:9900/:9920."""
         if len(val) >= 8:
             hp, e_atk, e_def, _, first, magic, hits, solid_gap = val[:8]
+            extra = val[9] if len(val) > 9 else None
         else:
             hp, e_atk, e_def, _, first, magic, hits = val
             solid_gap = 0
-        easy = self._easy
-        diff_scale = self._diff_scale
-        use_ward = self._use_ward
-        is_bool_magic = isinstance(magic, bool)
-
-        def _eval(a, d, w):
-            strike = a - e_def
-            if strike > 0:
-                if solid_gap > 0 and strike > solid_gap:
-                    strike = solid_gap
-                eff_w = w if use_ward else 0
-                if easy:
-                    strike = int(strike * 1.12)
-                    eff_w = eff_w + (eff_w // 2)
-                if is_bool_magic:
-                    ret = max(0, e_atk - (0 if magic else d))
-                else:
-                    ret = max(0, e_atk - (d - int(d * magic)))
-                loss = max(0, ((hp - 1) // strike + first) * hits * ret - eff_w)
-                return loss if diff_scale == 1.0 else int(loss * diff_scale)
-            eff_w = w if use_ward else 0
-            w1 = eff_w + (eff_w // 2) if easy else eff_w
-            if is_bool_magic:
-                ret = max(0, e_atk - (0 if magic else d))
-            else:
-                ret = max(0, e_atk - (d - int(d * magic)))
-            base = max(0, (hp - 1 + first) * hits * ret - w1)
-            if diff_scale != 1.0:
-                base = int(base * diff_scale)
-            return base + 40 * (1 - strike)
-
-        ia = int(ea)
-        id_ = int(ed)
-        iw = int(ew)
-        l0 = _eval(ia, id_, iw)
-        ca = ia + 1 if ea > ia else ia
-        cd = id_ + 1 if ed > id_ else id_
-        cw = iw + 1 if ew > iw else iw
-        if ca == ia and cd == id_ and cw == iw:
-            return float(l0)
-        l1 = _eval(ca, cd, cw)
-        if l1 == l0:
-            return float(l0)
-        parts = 0
-        fsum = 0.0
-        if ca != ia:
-            parts += 1
-            fsum += ea - ia
-        if cd != id_:
-            parts += 1
-            fsum += ed - id_
-        if cw != iw:
-            parts += 1
-            fsum += ew - iw
-        t = fsum / parts
-        return l0 + t * (l1 - l0)
-
-    def _shop_blend_loss(self, val, ea, ed, ew):
-        """Interpolate combat loss from the first breakable hit below the attack gate."""
-        if len(val) >= 8:
-            hp, e_atk, e_def, _, first, magic, hits, solid_gap = val[:8]
-        else:
-            hp, e_atk, e_def, _, first, magic, hits = val
-            solid_gap = 0
-        easy = self._easy
-        diff_scale = self._diff_scale
-        use_ward = self._use_ward
+            extra = None
         is_bool_magic = isinstance(magic, bool)
 
         def _eval(a, d, w):
             eff_w = w if use_ward else 0
-            if is_bool_magic:
-                ret = max(0, e_atk - (0 if magic else d))
-            else:
-                ret = max(0, e_atk - (d - int(d * magic)))
+            w_eval = eff_w + (eff_w // 2) if easy else eff_w
             strike = a - e_def
-            if strike > 0:
+            breakable = strike > 0
+            if breakable:
                 if solid_gap > 0 and strike > solid_gap:
                     strike = solid_gap
                 if easy:
                     strike = int(strike * 1.12)
-                    eff_w = eff_w + (eff_w // 2)
-                loss = max(0, ((hp - 1) // strike + first) * hits * ret - eff_w)
-                return loss if diff_scale == 1.0 else int(loss * diff_scale)
-            w1 = eff_w + (eff_w // 2) if easy else eff_w
-            base = max(0, (hp - 1 + first) * hits * ret - w1)
+                hits_taken = (hp - 1) // strike + first
+            else:
+                hits_taken = hp - 1 + first
+            def_eff = (0 if magic else d) if is_bool_magic else (d - int(d * magic))
+            if extra:
+                break_armor, counter_ratio, counter_mode, purge_ratio = extra
+                counter_atk = int(a * counter_ratio) if (counter_ratio and counter_mode == 2) else 0
+                counter_flat = int(a * counter_ratio) if (counter_ratio and counter_mode == 1) else 0
+                extra_dmg = (
+                    (int(d * break_armor) if break_armor else 0)
+                    + (int(w_eval * purge_ratio) if (purge_ratio and w_eval > 0) else 0)
+                    + (counter_flat * (hits_taken + 1) if counter_flat else 0)
+                )
+            else:
+                counter_atk = 0
+                extra_dmg = 0
+            ret = max(0, e_atk + counter_atk - def_eff)
+            loss = max(0, hits_taken * hits * ret + extra_dmg - w_eval)
             if diff_scale != 1.0:
-                base = int(base * diff_scale)
-            return base + 40 * (1 - strike)
+                loss = int(loss * diff_scale)
+            return loss if breakable else loss + 40 * (1 - strike)
 
         ia = int(ea)
         id_ = int(ed)
@@ -1233,6 +1244,17 @@ class DynamicHeuristic:
             parts += 1
             fsum += ew - iw
         return l0 + (fsum / parts) * (l1 - l0)
+
+    def _fast_blend_loss(self, val, ea, ed, ew):
+        return self._eval_blend_loss(
+            val, ea, ed, ew, self._use_ward, self._easy, self._diff_scale
+        )
+
+    def _shop_blend_loss(self, val, ea, ed, ew):
+        """Interpolate combat loss from the first breakable hit below the attack gate."""
+        return self._eval_blend_loss(
+            val, ea, ed, ew, self._use_ward, self._easy, self._diff_scale
+        )
 
     def _get_shop_reach_table(self, sa, sd, sw):
         """Cached per-(atk, def, ward) tier-interpolated losses & marginal stat savings."""
@@ -1614,6 +1636,7 @@ class DynamicHeuristic:
 def _execute_chain(tower, analysis, start_node, vis, raw_contacts, blocked, seq, allowed_mask=None):
     """Execute a sequence of event indices step-by-step with incremental collect_free."""
     node = start_node
+    step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
     for idx in seq:
         s = node.state
         if s.done & (1 << idx):
@@ -1626,7 +1649,7 @@ def _execute_chain(tower, analysis, start_node, vis, raw_contacts, blocked, seq,
         nxt = tower.resolve(s, idx, origin)
         if nxt is None or analysis.keys_spare(nxt) is None:
             return None
-        vis, raw_contacts, blocked = analysis.step_reach(
+        vis, raw_contacts, blocked = step_reach_fn(
             nxt.done, nxt.at, vis, raw_contacts, blocked, idx
         )
         node, vis, raw_contacts, blocked = collect_free(
@@ -2089,6 +2112,8 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                     rewards = (opt.hp, opt.attack, opt.defense, opt.ward)
                     stat_cands.append((si, oi, cost, origin, price_group, rewards))
 
+        contact_mask = rc & ~s.done
+        contact_monsters = None
         for si, oi, cost, origin, price_group, rewards in stat_cands:
             if analysis.is_symmetric and any(
                 group2 == price_group and cost2 <= cost
@@ -2110,20 +2135,73 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 steps.append(cur)
             if not steps:
                 continue
+            n_steps = len(steps)
             if diagnostics is not None:
-                diagnostics.shop_buys += len(steps)
-            pick_indices = list(range(min(4, len(steps))))
-            if len(steps) >= 10:
-                pick_indices.append(len(steps) // 2 - 1)
-            if len(steps) > 4:
-                pick_indices.append(len(steps) - 1)
-            for pi in pick_indices:
+                diagnostics.shop_buys += n_steps
+            base_ks = set(range(1, min(4, n_steps) + 1))
+            extra_ks = []
+            if n_steps > 4:
+                if n_steps >= 10:
+                    base_ks.add(n_steps // 2)
+                base_ks.add(n_steps)
+                if contact_monsters is None:
+                    contact_monsters = []
+                    seen_vals = set()
+                    rem_c = contact_mask & getattr(analysis, "monster_mask", 0)
+                    events = getattr(tower, "events", ())
+                    while rem_c and len(seen_vals) < 12:
+                        ebit = rem_c & -rem_c
+                        rem_c ^= ebit
+                        val = events[ebit.bit_length() - 1].value
+                        if val in seen_vals:
+                            continue
+                        seen_vals.add(val)
+                        if len(val) >= 8:
+                            e_hp, e_atk, e_def, _, _, magic, _, solid_gap = val[:8]
+                        else:
+                            e_hp, e_atk, e_def, _, _, magic, _ = val
+                            solid_gap = 0
+                        contact_monsters.append((e_hp, e_atk, e_def, magic, solid_gap))
+                if contact_monsters:
+                    opt = shops[si].options[oi]
+                    extra_seen = set(base_ks)
+                    if opt.attack > 0:
+                        for e_hp, _, e_def, _, solid_gap in contact_monsters:
+                            if s.attack <= e_def:
+                                kb = (e_def - s.attack) // opt.attack + 1
+                                if 1 <= kb <= n_steps and kb not in extra_seen:
+                                    extra_seen.add(kb)
+                                    extra_ks.append(kb)
+                            elif solid_gap == 0:
+                                cur_turns = (e_hp - 1) // (s.attack - e_def)
+                                if cur_turns > 0:
+                                    need_atk = e_def + (e_hp - 1) // cur_turns + 1
+                                    if need_atk > s.attack:
+                                        kt = (need_atk - s.attack + opt.attack - 1) // opt.attack
+                                        if 1 <= kt <= n_steps and kt not in extra_seen:
+                                            extra_seen.add(kt)
+                                            extra_ks.append(kt)
+                                    if cur_turns >= 2:
+                                        need_atk2 = e_def + (e_hp - 1) // (cur_turns // 2 + 1) + 1
+                                        if need_atk2 > s.attack:
+                                            kh = (need_atk2 - s.attack + opt.attack - 1) // opt.attack
+                                            if 1 <= kh <= n_steps and kh not in extra_seen:
+                                                extra_seen.add(kh)
+                                                extra_ks.append(kh)
+                    if opt.defense > 0:
+                        for pass_solid in (True, False):
+                            for _, e_atk, _, magic, solid_gap in contact_monsters:
+                                if (solid_gap > 0) != pass_solid or magic or s.defense >= e_atk:
+                                    continue
+                                kz = (e_atk - s.defense + opt.defense - 1) // opt.defense
+                                if 1 <= kz <= n_steps and kz not in extra_seen:
+                                    extra_seen.add(kz)
+                                    extra_ks.append(kz)
+            for k in sorted(base_ks | set(extra_ks[:2])):
                 if diagnostics is not None:
                     diagnostics.shop_candidates_generated += 1
                 # Stat offers leave both the completed events and key stock intact.
-                _keep((steps[pi], vis, rc, blk, spares))
-
-        contact_mask = rc & ~s.done
+                _keep((steps[k - 1], vis, rc, blk, spares))
         for si, oi, opt, origin in key_cands:
             needed = False
             for c_i, _ in opt.keys:
@@ -2207,11 +2285,14 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     has_unaffordable_unlocking = False
     reached_goal = False
     unaffordable_unlock_monsters = []
+    unbreakable_unlock_monsters = []
     max_unlocking_loss = 0
+
+    step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
 
     def _classify_reach(idx, nxt, loss, ebit, xp_val):
         nonlocal max_unlocking_loss
-        nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+        nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
         if not use_lazy or (ebit & (sentries | toll_mask)):
             if loss > max_unlocking_loss:
                 max_unlocking_loss = loss
@@ -2325,7 +2406,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                         tower, analysis, node, vis, idx, origin, diagnostics
                     )
                     if best_guard is not None:
-                        nv, nc, nb = analysis.step_reach(
+                        nv, nc, nb = step_reach_fn(
                             best_guard.state.done, best_guard.state.at,
                             vis, raw_contacts, blocked, idx,
                         )
@@ -2344,6 +2425,8 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if loss is None:
                 if diagnostics is not None:
                     diagnostics.unbreakable += 1
+                if has_shops and analysis.is_unlocking(s.done, vis, contact_mask, idx):
+                    unbreakable_unlock_monsters.append((e.value[2], idx))
                 continue
             if loss >= s.hp:
                 if diagnostics is not None:
@@ -2369,7 +2452,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
         yield out
 
     if has_shops and not has_unlocking and unaffordable_unlock_monsters and _has_shop_funds(analysis, s):
-        loss_m, m_idx = min(unaffordable_unlock_monsters, key=lambda item: item[0])
+        _, m_idx = min(unaffordable_unlock_monsters, key=lambda item: item[0])
         m_origin = analysis.pick_origin(vis, m_idx)
         if m_origin is not None:
             if diagnostics is not None:
@@ -2389,7 +2472,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                     cur = node
                     rescued = False
                     for _ in range(16):
-                        nxt_sh = tower.resolve_shop(cur.state, si, oi, sh_orig)
+                        nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
                         if nxt_sh is None:
                             break
                         cur = Node(nxt_sh, cur, ("shop", si, oi))
@@ -2397,8 +2480,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             diagnostics.shop_buys += 1
                         nxt_m = tower.resolve(cur.state, m_idx, m_origin)
                         if nxt_m is not None:
-                            nv, nc, nb = analysis.step_reach(nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx)
-                            yield collect_free(tower, analysis, Node(nxt_m, cur, m_idx), nv, nc, nb, allowed_event_mask)
+                            nv, nc, nb = step_reach_fn(
+                                nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx
+                            )
+                            yield collect_free(
+                                tower, analysis, Node(nxt_m, cur, m_idx), nv, nc, nb, allowed_event_mask
+                            )
                             has_unlocking = True
                             rescued = True
                             break
@@ -2406,6 +2493,129 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                         break
                 if has_unlocking:
                     break
+
+    if has_shops and not has_unlocking and (unaffordable_unlock_monsters or unbreakable_unlock_monsters) and _has_shop_funds(analysis, s):
+        if unaffordable_unlock_monsters:
+            prev_loss0, m_idx = min(unaffordable_unlock_monsters, key=lambda item: item[0])
+            m_origin = analysis.pick_origin(vis, m_idx)
+            if m_origin is not None:
+                if diagnostics is not None:
+                    diagnostics.shop_rescue_calls += 1
+                m_val = events[m_idx].value
+                magic = m_val[5]
+                solid_gap = m_val[7] if len(m_val) >= 8 else 0
+                for si in range(len(analysis.shops)):
+                    if not (vis & analysis.shop_vis_mask[si]):
+                        continue
+                    sh = analysis.shops[si]
+                    if _shop_balance(s, sh.currency) <= 0:
+                        continue
+                    sh_orig = analysis.pick_shop_origin(vis, si, s.at)
+                    if sh_orig is None:
+                        continue
+                    for oi, opt in enumerate(sh.options):
+                        if opt.keys or not (
+                            (opt.defense > 0 and not magic)
+                            or (opt.attack > 0 and solid_gap == 0)
+                            or (analysis.use_ward and opt.ward > 0)
+                        ):
+                            continue
+                        cur = node
+                        prev_loss = prev_loss0
+                        for _ in range(16):
+                            nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
+                            if nxt_sh is None:
+                                break
+                            cur = Node(nxt_sh, cur, ("shop", si, oi))
+                            if diagnostics is not None:
+                                diagnostics.shop_buys += 1
+                            nxt_m = tower.resolve(cur.state, m_idx, m_origin)
+                            if nxt_m is not None:
+                                nv, nc, nb = step_reach_fn(
+                                    nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx
+                                )
+                                yield collect_free(
+                                    tower, analysis, Node(nxt_m, cur, m_idx), nv, nc, nb, allowed_event_mask
+                                )
+                                has_unlocking = True
+                                break
+                            new_loss = tower.battle_loss(m_val, cur.state.attack, cur.state.defense, cur.state.ward)
+                            if new_loss is None or new_loss >= prev_loss:
+                                break
+                            prev_loss = new_loss
+                        if has_unlocking:
+                            break
+                    if has_unlocking:
+                        break
+        elif unbreakable_unlock_monsters:
+            e_def, m_idx = min(unbreakable_unlock_monsters, key=lambda item: item[0])
+            m_origin = analysis.pick_origin(vis, m_idx)
+            if m_origin is not None:
+                if diagnostics is not None:
+                    diagnostics.shop_rescue_calls += 1
+                m_val = events[m_idx].value
+                for si in range(len(analysis.shops)):
+                    if not (vis & analysis.shop_vis_mask[si]):
+                        continue
+                    sh = analysis.shops[si]
+                    if _shop_balance(s, sh.currency) <= 0:
+                        continue
+                    sh_orig = analysis.pick_shop_origin(vis, si, s.at)
+                    if sh_orig is None:
+                        continue
+                    for oi, opt in enumerate(sh.options):
+                        if opt.keys or opt.attack <= 0:
+                            continue
+                        k_break = (e_def - s.attack) // opt.attack + 1
+                        if not (1 <= k_break <= 16):
+                            continue
+                        cur = node
+                        for _ in range(k_break):
+                            nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
+                            if nxt_sh is None:
+                                cur = None
+                                break
+                            cur = Node(nxt_sh, cur, ("shop", si, oi))
+                            if diagnostics is not None:
+                                diagnostics.shop_buys += 1
+                        if cur is None:
+                            continue
+                        nxt_m = tower.resolve(cur.state, m_idx, m_origin)
+                        if nxt_m is not None:
+                            nv, nc, nb = step_reach_fn(
+                                nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx
+                            )
+                            yield collect_free(
+                                tower, analysis, Node(nxt_m, cur, m_idx), nv, nc, nb, allowed_event_mask
+                            )
+                            has_unlocking = True
+                            break
+                        prev_loss = tower.battle_loss(m_val, cur.state.attack, cur.state.defense, cur.state.ward)
+                        for _ in range(2):
+                            nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
+                            if nxt_sh is None:
+                                break
+                            cur = Node(nxt_sh, cur, ("shop", si, oi))
+                            if diagnostics is not None:
+                                diagnostics.shop_buys += 1
+                            nxt_m = tower.resolve(cur.state, m_idx, m_origin)
+                            if nxt_m is not None:
+                                nv, nc, nb = step_reach_fn(
+                                    nxt_m.done, nxt_m.at, vis, raw_contacts, blocked, m_idx
+                                )
+                                yield collect_free(
+                                    tower, analysis, Node(nxt_m, cur, m_idx), nv, nc, nb, allowed_event_mask
+                                )
+                                has_unlocking = True
+                                break
+                            new_loss = tower.battle_loss(m_val, cur.state.attack, cur.state.defense, cur.state.ward)
+                            if new_loss is None or (prev_loss is not None and new_loss >= prev_loss):
+                                break
+                            prev_loss = new_loss
+                        if has_unlocking:
+                            break
+                    if has_unlocking:
+                        break
 
     if enable_macros and (rem_gems_mask or (analysis.key_mask & ~s.done)):
         seqs = _find_breakthrough_macros(
@@ -2462,7 +2672,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if origin is not None:
                     nxt = tower.resolve(s, idx, origin)
                     if nxt is not None:
-                        nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+                        nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
                         yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
             for _, _, _, cand, cv, crc, cblk in extra_non_unlock:
                 yield cand, cv, crc, cblk
@@ -2480,7 +2690,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                     if origin is not None:
                         nxt = tower.resolve(s, idx, origin)
                         if nxt is not None:
-                            nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+                            nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
                             yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
         elif can_spend_gold:
             currency_cands = []
@@ -2510,7 +2720,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                     if origin is not None:
                         nxt = tower.resolve(s, idx, origin)
                         if nxt is not None:
-                            nv, nc, nb = analysis.step_reach(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+                            nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
                             yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
 
 
@@ -2609,7 +2819,13 @@ def bucketed_beam_search(
         if extra_doors == 0
         else 0
     )
-    if target_done is None and accept_fn is None and not analysis.relaxed_keys and not use_currency_pareto:
+    if (
+        target_done is None
+        and accept_fn is None
+        and not analysis.relaxed_keys
+        and not use_currency_pareto
+        and not getattr(analysis, "has_nonmonotone_traits", False)
+    ):
         if getattr(analysis, "is_full_clear", True) or (
             getattr(analysis, "boss_final_loss", 0) < 10**9
             and analysis.exit_hp_bound(root.state, unreachable_hp) >= 1
@@ -3024,9 +3240,9 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         )
         if short_large_shop and not analysis.is_full_clear and has_hp_exchange:
             regimes = (
-                ("shop_exchange_attack", 2.0, 1.4, 0.45, 0.60, 1.15),
-                ("shop_exchange_balanced", 1.6, 1.4, 0.45, 0.78, 1.00),
-                ("shop_balanced", 1.6, 1.4, 0.10, 0.78, 1.00),
+                ("shop_exchange_balanced", 1.6, 1.4, 0.48, 1.00, 1.00),
+                ("shop_exchange_attack", 1.8, 0.75, 0.27, 0.00, 1.00),
+                ("shop_exchange_compact", 1.6, 1.4, 0.25, 1.00, 0.75),
             )
             stage1_width = min(width, 160)
         else:
@@ -3060,23 +3276,23 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             break
         rem_w = sum(w for _, _, _, w, _, _ in regimes[ridx:])
         run_deadline = min(deadline, now + (stage1_end - now) * (rweight / rem_w))
-        if rlabel == "shop_exchange_attack":
-            heur = _shop_exchange_priority(analysis, 1.8, 0.75, 0.0)
-        elif rlabel == "shop_exchange_balanced":
-            heur = _shop_exchange_priority(analysis, 1.6, 1.4, 1.0)
+        if rlabel.startswith("shop_exchange_"):
+            heur = _shop_exchange_priority(analysis, ks, gm, gd)
+            run_width = max(1, min(stage1_width, round(stage1_width * ap)))
         else:
             heur = DynamicHeuristic(
                 analysis, gamma=gm, key_scale=ks, dyn_sort=True, gold_discount=gd, atk_pref=ap
             )
+            run_width = stage1_width
         accept = (
-            None if analysis.has_shops
+            None if (analysis.has_shops or getattr(analysis, "has_nonmonotone_traits", False))
             else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)
         )
         run_diagnostics = new_diagnostics()
         sol, near, expanded = bucketed_beam_search(
             tower,
             analysis,
-            stage1_width,
+            run_width,
             all_doors,
             heur,
             accept_fn=accept,
@@ -3096,7 +3312,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         log_run({
             "run": rlabel,
             "seconds": round(perf_counter() - now, 2),
-            "width": stage1_width,
+            "width": run_width,
             "expanded": expanded,
             "exit_hp": sol.state.hp if sol is not None else None,
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,

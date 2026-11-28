@@ -15,8 +15,8 @@ def resolve_corpus_root(root=None):
     if root is not None:
         return Path(root)
     configured = os.environ.get("MOTA_LEGACY_CORPUS")
-    if configured:
-        return Path(configured)
+    if configured is not None:
+        return Path(configured) if configured else None
     return DEFAULT_LOCAL_CORPUS if DEFAULT_LOCAL_CORPUS.is_dir() else None
 
 

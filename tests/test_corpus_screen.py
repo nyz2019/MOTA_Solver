@@ -268,6 +268,60 @@ class CorpusScreenTests(unittest.TestCase):
         self.assertEqual(rec_s0["dynamic_spatial_traits"], [])
         self.assertGreaterEqual(rec_s0["monsters_total"], 5)
 
+    def test_screen_named_enemy_property_traits(self):
+        from contextlib import ExitStack
+        from types import SimpleNamespace
+        import zlib
+        from mota.rgss import Table
+
+        source = """class Enemy_property
+  def cal_enemy
+    @p1=$data_enemies[@enemyid].name.split(':')[1].to_i
+    @p2=$data_enemies[@enemyid].name.split(':')[2].to_i
+  end
+end
+"""
+        script_row = [1, "■enemy property".encode(), zlib.compress(source.encode())]
+        for ename, expected_tier, expected_field in (
+            ("怪:8:64", "S0_pure_static", "core_static_traits"),
+            ("怪:512:9900", "S1_classic_static", "extended_static_traits"),
+            ("怪:4:9960", "S2_spatial_or_tool_static", "dynamic_spatial_traits"),
+        ):
+            ce = [None] * 18
+            ce[1] = SimpleNamespace(name="战斗", list=[])
+            ce[2] = SimpleNamespace(name="血瓶", list=[])
+            ce[3] = SimpleNamespace(name="攻防宝石", list=[])
+            ce[4] = SimpleNamespace(name="开门", list=[])
+            page = SimpleNamespace(
+                list=[SimpleNamespace(code=117, parameters=[1], indent=0)],
+                move_type=0, trigger=0,
+            )
+            m4 = SimpleNamespace(
+                width=12, height=1, tileset_id=0,
+                data=Table((12, 1, 3), (384,) * 12 + (0,) * 24),
+                events={i: SimpleNamespace(x=i, y=0, name="怪物001", pages=[page]) for i in range(1, 7)},
+            )
+            db = {
+                "system.rxdata": SimpleNamespace(start_map_id=4, elements=["", "夹击", "先攻"]),
+                "mapinfos.rxdata": {4: SimpleNamespace(name="1:1")},
+                "commonevents.rxdata": ce,
+                "enemies.rxdata": [None, SimpleNamespace(
+                    name=ename, element_ranks=Table((3, 1, 1), (0, 1, 1)),
+                )],
+                "items.rxdata": [None],
+                "scripts.rxdata": [script_row],
+                "map004.rxdata": m4,
+            }
+            with self.subTest(ename=ename):
+                stack = ExitStack()
+                stack.enter_context(patch("mota.corpus_screen._resolve_case_map",
+                                          lambda d: {n: n for n in db} if Path(d).name == "Data" else {"data": Path("Data")}))
+                stack.enter_context(patch("mota.corpus_screen.load", db.__getitem__))
+                with stack:
+                    rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
+                self.assertEqual(rec["tier"], expected_tier)
+                self.assertTrue(rec[expected_field])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -314,8 +314,8 @@ class GoldShopTests(unittest.TestCase):
         self.assertIsNotNone(zy_sol)
         zy_rec = zy_ir.unpack_route(zy_sol)
         zy_fin, zy_cnt, zy_min = zy_ir.verify_records(zy_rec)
-        # True :8 solid + :128 multi-hit traits lower the achievable clear HP from >6000 to ~828.
-        self.assertGreaterEqual(zy_fin.hp, 800)
+        # True :8 solid, :128 multi-hit, and :512 break-armor traits set optimal clear HP at ~694.
+        self.assertGreaterEqual(zy_fin.hp, 690)
         self.assertGreater(zy_min, 0)
         self.assertGreater(zy_cnt["shop"], 10)
         self.assertTrue(all(r.get("HP变化", 0) == 0 for r in zy_rec if r["类别"] == "shop"))

@@ -27,8 +27,22 @@ CATEGORY_MAP = {
 
 CORE_STATIC_TRAITS = frozenset({"先攻", "魔攻", "连击", "坚固"})
 EXTENDED_STATIC_TRAITS = frozenset({
-    "破甲", "反击", "净化", "模仿", "吸血", "自爆", "退化", "重剑", "屠龙", "神圣", "魔防",
+    "破甲", "反击", "净化", "模仿", "重剑", "屠龙", "神圣", "魔防",
 })
+NAMED_ENEMY_TRAIT_NAMES = {
+    4: "吸血",
+    8: "坚固",
+    16: "先攻",
+    64: "魔攻",
+    128: "连击",
+    512: "破甲",
+    2048: "无敌",
+    4096: "模仿",
+    9900: "反击",
+    9920: "净化",
+    9940: "自爆",
+    9960: "仇恨",
+}
 
 STANDARD_KEY_NAMES = frozenset({"黄钥匙", "蓝钥匙", "红钥匙", "绿钥匙"})
 KEY_SHORT_COLORS = {"黄": "黄钥匙", "蓝": "蓝钥匙", "红": "红钥匙", "绿": "绿钥匙"}
@@ -204,6 +218,28 @@ def _detect_combat_rng(ce_list, scripts):
         except Exception:
             continue
         if _has_rand_in_code(src):
+            return True
+    return False
+
+
+def _uses_named_enemy_property(scripts):
+    """Detect whether Scripts.rxdata uses 7630_v1 Enemy_property @p1/@p2 named traits."""
+    header = {
+        "classEnemy_property",
+        "@p1=$data_enemies[@enemyid].name.split(':')[1].to_i",
+        "@p2=$data_enemies[@enemyid].name.split(':')[2].to_i",
+    }
+    for row in scripts or ():
+        if not isinstance(row, list) or len(row) < 3 or not row[2]:
+            continue
+        if not re.search(r"enemy[ _]property", string(row[1]), re.I):
+            continue
+        try:
+            lines = script_source(row).splitlines()
+        except (ValueError, zlib.error):
+            continue
+        stripped = {"".join(line.split("#", 1)[0].split()) for line in lines}
+        if header <= stripped:
             return True
     return False
 
@@ -1105,8 +1141,17 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
                     rec["switch_gate_count"] += 1
 
         used_traits = set()
+        uses_named_traits = _uses_named_enemy_property(scripts)
         for enemy_id in placed_enemy_ids:
             en = enemies[enemy_id]
+            if uses_named_traits:
+                disp = string(getattr(en, "name", "")).strip()
+                for field in disp.split(":", 3)[1:3]:
+                    if m_code := re.match(r"\s*[+-]?[0-9]+(?:_[0-9]+)*", field):
+                        code = int(m_code[0])
+                        if code:
+                            used_traits.add(NAMED_ENEMY_TRAIT_NAMES.get(code, f"named_{code}"))
+                continue
             eranks = getattr(getattr(en, "element_ranks", None), "values", None)
             if not eranks:
                 continue

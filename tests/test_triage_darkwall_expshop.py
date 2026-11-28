@@ -212,6 +212,60 @@ end
         self.assertEqual(actual, expected)
         self.assertEqual(audit["unmodeled_named_traits"], {512: 1})
 
+    def test_named_extended_static_traits_and_custom_variables(self):
+        cases = (
+            ("破甲怪:512", (0.8, 0, 0, 0)),
+            ("反击怪:9900", (0, 0.2, 1, 0)),
+            ("净化怪:9920", (0, 0, 0, 2.0)),
+            ("双反击:512:9900", (0.8, 0.2, 1, 0)),
+            ("吸血怪:4", ()),
+        )
+        for variant, mode_line, expected_mode in (
+            ("per_turn", "      @reatk*=(@eatimes+1)", 1),
+            ("add_atk", "    if @md-@magicatk>=@ea+@reatk", 2),
+        ):
+            source = "\n".join([
+                "class Enemy_property",
+                "  def cal_enemy",
+                "    @p1=$data_enemies[@enemyid].name.split(':')[1].to_i",
+                "    @p2=$data_enemies[@enemyid].name.split(':')[2].to_i",
+                "    if @p1==512 or @p2==512",
+                "      @edam=(@md*$game_variables[58]).to_i",
+                "    end",
+                "    if @p1==9900 or @p2==9900",
+                "      @reatk=(@ma*$game_variables[70]).to_i",
+                "    end",
+                "    if @p1==9920 or @p2==9920",
+                "      @purge=(@mmd*$game_variables[104]).to_i",
+                "    end",
+                mode_line,
+                "  end",
+                "end",
+            ])
+            floor = [_event(i, _cmd(117, 1), name=f"怪物{i:03d}") for i in range(1, len(cases) + 1)]
+            start = [
+                _cmd(355, "$game_variables[58] = 0.8"),
+                _cmd(355, "$game_variables[70] = 0.2"),
+                _cmd(355, "$game_variables[104] = 2"),
+                _cmd(355, "$game_switches[19] = true"),
+            ]
+            db = _rmxp_fixture(start=start, floor=floor)
+            db["scripts.rxdata"] = [_script("■enemy property", source)]
+            db["enemies.rxdata"] = [None, *(
+                SimpleNamespace(name=name, maxhp=10, atk=10, pdef=0, eva=1)
+                for name, _ in cases
+            )]
+            with self.subTest(variant=variant):
+                with _fixture_loader(db):
+                    ir, audit = load_rmxp_7630("synthetic")
+                by_name = {e.display_name: e.value for e in ir.events if e.kind == "monster"}
+                self.assertEqual(by_name["破甲怪:512"][9], (0.8, 0, 0, 0))
+                self.assertEqual(by_name["反击怪:9900"][9], (0, 0.2, expected_mode, 0))
+                self.assertEqual(by_name["净化怪:9920"][9], (0, 0, 0, 2.0))
+                self.assertEqual(by_name["双反击:512:9900"][9], (0.8, 0.2, expected_mode, 0))
+                self.assertEqual(len(by_name["吸血怪:4"]), 9)
+                self.assertEqual(audit["unmodeled_named_traits"], {4: 1})
+
     def _assert_p1(self, db, reason):
         with _fixture_loader(db):
             rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
@@ -569,6 +623,75 @@ class StaticTriageTests(unittest.TestCase):
         ):
             self.assertNotEqual(original, fingerprint(toll, changed))
 
+    def test_extended_static_traits_battle_loss_blend_and_nonmonotone_solve(self):
+        # Verify :512 break-armor, :9900 variants (1=per_turn, 2=add_atk), and :9920 purge.
+        e_break = (30, 5, 0, 0, 0, False, 1, 0, 0, (0.9, 0, 0, 0))
+        e_cpt = (30, 10, 0, 0, 0, False, 1, 0, 0, (0, 0.1, 1, 0))
+        e_catk = (30, 10, 0, 0, 0, False, 1, 0, 0, (0, 0.2, 2, 0))
+        e_purge = (30, 5, 0, 0, 0, False, 1, 0, 0, (0, 0, 0, 3.0))
+        events = [
+            EventIR(1, _at(1), "monster", e_break, "M1"),
+            EventIR(2, _at(2), "monster", e_cpt, "M2"),
+            EventIR(3, _at(3), "monster", e_catk, "M3"),
+            EventIR(4, _at(4), "monster", e_purge, "M4"),
+            EventIR(5, _at(5), "goal", False, "exit"),
+        ]
+        ir_ward = StaticTowerIR(
+            "traits_w", {_at(x) for x in range(6)}, {}, events,
+            IRState(_at(0), 200, 10, 20, 10, 0, 0, (0, 0, 0, 0), 0),
+            _at(5), _at(99), objective="reach_goal", use_ward=True,
+        )
+        ir_no_ward = StaticTowerIR(
+            "traits_nw", ir_ward.cells, {}, events, ir_ward.initial,
+            _at(5), _at(99), objective="reach_goal", use_ward=False,
+        )
+        # strike=10 -> hits_taken=(30-1)//10=2:
+        # e_break: 0 + int(20*0.9)=18 - 10 = 8
+        # e_cpt: 2*(10-20->0) + int(10*0.1)*(2+1)=3 -> max(0, 3-10)=0; with atk=20,def=0: hits=1, 1*10 + 2*2=14, -10=4
+        # e_catk: def=5, atk=10 -> counter_atk=2, ret=12-5=7, 2*7=14 -> 14-10=4
+        # e_purge: ward=10 -> 0 + int(10*3)=30 - 10 = 20 (use_ward=False -> 0)
+        self.assertEqual(ir_ward.battle_loss(e_break, 10, 20, 10), 8)
+        self.assertEqual(ir_ward.battle_loss(e_cpt, 20, 0, 10), 4)
+        self.assertEqual(ir_ward.battle_loss(e_catk, 10, 5, 10), 4)
+        self.assertEqual(ir_ward.battle_loss(e_purge, 10, 20, 10), 20)
+        self.assertEqual(ir_no_ward.battle_loss(e_purge, 10, 20, 10), 0)
+
+        heur = static_solver.DynamicHeuristic(static_solver.TowerAnalysis(ir_ward))
+        for ev, (a, d, w) in (
+            (e_break, (10, 20, 10)),
+            (e_cpt, (20, 0, 10)),
+            (e_catk, (10, 5, 10)),
+            (e_purge, (10, 20, 10)),
+        ):
+            exact = ir_ward.battle_loss(ev, a, d, w)
+            self.assertEqual(heur._fast_blend_loss(ev, a, d, w), float(exact))
+            self.assertEqual(heur._shop_blend_loss(ev, a, d, w), float(exact))
+
+        # Non-monotone full_clear tower: optional order between +20 DEF gem and :512 monster.
+        # At root (HP=20, DEF=0): final_loss(:512) with DEF=20 is 18, while 3-dmg guard gives root bound 20-21=-1;
+        # Wait: give root a 0-dmg gem/door or start HP=22 with guard loss=3 + :512 final_loss=18 => root bound = 1 >= 1
+        # enabling exit_hp_bound accept_fn, which would falsely prune after taking guard (19 - 18 - 1 = 0 < 1)
+        # even though killing :512 before picking +20 DEF wins at HP=18!
+        nm_events = [
+            EventIR(1, _at(1), "monster", (20, 3, 0, 0, 0, False, 1, 0, 0), "前哨"),
+            EventIR(2, _at(2), "monster", (20, 0, 0, 0, 0, False, 1, 0, 0, (0.9, 0, 0, 0)), "破甲守卫"),
+            EventIR(3, _at(0, 1), "monster", (20, 1, 0, 0, 0, False, 1, 0, 0), "小史莱姆"),
+            EventIR(4, _at(0, 2), "stat", (3, 20), "毒防御宝石"),
+            EventIR(5, _at(3), "goal", True, "终点"),
+        ]
+        nm_ir = StaticTowerIR(
+            "nonmonotone", {_at(0), _at(1), _at(2), _at(3), _at(0, 1), _at(0, 2)}, {}, nm_events,
+            IRState(_at(0), 20, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0),
+            _at(3), _at(99), objective="full_clear", use_ward=False,
+        )
+        nm_analysis = static_solver.TowerAnalysis(nm_ir)
+        self.assertTrue(nm_analysis.has_nonmonotone_traits)
+        self.assertGreaterEqual(nm_analysis.exit_hp_bound(nm_ir.initial), 1)
+        sol, _ = static_solver.solve_tower(nm_ir, seconds=2.0, width=50)
+        self.assertIsNotNone(sol)
+        fin, _, minimum = nm_ir.verify_records(nm_ir.unpack_route(sol))
+        self.assertEqual((fin.hp, fin.defense, minimum), (16, 20, 16))
+
 
 @unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
 class CorpusTriageTests(unittest.TestCase):
@@ -699,10 +822,10 @@ class CorpusTriageTests(unittest.TestCase):
             with self.subTest(tower=rel):
                 ir, _ = load_rmxp_7630(CORPUS_ROOT / rel)
                 self.assertEqual(static_solver.validate_tower_health(ir), (True, None))
-        s0_report = _render_report([], rows)
+        s0_report = _render_report([], rows, seconds=15, width=400)
         self.assertIn("8/23", s0_report)
         self.assertIn("0 / 0", s0_report)
-        shop_report = _render_shop_report([], rows, rows)
+        shop_report = _render_shop_report([], rows, rows, all_s1=False, missing_s1=(), seconds=15, width=300)
         self.assertIn("1/7", shop_report)
         self.assertIn("2/11", shop_report)
         self.assertIn("0 / 0", shop_report)

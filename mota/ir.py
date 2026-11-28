@@ -250,12 +250,14 @@ class StaticTowerIR:
                     self.blocked.append((bit, self.sentries))
 
     def battle_loss(self, enemy, attack, defense, ward):
-        """Compute HP loss for 7-, 8-, or 9-tuple static enemy templates."""
+        """Compute HP loss for 7-, 8-, 9-, or 10-tuple static enemy templates."""
         if len(enemy) >= 8:
             hp, enemy_attack, enemy_defense, _, first, magic, hits, solid_gap = enemy[:8]
+            extra = enemy[9] if len(enemy) > 9 else None
         else:
             hp, enemy_attack, enemy_defense, _, first, magic, hits = enemy
             solid_gap = 0
+            extra = None
 
         strike = attack - enemy_defense
         if strike <= 0:
@@ -269,14 +271,26 @@ class StaticTowerIR:
             eff_ward = eff_ward + (eff_ward // 2)
 
         if isinstance(magic, bool):
-            retaliation = max(0, enemy_attack - (0 if magic else defense))
+            def_eff = 0 if magic else defense
         else:
-            magic_ratio = float(magic)
-            def_eff = defense - int(defense * magic_ratio)
-            retaliation = max(0, enemy_attack - def_eff)
+            def_eff = defense - int(defense * float(magic))
 
+        break_dmg = counter_flat = counter_atk = purge_dmg = 0
+        if extra:
+            break_armor, counter_ratio, counter_mode, purge_ratio = extra
+            if break_armor:
+                break_dmg = int(defense * break_armor)
+            if counter_ratio and counter_mode == 2:
+                counter_atk = int(attack * counter_ratio)
+            elif counter_ratio and counter_mode == 1:
+                counter_flat = int(attack * counter_ratio)
+            if purge_ratio and eff_ward > 0:
+                purge_dmg = int(eff_ward * purge_ratio)
+
+        retaliation = max(0, enemy_attack + counter_atk - def_eff)
         hits_taken = (hp - 1) // strike + first
-        loss = max(0, hits_taken * hits * retaliation - eff_ward)
+        extra_dmg = break_dmg + purge_dmg + (counter_flat * (hits_taken + 1) if counter_flat else 0)
+        loss = max(0, hits_taken * hits * retaliation + extra_dmg - eff_ward)
         if self.difficulty == "normal":
             return int(loss * 0.96)
         if self.difficulty == "easy":

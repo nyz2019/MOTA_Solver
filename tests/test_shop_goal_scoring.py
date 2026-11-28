@@ -167,3 +167,128 @@ class ShopGoalScoringTests(unittest.TestCase):
                 expected -= sum(v for i, v in enumerate(values[shift:shift + 8])
                                 if done & (1 << (shift + i)))
             self.assertEqual(_remaining_sum(total, tables, done).hex(), expected.hex())
+
+    def test_expand_shop_beam_emits_def_and_atk_breakpoint_macro_buys(self):
+        # 1) DEF zero-damage breakpoint at k=6 (32 + 6*3 = 50), missing from {1,2,3,4,5,10}.
+        m_solid = EventIR(1, (1, 1, 0), "monster", (100, 50, 10, 0, 0, False, 1, 1, 0), "solid_guard")
+        shop_def = ShopIR(1, (0, 0, 0), "remote", "gold", ("fixed",), -1,
+                          (ShopOption("def", 10, defense=3),), remote=True)
+        tower_def = StaticTowerIR(
+            "def_bp", {(1, 0, 0), (1, 1, 0)}, {}, [m_solid],
+            IRState((1, 0, 0), 1000, 12, 32, 0, 0, 0, (0, 0, 0, 0), 0, gold=100),
+            (1, 1, 0), (-1, -1, -1), use_ward=False, shops=(shop_def,),
+        )
+        a_def = TowerAnalysis(tower_def)
+        vis0, rc0, blk0 = a_def.init_reach(0, tower_def.initial.at)
+        out_def = static_solver._expand_shop_beam(
+            tower_def, a_def, [(static_solver.Node(tower_def.initial), vis0, rc0, blk0, (0, 0, 0, 0))],
+            20, static_solver._shop_exchange_priority(a_def), 0, None,
+        )
+        self.assertIn(50, {entry[0].state.defense for entry in out_def})
+
+        # 2) ATK break-defense (e_def=22, hero=11 -> k=6 => 23) and half-turn (e_hp=150, e_def=10, hero=24 -> k=6 => 36).
+        for e_val, init_atk, want_atk in (
+            ((100, 10, 22, 0, 0, False, 1, 0, 0), 11, 23),
+            ((150, 10, 10, 0, 0, False, 1, 0, 0), 24, 36),
+        ):
+            m_atk = EventIR(1, (1, 1, 0), "monster", e_val, "atk_guard")
+            shop_atk = ShopIR(1, (0, 0, 0), "remote", "gold", ("fixed",), -1,
+                              (ShopOption("atk", 10, attack=2),), remote=True)
+            tower_atk = StaticTowerIR(
+                "atk_bp", {(1, 0, 0), (1, 1, 0)}, {}, [m_atk],
+                IRState((1, 0, 0), 1000, init_atk, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=100),
+                (1, 1, 0), (-1, -1, -1), use_ward=False, shops=(shop_atk,),
+            )
+            a_atk = TowerAnalysis(tower_atk)
+            vis, rc, blk = a_atk.init_reach(0, tower_atk.initial.at)
+            out_atk = static_solver._expand_shop_beam(
+                tower_atk, a_atk, [(static_solver.Node(tower_atk.initial), vis, rc, blk, (0, 0, 0, 0))],
+                20, static_solver._shop_exchange_priority(a_atk), 0, None,
+            )
+            self.assertIn(want_atk, {entry[0].state.attack for entry in out_atk})
+
+    def test_expand_node_stat_aware_shop_rescue_unbreakable_and_solid(self):
+        # 1) Unbreakable unlocking monster rescued by ATK shop buys (with zero HP offers).
+        shop_atk = ShopIR(1, (1, 0, 1), "atk_shop", "gold", ("fixed",), -1,
+                          (ShopOption("atk", 10, attack=5), ShopOption("def", 10, defense=5)))
+        ev_atk = [
+            EventIR(1, (1, 1, 0), "monster", (20, 5, 19, 0, 0, False, 1, 0, 0), "wall_guard"),
+            EventIR(2, (1, 2, 0), "goal", False, "exit"),
+        ]
+        ir_atk = StaticTowerIR(
+            "rescue_unbrk", {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}, {}, ev_atk,
+            IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0, gold=30),
+            (1, 2, 0), (-1, -1, -1), use_ward=False, shops=(shop_atk,),
+        )
+        # 2) Lethal :8 solid unlocking monster rescued by DEF shop buys (+5 HP offer cannot save hero).
+        shop_def = ShopIR(1, (1, 0, 1), "def_shop", "gold", ("fixed",), -1,
+                          (ShopOption("hp", 10, hp=5), ShopOption("def", 10, defense=5)))
+        ev_def = [
+            EventIR(1, (1, 1, 0), "monster", (100, 40, 10, 0, 0, False, 1, 1, 0), "solid_boss"),
+            EventIR(2, (1, 2, 0), "goal", False, "exit"),
+        ]
+        ir_def = StaticTowerIR(
+            "rescue_solid", {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}, {}, ev_def,
+            IRState((1, 0, 0), 100, 20, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=60),
+            (1, 2, 0), (-1, -1, -1), use_ward=False, shops=(shop_def,),
+        )
+        for tower, min_buys in ((ir_atk, 2), (ir_def, 6)):
+            with self.subTest(tower=tower.name):
+                sol, _ = static_solver.solve_tower(tower, seconds=2.0, width=40)
+                self.assertIsNotNone(sol)
+                fin, cnt, minimum = tower.verify_records(tower.unpack_route(sol))
+                self.assertEqual(fin.at, tower.exit_at)
+                self.assertGreater(minimum, 0)
+                self.assertGreaterEqual(cnt["shop"], min_buys)
+
+    def test_reversible_component_step_reach_matches_init_reach(self):
+        # 1) Adjacent-landing bidirectional RMXP stairs (portals[dst] != src) still detect is_symmetric=True.
+        cells_stairs = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (2, 0, 0), (2, 1, 0), (2, 2, 0)}
+        portals_stairs = {(1, 2, 0): (2, 1, 0), (2, 0, 0): (1, 1, 0)}
+        ev_stairs = [
+            EventIR(1, (1, 1, 0), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "m1"),
+            EventIR(2, (2, 2, 0), "goal", False, "exit"),
+        ]
+        ir_stairs = StaticTowerIR(
+            "stairs_sym", cells_stairs, portals_stairs, ev_stairs,
+            IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0),
+            (2, 2, 0), (-1, -1, -1), use_ward=False,
+        )
+        a_stairs = TowerAnalysis(ir_stairs)
+        self.assertTrue(a_stairs.is_symmetric)
+        self.assertEqual(a_stairs._asym_src_mask, 0)
+        vis, rc, blk = a_stairs.init_reach(0, ir_stairs.initial.at)
+        nxt = ir_stairs.resolve(ir_stairs.initial, 0, a_stairs.pick_origin(vis, 0))
+        self.assertEqual(
+            a_stairs.step_reach(nxt.done, nxt.at, vis, rc, blk, 0),
+            a_stairs.init_reach(nxt.done, nxt.at),
+        )
+
+        # 2) One late one-way portal keeps _step_reach_inc incremental beforehand, then falls back cleanly.
+        cells_ow = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0), (2, 0, 0), (2, 1, 0)}
+        ev_ow = [
+            EventIR(1, (1, 1, 0), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "m1"),
+            EventIR(2, (1, 2, 0), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "m2"),
+            EventIR(3, (2, 1, 0), "goal", False, "exit"),
+        ]
+        ir_ow = StaticTowerIR(
+            "late_oneway", cells_ow, {(1, 3, 0): (2, 0, 0)}, ev_ow,
+            IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0),
+            (2, 1, 0), (-1, -1, -1), use_ward=False,
+        )
+        a_ow = TowerAnalysis(ir_ow)
+        self.assertFalse(a_ow.is_symmetric)
+        self.assertNotEqual(a_ow._asym_src_mask, 0)
+        v, r, b = a_ow.init_reach(0, ir_ow.initial.at)
+        self.assertEqual(v & a_ow._asym_src_mask, 0)
+        s1 = ir_ow.resolve(ir_ow.initial, 0, a_ow.pick_origin(v, 0))
+        step1 = a_ow._step_reach_inc(s1.done, s1.at, v, r, b, 0)
+        self.assertEqual(step1, a_ow.init_reach(s1.done, s1.at))
+        v, r, b = step1
+        s2 = ir_ow.resolve(s1, 1, a_ow.pick_origin(v, 1))
+        step2 = a_ow._step_reach_inc(s2.done, s2.at, v, r, b, 1)
+        self.assertEqual(step2, a_ow.init_reach(s2.done, s2.at))
+        self.assertTrue(step2[0] & a_ow._asym_src_mask)
+        # Subsequent jump to floor 2 shrinks visited region via init_reach fallback.
+        step3 = a_ow._step_reach_inc(s2.done, (2, 0, 0), *step2, 1)
+        self.assertEqual(step3, a_ow.init_reach(s2.done, (2, 0, 0)))

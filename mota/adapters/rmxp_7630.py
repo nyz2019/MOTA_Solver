@@ -96,7 +96,7 @@ def _tile_passable(tileset, raw_map, x, y):
 
 def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
     start_mid = getattr(sys_obj, "start_map_id", 0) or 0
-    vars_init = {54: 1, 55: 1, 57: 1}
+    vars_init = {54: 1, 55: 1, 57: 1, 58: 0.9, 70: 0.1, 104: 3}
     actor_stats = {}
     if len(actors) > 1 and actors[1] is not None and hasattr(actors[1], "parameters"):
         p = actors[1].parameters
@@ -1146,10 +1146,16 @@ def _detect_named_enemy_traits(scripts):
         "@p2=$data_enemies[@enemyid].name.split(':')[2].to_i",
     }
     trait_sigs = {
-        8: {"if@p1==8or@p2==8", "@epdef=(@ma-$game_variables[54]).to_i"},
-        16: {"if@p1==16or@p2==16", "@first=$game_variables[55]"},
-        64: {"if@p1==64or@p2==64", "@magicatk=@md*$game_variables[57]"},
-        128: {"if@p1==128or@p2==128", "@turnatk=$data_enemies[@enemyid].eva"},
+        8: (("solid", {"if@p1==8or@p2==8", "@epdef=(@ma-$game_variables[54]).to_i"}),),
+        16: (("first", {"if@p1==16or@p2==16", "@first=$game_variables[55]"}),),
+        64: (("magic", {"if@p1==64or@p2==64", "@magicatk=@md*$game_variables[57]"}),),
+        128: (("multi", {"if@p1==128or@p2==128", "@turnatk=$data_enemies[@enemyid].eva"}),),
+        512: (("break_armor", {"if@p1==512or@p2==512", "@edam=(@md*$game_variables[58]).to_i"}),),
+        9900: (
+            ("counter_per_turn", {"if@p1==9900or@p2==9900", "@reatk=(@ma*$game_variables[70]).to_i", "@reatk*=(@eatimes+1)"}),
+            ("counter_add_atk", {"if@p1==9900or@p2==9900", "@reatk=(@ma*$game_variables[70]).to_i", "if@md-@magicatk>=@ea+@reatk"}),
+        ),
+        9920: (("purge", {"if@p1==9920or@p2==9920", "@purge=(@mmd*$game_variables[104]).to_i"}),),
     }
     for row in scripts:
         if not isinstance(row, list) or len(row) < 3 or not row[2]:
@@ -1162,8 +1168,14 @@ def _detect_named_enemy_traits(scripts):
             continue
         stripped = {"".join(line.split("#", 1)[0].split()) for line in lines}
         if header <= stripped:
-            return frozenset(code for code, sig in trait_sigs.items() if sig <= stripped)
-    return frozenset()
+            detected = {}
+            for code, variants in trait_sigs.items():
+                for mode, sig in variants:
+                    if sig <= stripped:
+                        detected[code] = mode
+                        break
+            return detected
+    return {}
 
 
 def _uses_named_magic_trait(scripts):
@@ -1228,6 +1240,9 @@ def load_rmxp_7630(game_dir, objective="auto"):
     solid_gap_val = int(vars_init.get(54, 1))
     first_val = int(vars_init.get(55, 1))
     magic_ratio_val = vars_init.get(57, 1)
+    break_armor_val = float(vars_init.get(58, 0.9))
+    counter_ratio_val = float(vars_init.get(70, 0.1))
+    purge_ratio_val = float(vars_init.get(104, 3))
     named_traits = _detect_named_enemy_traits(scripts)
     unmodeled_named_traits = Counter()
 
@@ -1419,18 +1434,32 @@ def load_rmxp_7630(game_dir, objective="auto"):
                             val_code = int(code[0])
                             if val_code:
                                 trait_codes.add(val_code)
-                                if val_code not in (8, 16, 64, 128):
+                                if val_code not in named_traits:
                                     unmodeled_named_traits[val_code] += 1
                 has_solid = (8 in trait_codes) if 8 in named_traits else _has_trait("坚固")
                 has_first = (16 in trait_codes) if 16 in named_traits else _has_trait("先攻")
                 has_magic = (64 in trait_codes) if 64 in named_traits else _has_trait("魔攻")
                 has_multi = (128 in trait_codes) if 128 in named_traits else _has_trait("连击")
+                has_break_armor = 512 in named_traits and 512 in trait_codes
+                counter_variant = named_traits.get(9900) if 9900 in trait_codes else None
+                has_purge = 9920 in named_traits and 9920 in trait_codes
                 first = first_val if has_first else 0
                 magic = magic_ratio_val if has_magic else 0
                 hits = max(eva, 1) if has_multi else 1
                 solid = solid_gap_val if has_solid else 0
                 gold = int(ov.get("gold", getattr(en, "gold", 0)))
-                val = (maxhp, atk, pdef, exp, first, magic, hits, solid, gold)
+                break_armor = break_armor_val if has_break_armor else 0
+                counter_mode = (
+                    1 if counter_variant == "counter_per_turn"
+                    else (2 if counter_variant == "counter_add_atk" else 0)
+                )
+                counter_ratio = counter_ratio_val if counter_mode else 0
+                purge_ratio = purge_ratio_val if has_purge else 0
+                if break_armor or counter_mode or purge_ratio:
+                    extra = (break_armor, counter_ratio, counter_mode, purge_ratio)
+                    val = (maxhp, atk, pdef, exp, first, magic, hits, solid, gold, extra)
+                else:
+                    val = (maxhp, atk, pdef, exp, first, magic, hits, solid, gold)
 
                 ev_ir = EventIR(eid, pos, "monster", val, ename, display_name=disp or ename)
                 ev_idx = len(events)
