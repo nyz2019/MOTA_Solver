@@ -23,11 +23,16 @@ mota/
   datasets/        玩家作品导入、训练数据构建与基准评测
   ir.py            静态地图、事件、商店及回放验算（Replay Oracle）
   static_solver.py 静态路线搜索（束搜索 / LNS / 健康检查与诊断）
+  assistant.py     实时游玩辅助核心（局部规划 / 临界点雷达 / 商店 What-If / HTTP Sidecar）
+  audit.py         制塔者审计工具（死锁 / 钥匙平衡 / 逃课路线检测）
   corpus_screen.py RMXP 语料三阶段筛选管线
   h5_screen.py     H5mota 作品静态筛选与阻塞归因
   batch_bench.py   S0 与商店专项批量基准入口
   simulator.py     原子动作模拟
   exact.py         原子搜索与事件搜索的对照实现
+tools/
+  h5mota_bridge.js H5mota 网页实时辅助悬浮窗桥接脚本（MVP）
+  route_visualizer.html 零依赖交互式路线复盘可视化器
 tests/             单元测试与可选素材的集成测试
 datasets/          模型训练数据的来源清单与说明
 benchmarks/
@@ -67,14 +72,13 @@ docs/
 ### 下一阶段 TODO
 
 #### Phase 1：公开经典塔与多引擎语料扩充
-- [ ] **本地优先采集与固定工具**新增 `mota.datasets ingest-local` 等本地导入流程，解决云机访问 H5mota / 百度贴吧返回 HTTP 403 的问题，支持本地下载后自动计算 SHA-256、登记授权信息与离线验算。[候选出处](datasets/README.md#经典版本与-h5-取样)
+- [x] **本地优先采集与固定工具**已实现 `python3 -B -m mota.datasets ingest-local`（[ingest.py](mota/datasets/ingest.py)），支持本地下载 H5mota / 百度贴吧 / RMXP 作品后自动计算 SHA-256、登记授权与来源并离线验算。
 - [ ] **H5mota（`mota-js`）适配深化**扩展 `mota/adapters/h5mota.py` 与 `mota/h5_screen.py`，放宽并适配常见 V2.8/V2.9 插件（`itemShop`、`shop`、`init` 变体）及静态可建模怪物特性，打通经典 24 层、经典 50 层、《5层小塔》、《小加点练习小塔》与《OneStepToHell》。
 - [ ] **贴吧与 RMXP 长尾攻克**基于[24 座未解魔塔审计](docs/reports/UNSOLVED_TOWERS_AUDIT.md)，继续解决 S0/S1 搜索瓶颈、带变量副作用的暗墙及特殊胜利谓词。
 
 #### Phase 2：符合设计美学与逻辑的程序化生成塔（PCG）
-- [ ] **美学约束生成器原型**实现“区域依赖图（DAG）→ 对称/结构化房间布局 → 临界点数值曲线”的生成器，确保楼梯呼应、锁-钥节奏与商店决策张力。
-- [ ] **Solver-in-the-Loop 质量筛选**通过健康检查、求解器最优解与贪心基线的 HP 差距（Anti-Greedy Gap ≥ 15% 或贪心不可解）自动过滤无聊或死锁塔。
-- [ ] **合成数据集独立划分**在 `datasets/sources.json` 体系中以 `split: "synthetic"` 独立接入自生成塔（记录种子、风格标签与美学指标），与真实人类作品的 `test` 集严格隔离。
+- [x] **美学约束生成器与 Solver-in-the-Loop 质量筛选**已实现 [pcg.py](mota/datasets/pcg.py)（对称房间骨架、跨层锁-钥 DAG、`breakpoint`/`red_sea`/`shop_tactical` 三套主题、贪心基线反例差距与美学评分门控）。
+- [x] **合成数据集独立划分**已接入 `python3 -B -m mota.datasets generate-synthetic`，以 `split: "synthetic"` 导出经 Replay Oracle 验算的合成轨迹，与人类作品 `test` 集严格隔离。
 
 #### Phase 3：动态机制 IR v2 与高性能求解
 - [ ] **《星穹塔》动态机制闭环**在 IR 中扩展开关位、主动道具（罗盘/镜面跃迁）、暗墙与灼域等可搜索状态，逐项对照原版引擎。
@@ -82,13 +86,13 @@ docs/
 - [ ] **学习引导搜索（Neural-Guided Search）**利用已验算的真实轨迹与美学合成塔轨迹，训练轻量图神经网络（GNN）价值/策略模型辅助束搜索与大商店塔规划。
 
 #### Phase 4：外置实时游玩辅助程序（终极形态）
-- [ ] **实时局部求解引擎（Local-Horizon & What-If）**支持从任意中途状态出发在 1–3 秒内规划当前区域/下个 Boss 临界点，提供偏离自动重算、商店加点边际收益排序与死锁预警。
-- [ ] **H5mota 实时辅助 MVP**通过浏览器扩展 / 本地 WebSocket 桥接读取 `core.status` 与楼层状态，配轻量侧边栏/悬浮窗验证实时推荐体验。
-- [ ] **现代桌面魔塔适配（以《绯红编年史》为标杆）**结合本地安装目录的数据/存档解析（通过环境变量或本地配置路径读取，不将商业游戏资源提交进仓库）与无侵入截屏/OCR 兜底，逐步建模天赋、装备、技能冷却与血池等现代魔塔机制。
+- [x] **实时局部求解引擎（Local-Horizon & What-If）**已实现 [assistant.py](mota/assistant.py)，支持任意中途状态限时规划下一步、临界点雷达、商店边际收益排序、死锁预警与本地 HTTP/JSON Sidecar（`--serve`）。
+- [x] **H5mota 实时辅助 MVP**已提供浏览器端悬浮窗桥接脚本 [h5mota_bridge.js](tools/h5mota_bridge.js)，可直连本地 Companion 服务渲染实时推荐与临界点提示。
+- [ ] **现代桌面魔塔适配（以《绯红编年史》为标杆）**结合本地安装目录的数据/存档解析（通过环境变量 `MOTA_SCARLET_DIR` 读取，不将商业游戏资源提交进仓库）与无侵入截屏/OCR 兜底，逐步建模天赋、装备、技能冷却与血池等现代魔塔机制。
 
 #### Phase 5：生态工具与开放基准
-- [ ] **制塔者审计工具（Designer Audit / Lint）**反向利用求解器帮助魔塔作者自动检测死锁、不可达目标、数值溢出与非预期逃课路线。
-- [ ] **交互式路线复盘可视化器**提供零依赖静态 Web 工具，载入 Replay Oracle JSON 展示逐层路径、HP/攻防曲线、战损构成与临界点提示。
+- [x] **制塔者审计工具（Designer Audit / Lint）**已实现 [audit.py](mota/audit.py)，支持自动检测静态健康问题、钥匙供需失衡、低策略深度及潜在逃课路线。
+- [x] **交互式路线复盘可视化器**已实现零依赖静态页面 [route_visualizer.html](tools/route_visualizer.html)，支持载入 Replay Oracle JSON/JSONL 播放步骤、查看 HP 曲线与楼层足迹。
 - [ ] **标准化开放基准（MOTA-Bench）**统一静态塔、商店塔、H5 经典塔、动态机制塔与合成塔的评测口径与多目标模式（Max-HP / 最少步数 / 检查点可达性）。
 
 ## 分析自己的 RMXP 数据

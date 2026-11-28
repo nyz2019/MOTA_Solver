@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>MOTA Solver - 交互式路线复盘可视化器</title>
+  <style>
+    :root {
+      --bg: #0d1117; --panel: #161b22; --border: #30363d;
+      --text: #e6edf3; --muted: #8b949e; --accent: #58a6ff;
+      --good: #3fb950; --bad: #f85149; --warn: #d29922;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; gap: 16px; align-items: center; flex-wrap: wrap; background: var(--panel); }
+    header h1 { font-size: 16px; margin: 0; color: var(--accent); }
+    .controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button, input[type="file"] { background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 13px; }
+    button:hover { border-color: var(--accent); }
+    main { display: grid; grid-template-columns: 1.2fr 1fr; gap: 16px; padding: 16px 20px; max-width: 1400px; margin: 0 auto; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .card h2 { font-size: 14px; margin: 0 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 12px; }
+    .stat { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .stat .label { font-size: 11px; color: var(--muted); }
+    .stat .val { font-size: 18px; font-weight: 700; margin-top: 2px; }
+    canvas { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; display: block; }
+    #log { max-height: 460px; overflow-y: auto; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; }
+    .row { padding: 6px 8px; border-bottom: 1px solid #21262d; cursor: pointer; display: flex; justify-content: space-between; gap: 8px; }
+    .row:hover { background: #1f2937; }
+    .row.active { background: rgba(88, 166, 255, 0.16); border-left: 3px solid var(--accent); }
+    .neg { color: var(--bad); } .pos { color: var(--good); }
+    #slider { width: 100%; margin: 10px 0; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>MOTA Solver · 路线复盘可视化器</h1>
+    <div class="controls">
+      <input id="fileInput" type="file" accept=".json,.jsonl" />
+      <button id="prevBtn">◀ 上一步</button>
+      <button id="playBtn">▶ 播放</button>
+      <button id="nextBtn">下一步 ▶</button>
+      <span id="meta" style="color:var(--muted);font-size:12px;">请载入 Replay Oracle 导出的 JSON 或 JSONL 文件</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>状态面板与 HP 演化曲线</h2>
+      <div class="stats">
+        <div class="stat"><div class="label">当前步骤 / 楼层</div><div class="val" id="sStep">-</div></div>
+        <div class="stat"><div class="label">HP (变化)</div><div class="val" id="sHp">-</div></div>
+        <div class="stat"><div class="label">攻 / 防 / 魔防</div><div class="val" id="sAtk">-</div></div>
+        <div class="stat"><div class="label">钥匙 / 金币</div><div class="val" id="sKey">-</div></div>
+      </div>
+      <input id="slider" type="range" min="0" max="0" value="0" />
+      <canvas id="hpChart" width="640" height="220"></canvas>
+      <h2 style="margin-top:14px;">当前楼层事件足迹</h2>
+      <canvas id="mapCanvas" width="640" height="260"></canvas>
+    </section>
+
+    <section class="card">
+      <h2>逐步操作明细</h2>
+      <div id="log"></div>
+    </section>
+  </main>
+
+  <script>
+    let route = [];
+    let idx = 0;
+    let timer = null;
+
+    const el = (id) => document.getElementById(id);
+
+    function parsePayload(text) {
+      const trimmed = text.trim();
+      const firstLine = trimmed.split(/\r?\n/)[0];
+      const doc = JSON.parse(trimmed.startsWith("{") && trimmed.includes("\n{") ? firstLine : trimmed);
+      if (Array.isArray(doc)) return { title: "Route Array", route: doc };
+      if (doc["回放"]) return { title: doc["塔名"] || "Replay JSON", route: doc["回放"] };
+      if (doc.label && Array.isArray(doc.label.route)) {
+        return { title: (doc.work && doc.work.title) || (doc.tower && doc.tower.id) || "Dataset Record", route: doc.label.route };
+      }
+      throw new Error("无法识别的路线 JSON 格式");
+    }
+
+    function drawHpChart() {
+      const c = el("hpChart"), ctx = c.getContext("2d");
+      ctx.clearRect(0, 0, c.width, c.height);
+      if (!route.length) return;
+      const hps = route.map((r) => r["HP"]);
+      const maxHp = Math.max(...hps, 1), minHp = Math.min(...hps, 0);
+      const pad = 24, w = c.width - pad * 2, h = c.height - pad * 2;
+      ctx.strokeStyle = "#58a6ff"; ctx.lineWidth = 2; ctx.beginPath();
+      hps.forEach((hp, i) => {
+        const x = pad + (i / Math.max(1, hps.length - 1)) * w;
+        const y = pad + h - ((hp - minHp) / Math.max(1, maxHp - minHp)) * h;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      const curX = pad + (idx / Math.max(1, hps.length - 1)) * w;
+      const curY = pad + h - ((hps[idx] - minHp) / Math.max(1, maxHp - minHp)) * h;
+      ctx.fillStyle = "#3fb950"; ctx.beginPath(); ctx.arc(curX, curY, 5, 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawFloorMap() {
+      const c = el("mapCanvas"), ctx = c.getContext("2d");
+      ctx.clearRect(0, 0, c.width, c.height);
+      if (!route.length) return;
+      const cur = route[idx];
+      const floor = cur["事件位置"][0];
+      const floorEvents = route.filter((r) => r["事件位置"][0] === floor);
+      const xs = floorEvents.map((r) => r["事件位置"][1]);
+      const ys = floorEvents.map((r) => r["事件位置"][2]);
+      const maxX = Math.max(...xs, 10), maxY = Math.max(...ys, 10);
+      const cell = Math.min(26, Math.floor((c.width - 40) / (maxX + 2)), Math.floor((c.height - 30) / (maxY + 2)));
+      const ox = 20, oy = 16;
+
+      floorEvents.forEach((r) => {
+        const stepPos = route.indexOf(r);
+        const [, x, y] = r["事件位置"];
+        const colors = { monster: "#f85149", door: "#d29922", key: "#e3b341", stat: "#58a6ff", hp: "#3fb950", shop: "#bc8cff", goal: "#ff7b72" };
+        ctx.fillStyle = stepPos <= idx ? (colors[r["类别"]] || "#8b949e") : "#21262d";
+        ctx.fillRect(ox + x * cell, oy + y * cell, cell - 2, cell - 2);
+        if (stepPos === idx) {
+          ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 2;
+          ctx.strokeRect(ox + x * cell, oy + y * cell, cell - 2, cell - 2);
+        }
+      });
+    }
+
+    function render() {
+      if (!route.length) return;
+      const r = route[idx];
+      el("slider").max = route.length - 1;
+      el("slider").value = idx;
+      el("sStep").textContent = `${idx + 1}/${route.length} · F${r["事件位置"][0]}`;
+      const d = r["HP变化"];
+      el("sHp").innerHTML = `${r["HP"]} <span class="${d < 0 ? "neg" : "pos"}" style="font-size:13px;">(${d >= 0 ? "+" : ""}${d})</span>`;
+      el("sAtk").textContent = `${r["攻"]} / ${r["防"]} / ${r["魔防"]}`;
+      el("sKey").textContent = `[${(r["钥匙"] || []).join(",")}] / ${r["金币"] ?? 0}G`;
+
+      document.querySelectorAll(".row").forEach((node, i) => node.classList.toggle("active", i === idx));
+      const active = document.querySelector(".row.active");
+      if (active) active.scrollIntoView({ block: "nearest" });
+      drawHpChart();
+      drawFloorMap();
+    }
+
+    function loadRoute(title, steps) {
+      route = steps; idx = 0;
+      el("meta").textContent = `${title} · 共 ${route.length} 步`;
+      el("log").innerHTML = route.map((r, i) => {
+        const d = r["HP变化"];
+        const label = r["怪物名"] || r["事件ID"];
+        return `<div class="row" data-i="${i}"><span>#${i + 1} [${r["类别"]}] ${label} @(${r["事件位置"].join(",")})</span><span class="${d < 0 ? "neg" : "pos"}">${d >= 0 ? "+" : ""}${d} → ${r["HP"]}</span></div>`;
+      }).join("");
+      el("log").querySelectorAll(".row").forEach((n) => n.onclick = () => { idx = Number(n.dataset.i); render(); });
+      render();
+    }
+
+    el("fileInput").onchange = async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const { title, route: steps } = parsePayload(await f.text());
+        loadRoute(title, steps);
+      } catch (err) {
+        alert("载入失败: " + err.message);
+      }
+    };
+    el("slider").oninput = (e) => { idx = Number(e.target.value); render(); };
+    el("prevBtn").onclick = () => { if (idx > 0) { idx--; render(); } };
+    el("nextBtn").onclick = () => { if (idx < route.length - 1) { idx++; render(); } };
+    el("playBtn").onclick = () => {
+      if (timer) { clearInterval(timer); timer = null; el("playBtn").textContent = "▶ 播放"; return; }
+      el("playBtn").textContent = "⏸ 暂停";
+      timer = setInterval(() => {
+        if (idx < route.length - 1) { idx++; render(); }
+        else { clearInterval(timer); timer = null; el("playBtn").textContent = "▶ 播放"; }
+      }, 280);
+    };
+  </script>
+</body>
+</html>

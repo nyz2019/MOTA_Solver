@@ -13,6 +13,8 @@ from urllib.request import urlopen
 from ..paths import PROJECT_ROOT
 from ..static_solver import solve_tower
 from .benchmark import run_benchmark
+from .ingest import ingest_local_work
+from .pcg import THEMES as PCG_THEMES, generate_synthetic_dataset
 
 
 MANIFEST = PROJECT_ROOT / "datasets" / "sources.json"
@@ -157,7 +159,66 @@ def main(argv=None):
     benchmark.add_argument("--suite", default="basic", help="Suite from sources.json (default: basic)")
     fetch = subcommands.add_parser("fetch-candidates", help="Download pinned candidate files for research")
     _add_fetch_arguments(fetch, OUTPUT_DIR / "candidates")
+    ingest = subcommands.add_parser("ingest-local", help="Pin a local H5mota/Tieba/RMXP tower with SHA-256 into candidates cache")
+    ingest.add_argument("source_path", type=Path, help="Local tower file or directory")
+    ingest.add_argument("--id", required=True, dest="work_id", help="Unique work identifier")
+    ingest.add_argument("--title", help="Human-readable tower title")
+    ingest.add_argument("--source-url", help="Origin URL (e.g. H5mota or Tieba post URL)")
+    ingest.add_argument("--license", default="unknown", dest="license_name", help="License label")
+    ingest.add_argument("--revision", help="Optional revision tag (defaults to local content hash)")
+    ingest.add_argument("--ext", action="append", default=[], dest="include_exts", help="Include only files with extension (repeatable)")
+    ingest.add_argument("--exclude-dir", action="append", default=[], dest="exclude_dirs", help="Relative dir to skip (repeatable)")
+    ingest.add_argument("--cache", type=Path, default=OUTPUT_DIR / "candidates")
+    ingest.add_argument("--manifest", type=Path, default=CANDIDATE_MANIFEST)
+    ingest.add_argument("--write-manifest", action="store_true", help="Write/update the entry in candidates.json")
+    synth = subcommands.add_parser("generate-synthetic", help="Generate aesthetically filtered synthetic towers (split='synthetic')")
+    synth.add_argument("--count", type=int, default=6, help="Number of verified synthetic towers to generate")
+    synth.add_argument("--seed", type=int, default=100, help="Starting RNG seed")
+    synth.add_argument("--floors", type=int, default=2, help="Number of floors per generated tower (1-5)")
+    synth.add_argument("--theme", action="append", choices=PCG_THEMES, help="Filter PCG themes (repeatable)")
+    synth.add_argument("--min-gap", type=float, default=0.05, help="Minimum anti-greedy HP gap")
+    synth.add_argument("--output", type=Path, default=OUTPUT_DIR / "synthetic-trajectories.jsonl")
+    _add_search_arguments(synth)
     args = parser.parse_args(argv)
+
+    if args.command == "ingest-local":
+        try:
+            work = ingest_local_work(
+                args.source_path,
+                args.work_id,
+                cache_root=args.cache,
+                title=args.title,
+                source_url=args.source_url,
+                license_name=args.license_name,
+                revision=args.revision,
+                include_exts=args.include_exts or None,
+                exclude_dirs=args.exclude_dirs,
+                manifest_path=args.manifest,
+                write_manifest=args.write_manifest,
+            )
+        except (OSError, ValueError) as error:
+            ingest.exit(1, f"{error}\n")
+        print(json.dumps(work, ensure_ascii=False, indent=2))
+        return
+
+    if args.command == "generate-synthetic":
+        if not math.isfinite(args.seconds) or args.seconds <= 0 or args.width < 1 or args.count < 1:
+            synth.error("--count, --seconds and --width must be positive")
+        try:
+            records = generate_synthetic_dataset(
+                args.output,
+                count=args.count,
+                seed_start=args.seed,
+                floors=args.floors,
+                themes=tuple(args.theme) if args.theme else PCG_THEMES,
+                seconds=args.seconds,
+                width=args.width,
+                min_anti_greedy_gap=args.min_gap,
+            )
+        except (OSError, ValueError) as error:
+            synth.exit(1, f"{error}\n")
+        print(f"Wrote {len(records)} verified synthetic trajectories to {args.output}")
+        return
 
     fetching = args.command == "fetch-candidates"
     manifest_path = CANDIDATE_MANIFEST if fetching else MANIFEST

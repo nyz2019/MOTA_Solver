@@ -1,0 +1,334 @@
+"""Real-time companion advisory engine (Local-Horizon Solver, Breakpoint Radar, What-If Shop Advice)."""
+import argparse
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from time import perf_counter
+
+from .ir import StaticTowerIR
+from .static_solver import solve_tower
+
+
+def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
+    """Create a live StaticTowerIR view starting from an arbitrary mid-game state."""
+    sentry_events = frozenset(
+        i for i in range(len(tower.events)) if tower.sentries & (1 << i)
+    )
+    return StaticTowerIR(
+        name=f"{tower.name}@live",
+        cells=tower.cells,
+        portals=tower.portals,
+        events=tower.events,
+        initial=live_state,
+        boss_at=tower.boss_at,
+        exit_at=tower.exit_at,
+        objective=tower.objective,
+        difficulty=tower.difficulty,
+        growth=tower.growth,
+        key_names=tower.key_names,
+        gate_at=tower.gate_at,
+        sentry_events=sentry_events,
+        use_ward=tower.use_ward,
+        shops=tower.shops,
+        metadata=dict(tower.metadata),
+    )
+
+
+def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3), top_n=8):
+    """Rank reachable monsters by HP saved from small ATK/DEF increments (临界点雷达)."""
+    contacts, _ = tower.reach(state.done, state.at)
+    entries = []
+    for idx in contacts:
+        ev = tower.events[idx]
+        if ev.kind != "monster":
+            continue
+        base_loss = tower.battle_loss(ev.value, state.attack, state.defense, state.ward)
+        atk_gains = {}
+        def_gains = {}
+        best_save = 0
+        best_tip = None
+
+        for d in deltas:
+            new_atk_loss = tower.battle_loss(ev.value, state.attack + d, state.defense, state.ward)
+            if new_atk_loss is not None:
+                if base_loss is None:
+                    atk_gains[f"+{d}atk"] = "breaks_defense"
+                    if best_tip is None:
+                        best_save = max(best_save, 10**9)
+                        best_tip = f"+{d}攻可破防(损{new_atk_loss})"
+                elif new_atk_loss < base_loss:
+                    saved = base_loss - new_atk_loss
+                    atk_gains[f"+{d}atk"] = saved
+                    if saved > best_save:
+                        best_save = saved
+                        best_tip = f"+{d}攻省{saved}血"
+
+            new_def_loss = tower.battle_loss(ev.value, state.attack, state.defense + d, state.ward)
+            if new_def_loss is not None and base_loss is not None and new_def_loss < base_loss:
+                saved = base_loss - new_def_loss
+                def_gains[f"+{d}def"] = saved
+                if saved > best_save:
+                    best_save = saved
+                    best_tip = f"+{d}防省{saved}血"
+
+        entries.append({
+            "event_index": idx,
+            "at": list(ev.at),
+            "name": ev.display_name or ev.name,
+            "current_loss": base_loss,
+            "unbreakable": base_loss is None,
+            "atk_savings": atk_gains,
+            "def_savings": def_gains,
+            "best_save": best_save,
+            "tip": best_tip or ("无伤" if base_loss == 0 else "暂无近期临界点"),
+        })
+
+    entries.sort(key=lambda item: (-item["best_save"], item["current_loss"] is None, item["current_loss"] or 0))
+    return entries[:top_n]
+
+
+def compute_shop_what_if(tower: StaticTowerIR, state):
+    """Evaluate marginal value of each reachable shop option against currently reachable monsters."""
+    if not tower.shops:
+        return []
+    contacts, cells = tower.reach(state.done, state.at)
+    reachable_monsters = [
+        tower.events[idx] for idx in contacts if tower.events[idx].kind == "monster"
+    ]
+    advice = []
+
+    for s_idx, shop in enumerate(tower.shops):
+        sc = tower._find_shop_contact(cells, shop, state.at)
+        if sc is None:
+            continue
+        for o_idx, opt in enumerate(shop.options):
+            price = shop.price(o_idx, getattr(state, "shop_counts", ()))
+            if shop.currency == "gold":
+                balance = getattr(state, "gold", 0)
+            elif shop.currency == "xp":
+                balance = state.xp
+            else:
+                balance = getattr(state, "lp", 0)
+            affordable = balance >= price
+
+            # Estimate immediate HP value: direct HP gain + damage saved across reachable monsters
+            saved_total = opt.hp
+            broken_count = 0
+            if opt.attack or opt.defense or opt.ward:
+                for m_ev in reachable_monsters:
+                    before = tower.battle_loss(m_ev.value, state.attack, state.defense, state.ward)
+                    after = tower.battle_loss(
+                        m_ev.value,
+                        state.attack + opt.attack,
+                        state.defense + opt.defense,
+                        state.ward + opt.ward,
+                    )
+                    if before is None and after is not None:
+                        broken_count += 1
+                    elif before is not None and after is not None and after < before:
+                        saved_total += before - after
+
+            value_per_cost = round(saved_total / max(1, price), 3)
+            advice.append({
+                "shop_index": s_idx,
+                "shop_name": shop.name,
+                "option_index": o_idx,
+                "option": opt.label,
+                "currency": shop.currency,
+                "price": price,
+                "affordable": affordable,
+                "direct_hp": opt.hp,
+                "estimated_hp_value": saved_total,
+                "unlocks_unbreakable": broken_count,
+                "value_per_cost": value_per_cost,
+            })
+
+    advice.sort(key=lambda item: (not item["affordable"], -item["unlocks_unbreakable"], -item["value_per_cost"]))
+    return advice
+
+
+def compute_live_warnings(tower: StaticTowerIR, state):
+    """Detect immediate tactical warnings (unbreakable blockers, scarce keys, no safe move)."""
+    contacts, cells = tower.reach(state.done, state.at)
+    warnings = []
+    safe_moves = 0
+    unbreakable = []
+    locked_doors = []
+
+    for idx, (origin, _direction) in contacts.items():
+        ev = tower.events[idx]
+        nxt = tower.resolve(state, idx, origin)
+        if nxt is not None:
+            safe_moves += 1
+        else:
+            if ev.kind == "monster":
+                loss = tower.battle_loss(ev.value, state.attack, state.defense, state.ward)
+                if loss is None:
+                    unbreakable.append(ev.display_name or ev.name)
+            elif ev.kind == "door":
+                locked_doors.append(ev.name)
+
+    if tower.shops:
+        for s_idx, shop in enumerate(tower.shops):
+            sc = tower._find_shop_contact(cells, shop, state.at)
+            if sc is None:
+                continue
+            origin, _ = sc
+            for o_idx in range(len(shop.options)):
+                if tower.resolve_shop(state, s_idx, o_idx, origin) is not None:
+                    safe_moves += 1
+                    break
+
+    if safe_moves == 0 and not (state.at == tower.exit_at and (state.done & tower.required) == tower.required):
+        warnings.append({"code": "no_safe_action", "message": "当前状态无任何可存活的推进动作，疑似已死锁！"})
+    if unbreakable:
+        warnings.append({
+            "code": "unbreakable_blocker",
+            "message": f"存在无法破防的可接触怪物: {', '.join(unbreakable[:4])}",
+        })
+    if locked_doors:
+        warnings.append({
+            "code": "scarce_keys",
+            "message": f"当前缺少钥匙开启门: {', '.join(locked_doors[:4])}",
+        })
+    return warnings
+
+
+def advise_live_state(tower: StaticTowerIR, live_state=None, *, seconds=1.5, width=150, lookahead=5):
+    """Produce real-time companion advice from any live game state within a short time budget."""
+    t0 = perf_counter()
+    state = live_state if live_state is not None else tower.initial
+    live_tower = with_live_state(tower, state)
+
+    radar = compute_breakpoint_radar(live_tower, state)
+    shop_advice = compute_shop_what_if(live_tower, state)
+    warnings = compute_live_warnings(live_tower, state)
+
+    solution, _ = solve_tower(live_tower, seconds=seconds, width=width)
+    recommended = []
+    projected_final_hp = None
+    projected_min_hp = None
+    status = "partial"
+
+    if solution is not None:
+        route = live_tower.unpack_route(solution)
+        final, _counts, lowest = live_tower.verify_records(route, require_economy=True)
+        status = "solved"
+        projected_final_hp = final.hp
+        projected_min_hp = lowest
+        for step in route[:lookahead]:
+            recommended.append({
+                "kind": step["类别"],
+                "at": list(step["事件位置"]),
+                "direction": step["接触方向"],
+                "name": step.get("怪物名") or step.get("事件ID"),
+                "hp_delta": step["HP变化"],
+                "hp_after": step["HP"],
+                "walk_steps": len(step["步行"]),
+            })
+
+    return {
+        "tower": tower.name,
+        "status": status,
+        "elapsed_ms": round((perf_counter() - t0) * 1000.0, 2),
+        "live_state": {
+            "at": list(state.at),
+            "hp": state.hp,
+            "attack": state.attack,
+            "defense": state.defense,
+            "ward": state.ward,
+            "keys": list(state.keys),
+            "gold": getattr(state, "gold", 0),
+        },
+        "projected_final_hp": projected_final_hp,
+        "projected_min_hp": projected_min_hp,
+        "recommended_steps": recommended,
+        "breakpoint_radar": radar,
+        "shop_advice": shop_advice,
+        "warnings": warnings,
+    }
+
+
+def make_companion_server(tower: StaticTowerIR, *, host="127.0.0.1", port=8765, seconds=1.5, width=150):
+    """Create a lightweight local HTTP/JSON companion server for browser/desktop overlays."""
+
+    class CompanionHandler(BaseHTTPRequestHandler):
+        def _send_json(self, code, payload):
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_OPTIONS(self):
+            self._send_json(204, {})
+
+        def do_GET(self):
+            if self.path == "/health":
+                self._send_json(200, {"ok": True, "tower": tower.name})
+                return
+            self._send_json(404, {"error": "not_found"})
+
+        def do_POST(self):
+            if self.path != "/api/advise":
+                self._send_json(404, {"error": "not_found"})
+                return
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            try:
+                body = json.loads(raw.decode("utf-8"))
+                overrides = {}
+                if "at" in body:
+                    overrides["at"] = tuple(body["at"])
+                for field in ("hp", "attack", "defense", "ward", "xp", "rank", "done", "gold"):
+                    if field in body and hasattr(tower.initial, field):
+                        overrides[field] = int(body[field])
+                if "keys" in body:
+                    overrides["keys"] = tuple(int(k) for k in body["keys"])
+                live = replace(tower.initial, **overrides) if overrides else tower.initial
+                budget = float(body.get("seconds", seconds))
+                result = advise_live_state(tower, live, seconds=budget, width=width)
+                self._send_json(200, result)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
+
+        def log_message(self, format, *args):
+            return
+
+    return ThreadingHTTPServer((host, port), CompanionHandler)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo-pcg", action="store_true", help="Run live advisor demo on a generated PCG tower")
+    parser.add_argument("--theme", default="shop_tactical", help="PCG theme for --demo-pcg")
+    parser.add_argument("--seed", type=int, default=102, help="PCG seed for --demo-pcg")
+    parser.add_argument("--serve", action="store_true", help="Start local HTTP/JSON companion server")
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--seconds", type=float, default=1.5)
+    parser.add_argument("--width", type=int, default=150)
+    args = parser.parse_args(argv)
+
+    from .datasets.pcg import generate_tower
+    tower = generate_tower(args.seed, floors=2, theme=args.theme)
+
+    if args.serve:
+        server = make_companion_server(tower, host=args.host, port=args.port, seconds=args.seconds, width=args.width)
+        print(f"MOTA Companion Server listening on http://{args.host}:{args.port} (tower={tower.name})")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            server.shutdown()
+        return
+
+    advice = advise_live_state(tower, seconds=args.seconds, width=args.width)
+    print(json.dumps(advice, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()
