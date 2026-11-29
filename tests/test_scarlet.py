@@ -76,6 +76,34 @@ class ScarletMechanicsAndPlannerTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
 
+    def test_parse_godot_cfg_and_userdata_summary(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from scarlet.userdata import load_scarlet_userdata_summary
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Config.cfg").write_text(
+                '[MapValueDisplay]\nmapvaluedisplay=true\n[Chapter]\nC1=true\nC2=false\n',
+                encoding="utf-8",
+            )
+            (root / "PlayerHandBook.cfg").write_text(
+                '[Equip]\nEquipHandBook={\n"10": true,\n"11": false\n}\n',
+                encoding="utf-8",
+            )
+            (root / "PlayerMerit.cfg").write_text(
+                '[Merit]\nMerits={\n"1": true,\n"2": false\n}\n',
+                encoding="utf-8",
+            )
+            (root / "motaSave1.save").write_bytes(b"GDEC\x00\x00")
+            (root / "motaSave1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            summary = load_scarlet_userdata_summary(root)
+            self.assertEqual(summary["chapters_unlocked"], ["C1"])
+            self.assertEqual(summary["handbook_counts"]["Equip.EquipHandBook"], {"unlocked": 1, "total": 2})
+            self.assertEqual(summary["merits_unlocked"], 1)
+            self.assertEqual(summary["encrypted_saves"], 1)
+            self.assertEqual(summary["save_pngs"], ["motaSave1.png"])
+
 
 if __name__ == "__main__":
     unittest.main()

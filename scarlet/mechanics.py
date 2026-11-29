@@ -75,6 +75,7 @@ class ScarletSkill:
     value: int
     cooldown: int
     blood_point_cost: int = 0
+    mp_cost: int = 0
     pct_value: float = 0.0
 
 
@@ -105,13 +106,17 @@ class ScarletEvent:
 
 @dataclass(frozen=True)
 class ScarletState:
-    """Live hero state snapshot (aligned with Scarlet HUD + Q/W/E + R blood pool + F blood points)."""
+    """Live hero state snapshot aligned with Scarlet HUD (HP/MP/BloodPool/ATK/DEF/Shield/Speed/4 Keys)."""
     at: tuple[int, int, int]
     hp: int
     max_hp: int
     base_attack: int
     base_defense: int
-    keys: tuple[int, ...] = (0, 0, 0)
+    base_shield: int = 0       # 护盾 (HUD 3rd stat)
+    speed: int = 0             # 速度 (HUD 4th stat)
+    mp: int = 0                # 技能能量/法力 (e.g. 3/12)
+    max_mp: int = 12
+    keys: tuple[int, ...] = (0, 0, 0, 0)  # 黄/蓝/红/特殊花钥
     gold: int = 0
     xp: int = 0
     blood_pool: int = 0       # R key reserve HP
@@ -208,7 +213,7 @@ class ScarletRegion:
         retal = max(0, enemy.attack - eff_hero_def)
         raw_dmg = hits_taken * enemy.multi_hit * retal
         reduced = int(raw_dmg * (1.0 - self.mods.damage_reduction_pct))
-        shield = self.mods.shield_per_battle + state.buff_shield
+        shield = state.base_shield + self.mods.shield_per_battle + state.buff_shield
         return max(0, reduced - shield)
 
     def reach(self, state: ScarletState):
