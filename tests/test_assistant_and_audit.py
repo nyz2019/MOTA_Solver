@@ -1,10 +1,13 @@
 from dataclasses import replace
 import json
+from pathlib import Path
+import tempfile
 from threading import Thread
+from types import SimpleNamespace
 import unittest
 from urllib.request import Request, urlopen
 
-from mota.assistant import advise_live_state, make_companion_server
+from mota.assistant import _load_tower_from_args, advise_live_state, make_companion_server
 from mota.audit import audit_tower
 from mota.datasets.pcg import generate_tower
 from mota.ir import EventIR, IRState, StaticTowerIR
@@ -57,6 +60,31 @@ class CompanionAssistantTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+    def test_load_tower_from_args_h5_returns_ir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "project"
+            (proj / "floors").mkdir(parents=True)
+            (proj / "plugins.js").write_text("var plugins_t = {init: null};", encoding="utf-8")
+            (proj / "data.js").write_text(
+                "var data_t = {main: {floorIds: ['F1']}, firstData: {title: 'T', floorId: 'F1', "
+                "hero: {loc: {x: 0, y: 0}, hp: 20, atk: 5, def: 2, money: 0}}, values: {}};",
+                encoding="utf-8",
+            )
+            (proj / "enemys.js").write_text("var enemys_t = {slime: {name: '史莱姆', hp: 5, atk: 3, def: 1}};", encoding="utf-8")
+            (proj / "items.js").write_text("var items_t = {};", encoding="utf-8")
+            (proj / "maps.js").write_text("var maps_t = {201: {cls: 'enemys', id: 'slime'}};", encoding="utf-8")
+            (proj / "events.js").write_text("var events_t = {commonEvent: {}};", encoding="utf-8")
+            (proj / "floors" / "F1.js").write_text(
+                "main.floors.F1 = {floorId: 'F1', width: 2, height: 1, map: [[0, 201]], "
+                "afterBattle: {'1,0': [{type: 'win'}]}}; ",
+                encoding="utf-8",
+            )
+            args = SimpleNamespace(h5=str(tmp), rmxp=None, objective="auto", seed=1, floors=2, theme="shop_tactical")
+            tower = _load_tower_from_args(args)
+            self.assertEqual(tower.metadata["engine"], "h5mota")
+            advice = advise_live_state(tower, seconds=1.0, width=80)
+            self.assertEqual(advice["status"], "solved")
 
 
 class DesignerAuditTests(unittest.TestCase):

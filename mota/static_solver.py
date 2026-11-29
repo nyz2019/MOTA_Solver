@@ -3259,11 +3259,26 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
                 stage1_width = min(width, 350)
         stage1_end = min(deadline, start_time + (seconds if seconds <= 30.0 else seconds * 0.85))
     else:
-        regimes = (
-            ("free_tight_k2.5", 2.5, 1.4, 0.50, 0.88, 1.0),
-            ("free_balanced_k1.6", 1.6, 1.4, 0.28, 0.88, 1.0),
-            ("free_loose_k1.0", 1.0, 1.2, 0.22, 0.88, 1.0),
+        key_scarce = (
+            not getattr(analysis, "is_full_clear", True)
+            and getattr(analysis, "door_indices", None) is not None
+            and hasattr(analysis, "rem_keys")
+            and len(analysis.door_indices)
+            > sum(tower.initial.keys)
+            + sum(analysis.rem_keys(0, c) for c in range(len(tower.initial.keys)))
         )
+        if key_scarce:
+            regimes = (
+                ("free_conv_k0.2", 0.2, 1.0, 0.30, 0.88, 1.0),
+                ("free_tight_k2.5", 2.5, 1.4, 0.42, 0.88, 1.0),
+                ("free_balanced_k1.6", 1.6, 1.4, 0.28, 0.88, 1.0),
+            )
+        else:
+            regimes = (
+                ("free_tight_k2.5", 2.5, 1.4, 0.50, 0.88, 1.0),
+                ("free_balanced_k1.6", 1.6, 1.4, 0.28, 0.88, 1.0),
+                ("free_loose_k1.0", 1.0, 1.2, 0.22, 0.88, 1.0),
+            )
         stage1_end = min(deadline, start_time + seconds * 0.60)
         stage1_width = min(width, 600)
         if not analysis.is_full_clear and analysis.total_work > 100 and seconds <= 25.0:
@@ -3283,7 +3298,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             heur = DynamicHeuristic(
                 analysis, gamma=gm, key_scale=ks, dyn_sort=True, gold_discount=gd, atk_pref=ap
             )
-            run_width = stage1_width
+            run_width = min(stage1_width, 60) if rlabel == "free_conv_k0.2" else stage1_width
         accept = (
             None if (analysis.has_shops or getattr(analysis, "has_nonmonotone_traits", False))
             else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)

@@ -673,3 +673,145 @@ class H5motaAdapterTests(unittest.TestCase):
         self.edit("floors/F2.js", "{type: 'hide'}", "{type: 'win'}")
         self.edit("enemys.js", "[1, 2, 4,]", "[12]")
         self.assert_unsupported("special.*12")
+
+    def test_rejects_nonempty_bg2map_and_fg2map_layers(self):
+        self.edit("floors/F2.js", "map: [[88, 202]],", "map: [[88, 202]], bg2map: [[0, 0]], fg2map: [],")
+        self.assertEqual(screen_h5mota_project(self.root)["tier"], "S1_classic_static")
+        for layer in ("bg2map", "fg2map"):
+            with self.subTest(layer=layer):
+                old = f"{layer}: {('[[0, 0]]' if layer == 'bg2map' else '[]')}"
+                new = f"{layer}: [[0, 1]]"
+                self.edit("floors/F2.js", old, new)
+                self.assert_unsupported(f"non-empty {layer} layer")
+                self.edit("floors/F2.js", new, old)
+
+    def test_wall_with_door_info_is_wall_and_zero_key_doors_pass(self):
+        self.edit(
+            "maps.js",
+            "1: {cls: 'terrains', id: 'yellowWall'},",
+            "1: {cls: 'animates', id: 'yellowWall', canBreak: true, doorInfo: {keys: {}}},\n"
+            "86: {cls: 'animates', id: 'steelDoor', trigger: 'openDoor', doorInfo: {keys: {'steelKey:o': 0}}},\n"
+            "105: {cls: 'animates', id: 'steelDoor2', trigger: 'openDoor', doorInfo: {keys: {}}},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,21,81,31,27,201,87], [1,105,86,1,1,101,1]],",
+        )
+        tower = load_h5mota(self.root)
+        self.assertEqual(tower.report_summary()["doors"], {"黄门": 1}) if hasattr(tower, "report_summary") else None
+        self.assertIn((1, 1, 1), tower.cells)
+        self.assertIn((1, 2, 1), tower.cells)
+        self.assertNotIn((1, 0, 1), tower.cells)
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        final, _, _ = tower.verify_records(list(tower.replay(solution)))
+        self.assertEqual(final, solution.state)
+
+        self.edit(
+            "maps.js",
+            "doorInfo: {keys: {'steelKey:o': 0}}",
+            "doorInfo: {keys: {'steelKey:o': 0}, afterOpenDoor: [{type: 'hide'}]}",
+        )
+        self.assert_unsupported("door afterOpenDoor")
+
+    def test_custom_static_item_effect_works_and_dynamic_still_fails(self):
+        self.edit(
+            "items.js",
+            "redPotion: {cls: 'items', name: '红血瓶'},",
+            "redPotion: {cls: 'items', name: '红血瓶'},\n"
+            "I332: {cls: 'items', name: '大血瓶', itemEffect: 'core.status.hero.hp += 20'},",
+        )
+        self.edit("maps.js", "27: {cls: 'items', id: 'redPotion'},", "27: {cls: 'items', id: 'I332'},")
+        tower = load_h5mota(self.root)
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        final, _, _ = tower.verify_records(list(tower.replay(solution)))
+        self.assertEqual(final.hp, 22)
+
+        self.edit("items.js", "core.status.hero.hp += 20", "core.status.hero.hp += Math.random()")
+        self.assert_unsupported("rng")
+
+    def test_fly_item_allowed_only_for_symmetric_stairs_without_fly_point(self):
+        self.edit("floors/F2.js", "loc: [6,0]", "stair: 'upFloor'")
+        self.edit(
+            "items.js",
+            "blueKey: {cls: 'tools', name: '蓝钥匙'},",
+            "blueKey: {cls: 'tools', name: '蓝钥匙'},\n"
+            "fly: {cls: 'constants', name: '楼层传送器', useItemEffect: 'core.ui.drawFly(0);'},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "events:",
+            "firstArrive: [{type: 'setValue', name: 'item:book', value: '1'}, "
+            "{type: 'setValue', name: 'item:fly', value: '1'}], events:",
+        )
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S1_classic_static", audit)
+        self.assertEqual(load_h5mota(self.root).metadata["engine"], "h5mota")
+
+        self.edit("floors/F2.js", "floorId: 'F2',", "floorId: 'F2', flyPoint: [0, 0],")
+        self.assert_unsupported("symmetric stairs")
+
+        self.edit("floors/F2.js", "flyPoint: [0, 0],", "")
+        self.edit("floors/F2.js", "stair: 'upFloor'", "loc: [0, 0]")
+        self.assert_unsupported("symmetric stairs")
+
+    def test_level_choose_accepts_canonical_default_and_static_bonuses(self):
+        self.edit(
+            "data.js",
+            "main: {floorIds: ['F1', 'F2']},",
+            "main: {floorIds: ['F1', 'F2'], levelChoose: ["
+            "{title: '简单', action: [{type: 'setValue', name: 'status:hp', value: '100'}]},"
+            "{title: '普通', action: []}"
+            "]},",
+        )
+        self.assertEqual(screen_h5mota_project(self.root)["tier"], "S1_classic_static")
+        self.edit("data.js", "{title: '普通', action: []}", "{title: '普通', action: [{type: 'hide'}]}")
+        self.assert_unsupported("levelChoose")
+
+    def test_v281_and_v29_functions_fingerprints_registered(self):
+        for digest in (
+            "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
+            "7ea52bf6b0c8eb5735e72b31ca23d2adec6b8d65db3ed921ab58b9d3be338c3a",
+        ):
+            self.assertIn(digest, _STANDARD_FUNCTIONS_SHA256)
+        self.assertIn("flyHideFloors", _STANDARD_PLUGIN_BODIES)
+        self.assertIn("itemCategory", _STANDARD_PLUGIN_BODIES)
+        self.assertIn("startCanvas", _STANDARD_PLUGIN_BODIES)
+
+    def test_book_ui_use_item_effect_and_difficulty_override(self):
+        self.edit(
+            "items.js",
+            "yellowKey: {cls: 'tools', name: '黄钥匙'},",
+            "yellowKey: {cls: 'tools', name: '黄钥匙'},\n"
+            "book: {cls: 'constants', name: '怪物手册', useItemEffect: 'core.ui.drawBook(0);'},",
+        )
+        self.edit(
+            "maps.js",
+            "31: {cls: 'items', id: 'redGem'},",
+            "31: {cls: 'items', id: 'redGem'},\n45: {cls: 'items', id: 'book'},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,21,81,31,27,201,87], [45,1,1,1,1,101,1]],",
+        )
+        self.edit(
+            "data.js",
+            "main: {floorIds: ['F1', 'F2']},",
+            "main: {floorIds: ['F1', 'F2'], levelChoose: ["
+            "{title: '简单', name: 'Easy', action: [{type: 'setValue', name: 'status:hp', value: '55'}]},"
+            "{title: '普通', name: 'Normal', action: []}"
+            "]},",
+        )
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S1_classic_static", audit)
+        self.assertEqual(audit["difficulties"], ["Easy", "Normal"])
+        tower = load_h5mota(self.root, difficulty="Easy")
+        self.assertEqual(tower.initial.hp, 55)
+        self.assertEqual(tower.metadata["difficulty"], "Easy")
+        with self.assertRaisesRegex(UnsupportedTowerError, "unknown difficulty"):
+            load_h5mota(self.root, difficulty="UnknownMode")
+        self.edit("items.js", "core.ui.drawBook(0);", "core.status.hero.hp += 999;")
+        self.assert_unsupported("custom useItemEffect on 'book'")

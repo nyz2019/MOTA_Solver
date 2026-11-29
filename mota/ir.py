@@ -486,9 +486,13 @@ class StaticTowerIR:
             lp=lp,
         )
 
-    def _find_shop_contact(self, parents, shop, position):
+    def _find_shop_contact(self, parents, shop, position, preferred=None):
         if shop.remote:
             return position, "remote"
+        if preferred is not None and preferred in parents:
+            for target, direction in self.neighbors[preferred]:
+                if target == shop.at:
+                    return preferred, direction
         for origin in parents:
             for target, direction in self.neighbors[origin]:
                 if target == shop.at:
@@ -510,7 +514,7 @@ class StaticTowerIR:
                 _, shop_idx, option_idx = ev_ref
                 shop = self.shops[shop_idx]
                 opt = shop.options[option_idx]
-                contact = self._find_shop_contact(parents, shop, state.at)
+                contact = self._find_shop_contact(parents, shop, state.at, preferred=node.state.at)
                 if contact is None:
                     raise RuntimeError("shop unreachable during replay", shop)
                 origin, direction = contact
@@ -520,6 +524,12 @@ class StaticTowerIR:
                     raise RuntimeError("replayed shop state differs from search", shop, opt)
             else:
                 origin, direction = contacts[ev_ref]
+                if origin != node.state.at and node.state.at in parents:
+                    ev_at = self.events[ev_ref].at
+                    for target, alt_dir in self.neighbors[node.state.at]:
+                        if target == ev_at:
+                            origin, direction = node.state.at, alt_dir
+                            break
                 result = self.resolve(state, ev_ref, origin)
                 if result != node.state:
                     raise RuntimeError("replayed state differs from search", self.events[ev_ref])

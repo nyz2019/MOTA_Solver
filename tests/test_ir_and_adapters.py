@@ -205,6 +205,37 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
                 self.assertGreater(minimum, 0)
                 self.assertGreaterEqual(counts["monster"], 1)
 
+    def test_replay_uses_preferred_alternate_contact_origin(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import Node
+
+        cells = {(1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 1), (1, 0, 2), (1, 1, 2)}
+        events = [
+            EventIR(1, (1, 1, 1), "stat", (2, 1), "红宝石"),
+            EventIR(2, (1, 1, 2), "goal", False, "通关"),
+        ]
+        tower = StaticTowerIR(
+            name="alt_contact",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=IRState((1, 0, 0), 10, 1, 1, 0, 0, 0, (0, 0, 0), 0),
+            boss_at=(1, 1, 2),
+            exit_at=(1, 1, 2),
+            objective="reach_goal",
+            use_ward=False,
+        )
+        root = Node(tower.initial)
+        alt_state = tower.resolve(tower.initial, 0, (1, 0, 1))
+        step1 = Node(alt_state, parent=root, event=0)
+        end_state = tower.resolve(alt_state, 1, (1, 0, 2))
+        end = Node(end_state, parent=step1, event=1)
+        records = list(tower.replay(end))
+        final, counts, _ = tower.verify_records(records)
+        self.assertEqual(final, end_state)
+        self.assertEqual(records[0]["起格"], (1, 0, 1))
+        self.assertEqual(counts["stat"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

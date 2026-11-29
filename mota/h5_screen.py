@@ -428,6 +428,20 @@ def _trial(project_root, seconds):
     except UnsupportedTowerError as exc:
         return dict(result, status="load_rejected", detail=str(exc))
     solution, _ = solve_tower(tower, seconds=seconds)
+    chosen_difficulty = None
+    if solution is None:
+        audit = screen_h5mota_project(project_root)
+        for diff in audit.get("difficulties", ()):
+            try:
+                alt = load_h5mota(project_root, difficulty=diff)
+            except UnsupportedTowerError:
+                continue
+            if alt.initial == tower.initial:
+                continue
+            alt_sol, _ = solve_tower(alt, seconds=seconds)
+            if alt_sol is not None:
+                tower, solution, chosen_difficulty = alt, alt_sol, diff
+            break
     if solution is None:
         return dict(result, status="no_solution_within_budget")
     try:
@@ -437,8 +451,11 @@ def _trial(project_root, seconds):
             raise ValueError("verified state differs from solver state")
     except (RuntimeError, ValueError) as exc:
         return dict(result, status="verify_error", detail=str(exc))
-    return dict(result, status="verified", exit_hp=final.hp, lowest_hp=lowest,
-                steps=len(steps), actions=counts)
+    out = dict(result, status="verified", exit_hp=final.hp, lowest_hp=lowest,
+               steps=len(steps), actions=counts)
+    if chosen_difficulty is not None:
+        out["difficulty"] = chosen_difficulty
+    return out
 
 
 def _md_cell(value):
@@ -503,6 +520,8 @@ def render_h5_report(summary, records):
         if trial:
             trial_text = f"`{trial['status']}`（预算 {trial['seconds_budget']:g}s）"
             if trial["status"] == "verified":
+                if trial.get("difficulty"):
+                    trial_text += f"，难度 {trial['difficulty']}"
                 trial_text += f"，出塔 HP {trial['exit_hp']}，最低 HP {trial['lowest_hp']}，{trial['steps']} 条回放记录"
             if trial.get("detail"):
                 trial_text += f"，{trial['detail']}"

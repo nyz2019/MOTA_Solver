@@ -39,31 +39,72 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "88121031495093224005d52e373418dc909e7286bab6d86e37254e91a722e9ec",
     # v2.8-release, same special 0–6 damage/award rules in the supported subset.
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
+    # v2.8.1-release (verified identical combat/event semantics).
+    "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
+    # v2.9-release (verified identical combat/event semantics).
+    "7ea52bf6b0c8eb5735e72b31ca23d2adec6b8d65db3ed921ab58b9d3be338c3a",
 })
 # Function spans (character count, LF-normalized SHA-256) from mota-js.
 # Fixed spans let us skip approved code without lexing arbitrary JavaScript bodies.
-# Existing v2.10.3-release spans come first where a v2.8-release span was added.
+# Existing v2.10.3-release spans come first where a v2.8/v2.9-release span was added.
 _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "init": (
         (93, "99a6b795aaf952beb05ace927828ec014a4bc37cee7a537bb5f8bcbf3b666226"),
         (567, "6053bf77b94c124ffa217748ed7eb859834db7032884cb64a1ff7517c9b853b1"),
+        (412, "81feb56e044a8d759b8ab82fd3c7c58c3c7b708eecd8f77425340136755ab4d5"),
     ),
     "drawLight": (
         (2346, "d2778d0d64309e914efff7f19ca213ff64a81950a85bb497f2ad0c9498825920"),
         (2267, "e3076ef3d9685e5e97b9ec244e1dd5d5d2b7574d4c73f57db659cee0c94323a1"),
         (2266, "b4133250478f8987477dad2b4ff00462148439ef4927e3cfda4e14c2475f56b5"),
+        (2320, "2f21fc0528b0b7487e5ea33537075791b4e8664ca2ec1ab4d3083415b29dad67"),
     ),
-    "shop": ((6304, "eab62c1ff27acd16b2c8c466364290d7a1b80be52baea0a874f3fa422d576011"),),
-    "removeMap": ((3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),),
-    "fiveLayers": ((5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),),
-    "itemShop": ((9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),),
+    "shop": (
+        (6304, "eab62c1ff27acd16b2c8c466364290d7a1b80be52baea0a874f3fa422d576011"),
+        (4456, "4a6291c1809cc393f81cfe1b9aea280d7c7f9a8eaceafe5e59a7fd68df1842e2"),
+        (6267, "2ec36f1e0a9f3d1d023bff934a9eea9faefc57a6b0904c0de66d441e5c89373e"),
+    ),
+    "removeMap": (
+        (3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),
+        (3167, "bf7858dc241b6936334e292602f776a45820906a0338e5b816f2592bbd1ac11f"),
+    ),
+    "fiveLayers": (
+        (5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),
+        (5370, "073904f2a7e64d925b762550e65da0b0fb8a18740cd8c1d9fda0970c2db9ccf4"),
+        (5426, "603529e7fae97405cbe7081ab67a7d054dba2f65ac3d5f64fbea77590256845a"),
+    ),
+    "itemShop": (
+        (9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),
+        (9554, "37dcc5a33022fcc932bbcfa26107ec5c5dd5aa2f2eb4eb64d76bf74c528c60d0"),
+    ),
     "enemyLevel": (
         (3445, "d889fdb1ce1c6ab5c4eb84bd3220f24ae66b6c1c2b28178401a6fd42f60e5dd1"),
         (3340, "247f8140239da0ef4a32ad3bd40cbcc6f31447201a45736ff448f0e5b10b9f89"),
+        (3447, "5360759712dd615ae6c565828299d6b142570f1e2f5305f34bc1abf54c6c08af"),
     ),
-    "dynamicHp": ((710, "3ca4b8602e53215ebb9f12c5aea2e3119948cc868a602611dfa5f663c323bb01"),),
-    "multiHeros": ((4543, "add13f9494585e0d28b38c728acdecf1a554334d415dc50ad75a0ebe3ecc61e5"),),
-    "heroFourFrames": ((2019, "c9fbd1f677cc9a6393534423d194bd545491ec47064aa35de224acade738eeb7"),),
+    "dynamicHp": (
+        (710, "3ca4b8602e53215ebb9f12c5aea2e3119948cc868a602611dfa5f663c323bb01"),
+        (737, "e3e4afca6f4c577c97f5c52d78426c3feb23d543130cbce996b521902f303ba3"),
+    ),
+    "multiHeros": (
+        (4543, "add13f9494585e0d28b38c728acdecf1a554334d415dc50ad75a0ebe3ecc61e5"),
+        (4377, "aa0fa97c3d363bb1a4d19ebde55cca394d963cfbe1e09abcb8abccdc5df16aa3"),
+    ),
+    "flyHideFloors": (
+        (2699, "30695cdf1bc93a837a4abd4b94302c698fd26c45bdf375d629e56ca26317ee7a"),
+    ),
+    "itemCategory": (
+        (3883, "84a7abbb0df16fc27c9dfd1fe497284d1904a036f8b0c89433ab1fdf29e92612"),
+        (3963, "6da81b8a9ba9f9c11890702281efeab8fca6c140e32ecfd100416b906a01b9df"),
+    ),
+    "heroFourFrames": (
+        (2019, "c9fbd1f677cc9a6393534423d194bd545491ec47064aa35de224acade738eeb7"),
+        (1701, "515d4272cdb2f829ea98b0155688ed468cc192ce4899fead183eb18f81b7c1c9"),
+        (2020, "d59a4fa74cf8c30ab15c98ec9629e366a325740a4c53cc4b7f692a548cf3b61b"),
+    ),
+    "startCanvas": (
+        (2985, "4fa70441a782d4279a1bc92156435ddec1cd54318f42f76906e8bf4afd4a84aa"),
+    ),
     "routeFixing": ((3768, "5a1e0d64340b426430b646bf97e7dad70a888cb0e16e7879f626024bf67224e5"),),
     "numpad": ((6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),),
     "sprites": ((5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),),
@@ -307,7 +348,7 @@ def _hero_inventory(hero):
         else:
             inventory[name] += _number(entry, where)
     for name, count in inventory.items():
-        if count and name not in (*_KEYS, "book"):
+        if count and name not in (*_KEYS, "book", "fly"):
             _reject("unsupported_item", "data.js hero.items", name)
     return inventory
 
@@ -448,11 +489,11 @@ def _enemy(enemy, where, flags):
 
 
 def _item_effect(item_id, item, ratio, values, where):
-    stat = _ITEMS.get(item_id)
     effect = item.get("itemEffect")
-    if stat is None:
-        _reject("unsupported_item", where, "item has no known static effect")
     if effect is None:
+        stat = _ITEMS.get(item_id)
+        if stat is None:
+            _reject("unsupported_item", where, "item has no known static effect")
         return stat, _number(values.get(item_id), where) * ratio
     if isinstance(effect, str):
         match = re.fullmatch(
@@ -469,9 +510,10 @@ def _item_effect(item_id, item, ratio, values, where):
 
 
 class _Project:
-    def __init__(self, directory):
+    def __init__(self, directory, difficulty=None):
         root = Path(directory)
         self.directory = root if (root / "data.js").is_file() else root / "project"
+        self.difficulty = difficulty
         self.report = {
             "name": root.name, "template_family": "mota-js", "parse_error": None,
             "nonstandard_gimmick": None, "custom_combat_formula": None, "has_combat_rng": False,
@@ -489,6 +531,9 @@ class _Project:
         self.shop_defs = {}
         self.shop_locations = {}
         self.stairs = {}
+        self.free_doors = set()
+        self.has_fly = False
+        self.level_choices = []
 
     def scan(self):
         self.plugins = self.read("plugins")
@@ -546,6 +591,12 @@ class _Project:
         self._remote_shops()
 
         self.initial = self._initial_state()
+        if self.has_fly and (
+            self.flags.get("flyRecordPosition")
+            or any(floor.get("flyPoint") for floor in self.floors.values())
+            or not all(self.portals.get(dst) == src for src, dst in self.portals.items())
+        ):
+            _reject("unsupported_item", "fly", "fly tool is not reachability-equivalent to symmetric stairs")
         self.report["has_ending"] = bool(self.goals)
         if len(self.goals) > 1:
             _reject("unsupported_ending", "floors", "multiple win coordinates")
@@ -559,9 +610,35 @@ class _Project:
         if main.get("floorPartitions") or self.flags.get("startUsingCanvas"):
             _reject("dynamic_event", "data.js", "floor partitions or executable start canvas")
         difficulty = _array(main.get("levelChoose", []), "data.js main.levelChoose")
+        empty_choices = 0
+        has_static_bonus = False
+        static_stats = {"status:hp", "status:atk", "status:def", "status:mdef", "status:money", "status:exp"}
+        self.level_choices = []
         for choice in difficulty:
             choice = _object(choice, "data.js main.levelChoose")
-            self._effect(choice.get("action"), "data.js main.levelChoose")
+            actions = _actions(choice.get("action"), "data.js main.levelChoose", self.common)
+            name_val = choice.get("name")
+            title_val = choice.get("title")
+            label = str(name_val or title_val or f"choice_{len(self.level_choices) + 1}")
+            if not actions:
+                empty_choices += 1
+                self.level_choices.append((label, name_val, title_val, ()))
+                continue
+            overrides = []
+            for act in actions:
+                kind = act.get("type")
+                name = act.get("name")
+                op = "+=" if kind == "addValue" else act.get("operator")
+                if kind not in ("setValue", "addValue") or op not in (None, "=", "+=") or name not in static_stats:
+                    _reject("dynamic_event", "data.js main.levelChoose",
+                            f"unsupported actions {[a.get('type') for a in actions]!r}")
+                overrides.append((name.removeprefix("status:"), op, _number(act.get("value"), "data.js main.levelChoose")))
+            self.level_choices.append((label, name_val, title_val, tuple(overrides)))
+            has_static_bonus = True
+        if has_static_bonus and empty_choices != 1:
+            _reject("dynamic_event", "data.js main.levelChoose", "ambiguous default difficulty in levelChoose")
+        if self.level_choices:
+            self.report["difficulties"] = [entry[0] for entry in self.level_choices]
         status_bar = _array(self.flags.get("statusBarItems", []), "data.js flags.statusBarItems")
         for flag in ("enableNegativeDamage", "enableHPMax"):
             if self.flags.get(flag) or flag in status_bar:
@@ -582,17 +659,40 @@ class _Project:
         hero = self.hero
         loc = _object(hero.get("loc"), "data.js hero.loc")
         at = self._position(self.first.get("floorId"), (loc.get("x"), loc.get("y")), "data.js hero.loc")
-        if at not in self.cells or at in self.events:
+        if at not in self.cells or at in self.events or at in self.free_doors:
             _reject("unsupported_floor", "data.js hero.loc", "initial position is not clear ground")
         if hero.get("equipment"):
             _reject("unsupported_item", "data.js hero.equipment", "equipped items")
         inventory = _hero_inventory(hero)
+        if inventory.get("fly", 0) > 0:
+            self._validate_fly_item("data.js hero.items")
+            self.has_fly = True
+        stats = {
+            "hp": _number(hero.get("hp"), "hero.hp", 1),
+            "atk": _number(hero.get("atk"), "hero.atk"),
+            "def": _number(hero.get("def"), "hero.def"),
+            "mdef": _number(hero.get("mdef", 0), "hero.mdef"),
+            "exp": _number(hero.get("exp", 0), "hero.exp"),
+            "money": _number(hero.get("money", 0), "hero.money"),
+        }
+        if self.difficulty is not None:
+            matched = next(
+                (overrides for label, name_val, title_val, overrides in self.level_choices
+                 if self.difficulty in (label, name_val, title_val)),
+                None,
+            )
+            if matched is None:
+                _reject("unsupported_value", "data.js main.levelChoose", f"unknown difficulty {self.difficulty!r}")
+            for key, op, value in matched:
+                stats[key] = stats[key] + value if op == "+=" else value
+            if stats["hp"] < 1:
+                _reject("unsupported_value", "data.js main.levelChoose", "hero hp must be >= 1")
         return IRState(
-            at=at, hp=_number(hero.get("hp"), "hero.hp", 1),
-            attack=_number(hero.get("atk"), "hero.atk"), defense=_number(hero.get("def"), "hero.def"),
-            ward=_number(hero.get("mdef", 0), "hero.mdef"), xp=_number(hero.get("exp", 0), "hero.exp"),
+            at=at, hp=stats["hp"],
+            attack=stats["atk"], defense=stats["def"],
+            ward=stats["mdef"], xp=stats["exp"],
             rank=_number(hero.get("lv", 1), "hero.lv", 1) - 1,
-            keys=tuple(inventory[key] for key in _KEYS), gold=_number(hero.get("money", 0), "hero.money"),
+            keys=tuple(inventory[key] for key in _KEYS), gold=stats["money"],
             shop_counts=tuple(_number(self.hero_flags.get(name, 0), f"hero.flags.{name}")
                               for name in self.counters),
         )
@@ -618,13 +718,49 @@ class _Project:
                 table[pos] = value
         return table
 
+    def _scan_first_arrive(self, floor_id, raw, where):
+        if floor_id != self.first.get("floorId"):
+            self._effect(raw, where)
+            return
+        actions = _actions(raw, where, self.common)
+        for act in actions:
+            kind = act.get("type")
+            name = act.get("name")
+            op = "+=" if kind == "addValue" else act.get("operator")
+            if kind not in ("setValue", "addValue") or name not in ("item:book", "item:fly") or op not in (None, "=", "+="):
+                _reject("dynamic_event", where, f"unsupported actions {[a.get('type') for a in actions]!r}")
+            val = _number(act.get("value"), where)
+            if name == "item:fly" and val > 0:
+                self._validate_fly_item(where)
+                self.has_fly = True
+
+    def _validate_fly_item(self, where):
+        item = _object(self.items.get("fly"), f"{where} item fly")
+        _executables(item, where)
+        if item.get("cls") != "constants" or any(item.get(k) for k in ("itemEffect", "useItemEvent", "equip")):
+            _reject("unsupported_item", where, "custom effect on 'fly'")
+        use_effect = item.get("useItemEffect")
+        if use_effect is not None and (
+            not isinstance(use_effect, str)
+            or not re.fullmatch(r"\s*core\.ui\.drawFly\([^;]*\)\s*;?\s*", use_effect)
+        ):
+            _reject("unsupported_item", where, "custom useItemEffect on 'fly'")
+
     def _scan_floor(self, floor_id, floor):
         where = f"floors/{floor_id}.js"
         _executables(floor, where)
         if any(floor.get(field) for field in ("cannotMove", "cannotMoveIn", "autoEvent", "parallelDo")):
             _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-        for hook in ("firstArrive", "eachArrive"):
-            self._effect(floor.get(hook), f"{where} {hook}")
+        self._scan_first_arrive(floor_id, floor.get("firstArrive"), f"{where} firstArrive")
+        self._effect(floor.get("eachArrive"), f"{where} eachArrive")
+        for layer in ("bg2map", "fg2map"):
+            raw_layer = floor.get(layer)
+            if raw_layer is not None:
+                rows_layer = _array(raw_layer, f"{where} {layer}")
+                for row in rows_layer:
+                    for cell in _array(row, f"{where} {layer}"):
+                        if cell != 0:
+                            _reject("unsupported_floor", where, f"non-empty {layer} layer")
         rows = _array(floor.get("map"), where)
         height = _number(floor.get("height", len(rows)), where, 1)
         width = _number(floor.get("width", len(rows[0]) if rows and isinstance(rows[0], list) else 0),
@@ -672,7 +808,7 @@ class _Project:
 
         event = self._effect(raw, where, ("win", "changeFloor", "choices", "openShop"))
         is_enemy = cls.startswith("enemy") or trigger == "battle"
-        is_door = tile_id in _DOORS or trigger == "openDoor" or "doorInfo" in tile
+        is_door = tile_id in _DOORS or trigger == "openDoor"
         is_item = cls == "items" or trigger == "getItem"
         if sum((is_enemy, is_door, is_item)) > 1:
             _reject("unsupported_tile", where, f"ambiguous tile {tile_id!r}")
@@ -697,15 +833,21 @@ class _Project:
             default = {_DOORS[tile_id]: 1} if tile_id in _DOORS else {}
             door = _object(tile.get("doorInfo", {}), where)
             keys = _object(door.get("keys", default), where)
-            if len(keys) != 1:
-                _reject("unsupported_door", where, f"door requires {keys!r}")
-            key, count = next(iter(keys.items()))
-            if key not in _KEYS or type(count) is not int or count != 1:
-                _reject("unsupported_door", where, f"door requires {keys!r}")
-            color = _KEYS.index(key)
-            name = tile.get("name") or f"{_KEY_NAMES[color]}门"
-            self._count_named("doors", name)
-            self._add_event(at, "door", color, name)
+            if all(type(count) is int and count == 0 for count in keys.values()):
+                if door.get("condition") or door.get("event"):
+                    _reject("unsupported_door", where, f"conditional free door {tile_id!r}")
+                self._effect(door.get("afterOpenDoor"), f"{where} door afterOpenDoor")
+                self.free_doors.add(at)
+            else:
+                if len(keys) != 1:
+                    _reject("unsupported_door", where, f"door requires {keys!r}")
+                key, count = next(iter(keys.items()))
+                if key not in _KEYS or type(count) is not int or count != 1:
+                    _reject("unsupported_door", where, f"door requires {keys!r}")
+                color = _KEYS.index(key)
+                name = tile.get("name") or f"{_KEY_NAMES[color]}门"
+                self._count_named("doors", name)
+                self._add_event(at, "door", color, name)
         elif is_item:
             if event or trigger not in (None, "getItem"):
                 _reject("unsupported_item", where, f"nonstandard trigger for {tile_id!r}")
@@ -736,7 +878,7 @@ class _Project:
             else:
                 _reject("dynamic_event", where, f"unsupported {kind} placement")
         if portal is not None:
-            if at not in self.cells or at in self.events:
+            if at not in self.cells or at in self.events or at in self.free_doors:
                 _reject("unsupported_portal", where, "portal overlaps a blocker or interaction")
             self.portals[at] = _object(portal, where)
         elif trigger == "changeFloor":
@@ -762,12 +904,25 @@ class _Project:
         item = _object(self.items.get(tile_id), f"{where} item {tile_id}")
         _executables(item, where)
         name = str(item.get("name") or tile_id)
-        if tile_id in (*_KEYS, "book"):
+        if tile_id in (*_KEYS, "book", "fly"):
+            if tile_id == "fly":
+                self._validate_fly_item(where)
+                self.has_fly = True
+                return
+            if tile_id == "book":
+                if any(item.get(k) for k in ("itemEffect", "useItemEvent", "equip")):
+                    _reject("unsupported_item", where, "custom effect on 'book'")
+                use_effect = item.get("useItemEffect")
+                if use_effect is not None and (
+                    not isinstance(use_effect, str)
+                    or not re.fullmatch(r"\s*core\.ui\.drawBook\([^;]*\)\s*;?\s*", use_effect)
+                ):
+                    _reject("unsupported_item", where, "custom useItemEffect on 'book'")
+                return
             if any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")):
                 _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
-            if tile_id in _KEYS:
-                self._count_named("keys", name)
-                self._add_event(at, "key", _KEYS.index(tile_id), name)
+            self._count_named("keys", name)
+            self._add_event(at, "key", _KEYS.index(tile_id), name)
             return
         if item.get("useItemEvent") or item.get("equip") or item.get("cls", "items") != "items":
             _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
@@ -869,7 +1024,7 @@ class _Project:
             else:
                 _reject("unsupported_portal", where, f"unsupported stair {stair!r}")
             target = self._position(floor_id, coord, where)
-            if target not in self.cells or target in self.events:
+            if target not in self.cells or target in self.events or target in self.free_doors:
                 _reject("unsupported_portal", where, f"landing {floor_id} {coord!r} is not clear ground")
             self.portals[at] = target
 
@@ -889,7 +1044,7 @@ class _Project:
             _reject("unsupported_ending", "objective", "no win event; specify (floorId, x, y)")
         at = goal
         if (at == self.initial.at or at in self.portals or at in self.portals.values()
-                or (at not in self.cells and at not in self.events)):
+                or at in self.free_doors or (at not in self.cells and at not in self.events)):
             _reject("unsupported_ending", "objective", "target is an initial position, portal, or blocked tile")
         existing = self.events.get(at)
         if existing is None:
@@ -897,15 +1052,18 @@ class _Project:
         elif existing.kind not in ("goal", "monster"):
             _reject("unsupported_ending", "objective", "target overlaps a non-terminal interaction")
         self.cells.add(at)
+        meta = {"floor_ids": dict(self.floor_numbers), "engine": "h5mota"}
+        if self.difficulty is not None:
+            meta["difficulty"] = self.difficulty
         return StaticTowerIR(
             str(self.first.get("title") or self.report["name"]), self.cells, self.portals,
             self.events.values(), self.initial, at, at, objective=mode, shops=self.shops,
-            key_names=_KEY_NAMES, metadata={"floor_ids": dict(self.floor_numbers), "engine": "h5mota"},
+            key_names=_KEY_NAMES, metadata=meta,
         )
 
 
-def _scan(project_dir):
-    project = _Project(project_dir)
+def _scan(project_dir, difficulty=None):
+    project = _Project(project_dir, difficulty=difficulty)
     report = project.report
     try:
         project.scan()
@@ -935,13 +1093,13 @@ def screen_h5mota_project(project_dir):
     return _scan(project_dir).report
 
 
-def load_h5mota(project_dir, objective="auto"):
+def load_h5mota(project_dir, objective="auto", difficulty=None):
     """Import a static project. Use a win event or a (floorId, x, y) target.
 
     'reach_goal' and 'full_clear' select the IR mode for an in-project win.
     Portals model manual step-by-step movement and the replay is an IR replay.
     """
-    project = _scan(project_dir)
+    project = _scan(project_dir, difficulty=difficulty)
     if project.report["gimmick_reasons"]:
         raise UnsupportedTowerError(project.report["gimmick_reasons"][0])
     return project.tower(objective)

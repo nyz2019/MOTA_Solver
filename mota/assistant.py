@@ -305,8 +305,7 @@ def make_companion_server(tower: StaticTowerIR, *, host="127.0.0.1", port=8765, 
 def _load_tower_from_args(args):
     if args.h5 is not None:
         from .adapters.h5mota import load_h5mota
-        tower, _audit = load_h5mota(args.h5, objective=args.objective)
-        return tower
+        return load_h5mota(args.h5, objective=args.objective, difficulty=getattr(args, "difficulty", None))
     if args.rmxp is not None:
         from .adapters.rmxp_7630 import load_rmxp_7630
         tower, _audit = load_rmxp_7630(args.rmxp, objective=args.objective)
@@ -322,6 +321,7 @@ def main(argv=None):
     src.add_argument("--h5", type=str, help="Path to an H5mota (mota-js) project directory")
     src.add_argument("--rmxp", type=str, help="Path to an unpacked RMXP 7630 tower directory")
     parser.add_argument("--objective", default="auto", choices=("auto", "reach_goal", "full_clear"))
+    parser.add_argument("--difficulty", type=str, help="Named difficulty from data.js levelChoose (H5mota)")
     parser.add_argument("--theme", default="shop_tactical", help="PCG theme for --demo-pcg")
     parser.add_argument("--seed", type=int, default=102, help="PCG seed for --demo-pcg")
     parser.add_argument("--floors", type=int, default=2, help="PCG floor count for --demo-pcg")
