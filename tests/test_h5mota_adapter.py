@@ -632,7 +632,7 @@ class H5motaAdapterTests(unittest.TestCase):
         data = (self.project / "data.js").read_text(encoding="utf-8")
         effect = "name: 'status:atk', operator: '+=', value: '4'"
         for name, new, reason in (
-            ("keys", "name: 'item:yellowKey', operator: '+=', value: '1'", "key trading"),
+            ("keys", "name: 'item:yellowKey', operator: '-=', value: '1'", "item:yellowKey"),
             ("level", "name: 'status:lv', operator: '+=', value: '1'", "status:lv"),
             ("counters", "name: 'flag:one', operator: '+=', value: '1'}, "
              "{type: 'setValue', name: 'flag:two', operator: '+=', value: '1'", "flag:two"),
@@ -861,3 +861,182 @@ class H5motaAdapterTests(unittest.TestCase):
         with patch("mota.adapters.h5mota.functions_digest", return_value=v28):
             with self.assertRaisesRegex(UnsupportedTowerError, "breakArmor"):
                 load_h5mota(self.root)
+
+    def test_plugins_accepts_undefined_empty_slot(self):
+        self.write("plugins.js", "var plugins_fixture = {init: undefined, drawLight: null};")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S1_classic_static", audit)
+        self.assertEqual(load_h5mota(self.root).metadata["engine"], "h5mota")
+
+    def test_open_shop_declared_key_buying_solves_and_verifies(self):
+        self.setup_open_shop()
+        self.edit("data.js", "money: 1, exp: 2,", "money: 20, exp: 2,")
+        self.edit(
+            "data.js",
+            "name: 'status:atk', operator: '+=', value: '4'",
+            "name: 'item:yellowKey', operator: '+=', value: '1'",
+        )
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,0,81,31,27,201,87], [101,1,1,1,1,1,1]],")
+        self.edit("floors/F1.js", "events: {'5,1':", "events: {'0,1':")
+        self.edit("enemys.js", "hp: 4, atk: 3,", "hp: 2, atk: 1,")
+        self.edit("enemys.js", "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},",
+                  "boss: {name: '魔王', hp: 2, atk: 2, def: 0, special: 0},")
+        tower = load_h5mota(self.root)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, counts, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
+        self.assertGreaterEqual(counts["shop"], 1)
+        self.assertLessEqual(fin.gold, 20)
+
+    def test_passive_self_hiding_npc_and_dominated_joke_choices(self):
+        self.edit("items.js", "redPotion: {cls: 'items', name: '红血瓶'},",
+                  "redPotion: {cls: 'items', name: '红血瓶'},\n"
+                  "book: {cls: 'constants', name: '怪物手册', useItemEffect: 'core.ui.drawBook(0);'},")
+        self.edit("maps.js", "101: {cls: 'npcs', id: 'moneyShop'},",
+                  "101: {cls: 'npcs', id: 'moneyShop'},\n121: {cls: 'npcs', id: 'man'},")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,121,81,31,27,201,87], [1,21,1,121,1,101,1]],")
+        self.edit("floors/F1.js", "events: {",
+                  "events: {\n"
+                  "'1,0': ['提示文本', {type: 'hide', remove: true}, {type: 'setValue', name: 'item:book', value: '1'}],\n"
+                  "'3,1': [{type: 'choices', text: '测试', choices: [\n"
+                  "  {text: '自损', action: [{type: 'setValue', name: 'status:hp', operator: '-=', value: '900'}]},\n"
+                  "  {text: '跳过', action: []},\n"
+                  "]}, {type: 'hide', remove: true}],\n")
+        # Make (3,1) reachable on a 2-row map: put (1,1) as corridor & wait (1,1)=yellowKey -> (1,0)=man -> open door (2,0)
+        tower = load_h5mota(self.root)
+        self.assertIn((1, 1, 0), tower.cells)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)))
+        self.assertEqual(fin.hp, 10)
+
+    def test_classic_instant_equips_and_equipbox_rejection(self):
+        self.edit("data.js", "values: {redGem: 1, redPotion: 4,},",
+                  "values: {redGem: 1, redPotion: 4,},\n  flags: {equipboxButton: false},")
+        self.edit("items.js", "redGem: {cls: 'items', name: '红宝石',\n"
+                  "                     itemEffect: 'core.status.hero.atk += core.values.redGem * core.status.thisMap.ratio'},",
+                  "sword1: {cls: 'equips', name: '铁剑', equip: {type: 0}, "
+                  "itemEffect: 'core.status.hero.atk += 2; core.status.hero.def += 1'},\n"
+                  "shield1: {cls: 'equips', name: '铁盾', equip: {type: 1}, "
+                  "itemEffect: 'core.status.hero.def += 2; core.status.hero.mdef += 1'},\n"
+                  "redGem: {cls: 'items', name: '红宝石',\n"
+                  "                     itemEffect: 'core.status.hero.atk += core.values.redGem * core.status.thisMap.ratio'},")
+        self.edit("maps.js", "31: {cls: 'items', id: 'redGem'},",
+                  "31: {cls: 'items', id: 'sword1'},\n32: {cls: 'items', id: 'shield1'},")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,21,81,31,32,201,87], [1,1,1,1,1,101,1]],")
+        tower = load_h5mota(self.root)
+        self.assertGreater(len(tower.events), 2)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
+        self.assertEqual((fin.attack, fin.defense), (9, 5))
+
+        self.edit("data.js", "flags: {equipboxButton: false},", "flags: {equipboxButton: true},")
+        self.assert_unsupported("equippable item")
+
+    def test_conditional_steel_key_and_steel_door(self):
+        # Baseline 4-key tower stays 4-tuple.
+        base_tower = load_h5mota(self.root)
+        self.assertEqual(len(base_tower.initial.keys), 4)
+
+        self.edit("items.js", "blueKey: {cls: 'tools', name: '蓝钥匙'},",
+                  "blueKey: {cls: 'tools', name: '蓝钥匙'},\nsteelKey: {cls: 'tools', name: '铁门钥匙'},")
+        self.edit("maps.js", "81: {cls: 'animates', id: 'yellowDoor', trigger: 'openDoor',\n"
+                  "                 doorInfo: {keys: {yellowKey: 1}}},",
+                  "25: {cls: 'items', id: 'steelKey'},\n"
+                  "81: {cls: 'animates', id: 'steelDoor', trigger: 'openDoor', name: '铁门',\n"
+                  "                 doorInfo: {keys: {steelKey: 1}}},")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,25,81,31,27,201,87], [1,1,1,1,1,101,1]],")
+        tower = load_h5mota(self.root)
+        self.assertEqual(len(tower.initial.keys), 5)
+        self.assertEqual(tower.key_names[4], "铁")
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)))
+        self.assertEqual(len(fin.keys), 5)
+
+    def test_special_door_sentry_kill_counter_gate(self):
+        self.edit("maps.js", "88: {cls: 'terrains', id: 'downFloor', canPass: true},",
+                  "85: {cls: 'animates', id: 'specialDoor', trigger: 'openDoor', "
+                  "doorInfo: {keys: {specialKey: 1}}, name: '机关门'},\n"
+                  "88: {cls: 'terrains', id: 'downFloor', canPass: true},")
+        self.edit("enemys.js", "slime: {name: '守卫', hp: 4, atk: 3, def: 0, money: 9, exp: 4,",
+                  "guard: {name: '门卫', hp: 1, atk: 1, def: 0, special: 0},\n"
+                  "slime: {name: '守卫', hp: 4, atk: 3, def: 0, money: 9, exp: 4,")
+        self.edit("maps.js", "202: {cls: 'enemys', id: 'boss'},",
+                  "202: {cls: 'enemys', id: 'boss'},\n203: {cls: 'enemys', id: 'guard'},")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,21,81,31,27,85,87], [203,203,1,201,1,101,1]],")
+        self.edit("floors/F1.js", "changeFloor: {'6,0': {floorId: ':next', stair: 'downFloor'}},",
+                  "afterBattle: {\n"
+                  "  '0,1': [{type: 'setValue', name: 'flag:gate', operator: '+=', value: '1'}, "
+                  "{type: 'if', condition: '(flag:gate===2)', true: [{type: 'openDoor', loc: [5, 0]}], false: []}],\n"
+                  "  '1,1': [{type: 'setValue', name: 'flag:gate', operator: '+=', value: '1'}, "
+                  "{type: 'if', condition: '(flag:gate===2)', true: [{type: 'openDoor', loc: [5, 0]}], false: []}],\n"
+                  "},\n"
+                  "changeFloor: {'6,0': {floorId: ':next', stair: 'downFloor'}},")
+        tower = load_h5mota(self.root)
+        self.assertEqual(tower.gate_at, (1, 5, 0))
+        self.assertEqual(len(tower.sentry_events), 2)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)))
+        self.assertEqual(fin.at, tower.exit_at)
+
+    def test_cross_unlocks_invincible_special_20_enemy(self):
+        self.edit("items.js", "redPotion: {cls: 'items', name: '红血瓶'},",
+                  "redPotion: {cls: 'items', name: '红血瓶'},\ncross: {cls: 'constants', name: '十字架'},")
+        self.edit("maps.js", "31: {cls: 'items', id: 'redGem'},",
+                  "31: {cls: 'items', id: 'redGem'},\n55: {cls: 'items', id: 'cross'},")
+        self.edit("enemys.js", "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},",
+                  "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: [20]},")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,21,81,31,27,201,87], [55,1,1,1,1,101,1]],")
+        tower = load_h5mota(self.root)
+        boss_idx = tower.event_at[tower.boss_at]
+        self.assertIn(boss_idx, tower.event_prereqs)
+        # Cannot defeat special=[20] boss without picking up cross first.
+        self.assertIsNone(tower.resolve(tower.initial, boss_idx, (2, 0, 0)))
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)))
+        self.assertEqual(fin.at, tower.exit_at)
+
+    def test_auto_quick_shop_must_enable_false_and_skips_unreachable_zero_xp_shop(self):
+        body = "function () { this.openShop = function () {}; }"
+        plugin = len(body), sha256(body.encode()).hexdigest()
+        with patch.dict(_STANDARD_PLUGIN_BODIES, {"shop": (plugin,)}):
+            self.write("plugins.js", f"var plugins_fixture = {{shop: {body}}};")
+            self.write("enemys.js", """var enemys_fixture = {
+                slime: {name: '守卫', hp: 4, atk: 3, def: 0, money: 9, exp: 0, special: [1, 2, 4]},
+                boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0, exp: 0},
+            };""")
+            self.edit("data.js", "money: 1, exp: 2,", "money: 1, exp: 0,")
+            self.edit(
+                "data.js",
+                "floorId: 'F1', // initial floor",
+                "floorId: 'F1',\n"
+                "  shops: [\n"
+                "    {id: 'goldShop', mustEnable: false, choices: [{text: '攻+4', need: 'status:money >= 10', "
+                "action: [{type: 'setValue', name: 'status:money', operator: '-=', value: '10'}, "
+                "{type: 'setValue', name: 'status:atk', operator: '+=', value: '4'}]}]},\n"
+                "    {id: 'deadXpShop', mustEnable: false, choices: [{text: '升级', need: 'status:exp >= 100', "
+                "action: [{type: 'setValue', name: 'status:exp', operator: '-=', value: '100'}, "
+                "{type: 'setValue', name: 'status:lv', operator: '+=', value: '1'}]}]},\n"
+                "  ],",
+            )
+            source = (self.project / "floors/F1.js").read_text(encoding="utf-8")
+            start, end = source.index("events:"), source.index("changeFloor:")
+            self.write("floors/F1.js", source[:start] + "events: {'5,1': [{type: 'openShop', id: 'goldShop', open: true}]},\n" + source[end:])
+            tower = load_h5mota(self.root)
+            self.assertEqual(len(tower.shops), 1)
+            self.assertTrue(tower.shops[0].remote)
+            sol, _ = solve_tower(tower, seconds=2, width=80)
+            self.assertIsNotNone(sol)
+            fin, counts, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
+            self.assertEqual(counts["shop"], 1)
+            self.assertEqual(fin.hp, 10)

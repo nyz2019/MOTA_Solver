@@ -640,3 +640,66 @@ class ShopGoalScoringTests(unittest.TestCase):
         fin, _, minimum = ir.verify_records(ir.unpack_route(sol), require_economy=True)
         self.assertEqual(fin.at, ir.exit_at)
         self.assertGreater(minimum, 0)
+
+    def test_smooth_stat_priority_solves_unbreakable_boss_reach_goal(self):
+        # Boss has defense 14 > hero initial attack 10; requires picking balanced ATK+DEF gems.
+        events = [
+            EventIR(1, (1, 1, 0), "stat", (2, 10), "atk_gem_1"),
+            EventIR(2, (1, 2, 0), "stat", (3, 6), "def_gem_1"),
+            EventIR(3, (1, 0, 1), "monster", (120, 24, 4, 0, 0, 0, 1, 0), "opt_guard"),
+            EventIR(4, (1, 0, 2), "hp", 20, "opt_potion"),
+            EventIR(5, (1, 3, 0), "monster", (220, 18, 14, 0, 0, 0, 1, 0), "boss_gate"),
+            EventIR(6, (1, 4, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "unbreakable_boss_reach",
+            {(1, 0, 0), *(e.at for e in events)},
+            {}, events,
+            IRState((1, 0, 0), 300, 10, 6, 0, 0, 0, (0, 0, 0, 0), 0),
+            events[5].at, (-1, -1, -1), objective="reach_goal", use_ward=False,
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._smooth_stat_priority(analysis, atk_mult=0.9, def_mult=1.1)
+        sol, _, _ = static_solver.bucketed_beam_search(
+            ir, analysis, 16, frozenset(), prio,
+        )
+        self.assertIsNotNone(sol)
+        fin, _, minimum = ir.verify_records(ir.unpack_route(sol))
+        self.assertEqual(fin.at, ir.exit_at)
+        self.assertGreater(minimum, 0)
+
+    def test_shop_exchange_priority_gold_mult_conserves_keys(self):
+        shop = ShopIR(
+            1, (0, 0, 0), "shop", "gold", ("fixed",), -1,
+            (
+                ShopOption("atk+2", 30, attack=2),
+                ShopOption("hp+200", 30, hp=200),
+                ShopOption("yk", 30, keys=((0, 1),)),
+            ),
+            remote=True,
+        )
+        events = [
+            EventIR(1, (1, 1, 0), "door", 0, "yellow_door_1"),
+            EventIR(2, (1, 2, 0), "door", 0, "yellow_door_2"),
+            EventIR(3, (1, 3, 0), "monster", (60, 20, 8, 0, 0, 0, 1, 0), "boss"),
+            EventIR(4, (1, 4, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "buyable_key_gold_mult",
+            {(1, 0, 0), *(e.at for e in events)},
+            {}, events,
+            IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (1, 0, 0, 0), 0, gold=60),
+            events[3].at, (-1, -1, -1), objective="reach_goal", use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._shop_exchange_priority(
+            analysis, atk_mult=1.2, def_mult=1.3, key_cost_scale=5.0, gold_mult=2.0,
+        )
+        sol, _, _ = static_solver.bucketed_beam_search(
+            ir, analysis, 12, frozenset(analysis.door_indices), prio,
+        )
+        self.assertIsNotNone(sol)
+        fin, counts, minimum = ir.verify_records(ir.unpack_route(sol), require_economy=True)
+        self.assertEqual(fin.at, ir.exit_at)
+        self.assertGreaterEqual(counts["shop"], 1)
+        self.assertGreater(minimum, 0)

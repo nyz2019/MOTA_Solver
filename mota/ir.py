@@ -106,6 +106,7 @@ class StaticTowerIR:
         key_names=("黄", "蓝", "红", "绿"),
         shops=(),
         metadata=None,
+        event_prereqs=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -167,6 +168,17 @@ class StaticTowerIR:
         self.cells.update(event.at for event in tolls)
         self.portals = dict(portals)
         self.event_at = {e.at: i for i, e in enumerate(self.events)}
+        self.event_prereqs = {}
+        for target_pos, req_positions in (event_prereqs or {}).items():
+            if target_pos not in self.event_at:
+                raise ValueError(f"Unknown prerequisite target {target_pos!r}")
+            req_mask = 0
+            for req in req_positions:
+                if req not in self.event_at:
+                    raise ValueError(f"Unknown prerequisite source {req!r}")
+                req_mask |= 1 << self.event_at[req]
+            if req_mask:
+                self.event_prereqs[self.event_at[target_pos]] = req_mask
 
         if self.objective == "full_clear":
             self.required = sum(
@@ -377,6 +389,10 @@ class StaticTowerIR:
 
     def resolve(self, state, index, origin):
         """Apply single interaction event at index from contact origin; return new State or None."""
+        if self.event_prereqs:
+            prereq = self.event_prereqs.get(index)
+            if prereq and (state.done & prereq) != prereq:
+                return None
         event = self.events[index]
         value = event.value
         at, hp, keys = origin, state.hp, state.keys
@@ -447,6 +463,8 @@ class StaticTowerIR:
             if not keys[value]:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
+        elif event.kind == "item":
+            pass
 
         if self.uses_gold_state or self.uses_lp_state or is_ir:
             return IRState(

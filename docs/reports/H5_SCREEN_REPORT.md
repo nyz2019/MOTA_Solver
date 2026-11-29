@@ -4,9 +4,9 @@
 
 - 扫描项目总数：**11**
 - `S0_pure_static`：**2**
-- `S1_classic_static`：**0**
-- `S2_gimmick_or_unsupported`：**9**
-- 阶段：`full` 5，`prescreen` 6
+- `S1_classic_static`：**1**
+- `S2_gimmick_or_unsupported`：**7**
+- 阶段：`full` 5，`prescreen` 5，`phase_a_error` 1
 - `prescreen` 为阶段 A 拒绝，`phase_a_error` / `phase_b_error` 为抓取失败，`full` 已运行完整静态筛查。
 - 阶段 A 的怪物表预警保存在 JSON 的 `enemy_table_warnings`。阶段 B 按楼层实际放置判定阻塞。
 
@@ -15,9 +15,9 @@
 | 阻塞类别 / 脚本 | 数量 |
 | :--- | ---: |
 | `nonstandard_gimmick:plugins.js` | 5 |
-| `dynamic_event` | 2 |
 | `unsupported_enemy` | 1 |
-| `parse_error:plugins.js` | 1 |
+| `fetch_error` | 1 |
+| `dynamic_event` | 1 |
 
 ## 三、逐塔筛选明细
 
@@ -29,8 +29,8 @@
 | `h5mota_24` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin '函数覆写' | — |
 | `h5mota_wucengxiaota` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin 'itemShop' | — |
 | `h5mota_5cengxiaota9` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin 'removeMap' | — |
-| `h5mota_zhlxxttwo` | `full` | `S0_pure_static` | 4 | 45 | 0 | — | `no_solution_within_budget`（预算 15s） |
+| `h5mota_zhlxxttwo` | `full` | `S0_pure_static` | 4 | 45 | 0 | — | `verified`（预算 15s），出塔 HP 10，最低 HP 4，176 条回放记录 |
 | `h5mota_Hedgehogqinmin1` | `full` | `S0_pure_static` | 5 | 55 | 0 | — | `verified`（预算 15s），难度 Blind，出塔 HP 107，最低 HP 100，111 条回放记录 |
-| `h5mota_point_practice` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | parse_error:plugins.js: expected a plugin function or null, found 'undefined' | — |
-| `h5mota_zhlx10` | `full` | `S2_gimmick_or_unsupported` | 12 | 1 | 0 | dynamic_event:floors/MT0.js (6,2): unsupported actions ['hide', 'setValue'] | — |
+| `h5mota_point_practice` | `phase_a_error` | — | — | — | — | fetch_error:data.js: Missing cached file D:\开发\魔塔\datasets\local\h5_corpus\h5mota_point_practice\project\data.js | — |
+| `h5mota_zhlx10` | `full` | `S1_classic_static` | 12 | 134 | 2 | shops=2 | `verified`（预算 15s），出塔 HP 6524，最低 HP 1，435 条回放记录 |
 | `h5mota_jdst` | `full` | `S2_gimmick_or_unsupported` | 1 | 0 | 0 | dynamic_event:data.js main.levelChoose: unsupported actions ['setEnemy', 'setEnemy', 'setGlobalValue'] | — |
