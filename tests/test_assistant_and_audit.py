@@ -124,6 +124,32 @@ class DesignerAuditTests(unittest.TestCase):
         self.assertIn("possible_skip_route", codes)
         self.assertIn("zero_key_supply", codes)
 
+    def test_audit_load_tower_from_args_h5_returns_ir(self):
+        from mota.audit import _load_tower_from_args as audit_load_tower
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "project"
+            (proj / "floors").mkdir(parents=True)
+            (proj / "plugins.js").write_text("var plugins_t = {init: null};", encoding="utf-8")
+            (proj / "data.js").write_text(
+                "var data_t = {main: {floorIds: ['F1']}, firstData: {title: 'T', floorId: 'F1', "
+                "hero: {loc: {x: 0, y: 0}, hp: 20, atk: 5, def: 2, money: 0}}, values: {}};",
+                encoding="utf-8",
+            )
+            (proj / "enemys.js").write_text("var enemys_t = {slime: {name: '史莱姆', hp: 5, atk: 3, def: 1}};", encoding="utf-8")
+            (proj / "items.js").write_text("var items_t = {};", encoding="utf-8")
+            (proj / "maps.js").write_text("var maps_t = {201: {cls: 'enemys', id: 'slime'}};", encoding="utf-8")
+            (proj / "events.js").write_text("var events_t = {commonEvent: {}};", encoding="utf-8")
+            (proj / "floors" / "F1.js").write_text(
+                "main.floors.F1 = {floorId: 'F1', width: 2, height: 1, map: [[0, 201]], "
+                "afterBattle: {'1,0': [{type: 'win'}]}}; ",
+                encoding="utf-8",
+            )
+            args = SimpleNamespace(h5=str(tmp), rmxp=None, objective="auto", difficulty=None, seed=1, floors=2, theme="breakpoint")
+            tower = audit_load_tower(args)
+            self.assertEqual(tower.metadata["engine"], "h5mota")
+            report = audit_tower(tower, seconds=1.0, width=80)
+            self.assertTrue(report["summary"]["solved"])
+
 
 if __name__ == "__main__":
     unittest.main()

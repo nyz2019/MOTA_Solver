@@ -24,6 +24,7 @@ mota/
   ir.py            静态地图、事件、商店及回放验算（Replay Oracle）
   dynamic_ir.py    动态机制 IR v2（开关 / 主动道具 / 灼域 / 罗盘 / 血池 / 技能冷却）与搜索
   static_solver.py 静态路线搜索（束搜索 / LNS / 健康检查与诊断）
+  fast_kernel.py   可选 C99 战损热路径加速内核（`_fast_kernel.c`，自动回退纯 Python）
   neural_heuristic.py 纯 Python 学习型价值启发式（基于验算轨迹拟合，接入束搜索）
   assistant.py     实时游玩辅助核心（局部规划 / 临界点雷达 / 商店 What-If / HTTP Sidecar）
   audit.py         制塔者审计工具（死锁 / 钥匙平衡 / 逃课路线检测）
@@ -86,7 +87,7 @@ docs/
 #### Phase 3：动态机制 IR v2 与高性能求解
 - [x] **动态机制 IR v2 基座**已实现 [dynamic_ir.py](mota/dynamic_ir.py)，支持开关位、机关门、主动道具（倍血/镜面跃迁）、灼域伤害、血池回复与主动技能冷却及独立回放验算。
 - [ ] **《星穹塔》全动态机制对接**将 [dynamic_ir.py](mota/dynamic_ir.py) 对接到《星穹塔》真实楼层适配器，逐项对照原版 Node.js 引擎。
-- [ ] **高性能求解内核**针对 `mota/static_solver.py` 的热路径（状态扩展、压缩图可达性与战损表）引入可选的 Rust (PyO3) 或 C 扩展加速，为大塔求解与亚秒级实时辅助提供算力支撑。
+- [x] **高性能求解内核（可选 C99 扩展）**已实现零第三方依赖的 [fast_kernel.py](mota/fast_kernel.py) + [_fast_kernel.c](mota/_fast_kernel.c)（`python3 -B -m mota.fast_kernel --build --bench`），覆盖 7/8/9/10 元组与 `special 7/8/9` 战损热路径（批量加速约 16x），未编译时自动无感回退纯 Python。
 - [x] **学习引导搜索原型（Learned Value Heuristic）**已实现纯标准库 [neural_heuristic.py](mota/neural_heuristic.py)，支持从 Replay Oracle JSONL 轨迹拟合价值权重并接入 `bucketed_beam_search(priority_fn=...)`；后续可演进为图神经网络（GNN）价值/策略模型。
 
 #### Phase 4：外置实时游玩辅助程序（终极形态）

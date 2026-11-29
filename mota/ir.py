@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
+from .fast_kernel import HAS_C_KERNEL, battle_loss_fast
 from .lightq_sample import DIRECTIONS, Node, State
 
 
@@ -11,6 +12,7 @@ class UnsupportedTowerError(ValueError):
 
 
 _MISS = object()
+_FAST_BATTLE_LOSS = battle_loss_fast if HAS_C_KERNEL else None
 
 
 @dataclass(frozen=True)
@@ -264,6 +266,14 @@ class StaticTowerIR:
             cached = cache.get(cache_key, _MISS)
             if cached is not _MISS:
                 return cached
+
+        if _FAST_BATTLE_LOSS is not None and isinstance(enemy, tuple):
+            loss = _FAST_BATTLE_LOSS(enemy, attack, defense, eff_ward, self.difficulty)
+            if cache_key is not None:
+                if len(cache) >= 65536:
+                    cache.clear()
+                cache[cache_key] = loss
+            return loss
 
         if len(enemy) >= 8:
             hp, enemy_attack, enemy_defense, _, first, magic, hits, solid_gap = enemy[:8]

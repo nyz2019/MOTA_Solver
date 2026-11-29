@@ -10,3 +10,7 @@ CORPUS_SCREEN_CATALOG.json
 
 # Local source downloads and generated trajectories.
 /datasets/local/
+
+# Compiled optional C extensions.
+*.so
+*.pyd

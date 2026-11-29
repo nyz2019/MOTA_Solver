@@ -112,6 +112,18 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
     return {"summary": summary, "findings": findings}
 
 
+def _load_tower_from_args(args):
+    if args.h5 is not None:
+        from .adapters.h5mota import load_h5mota
+        return load_h5mota(args.h5, objective=args.objective, difficulty=getattr(args, "difficulty", None))
+    if args.rmxp is not None:
+        from .adapters.rmxp_7630 import load_rmxp_7630
+        tower, _ = load_rmxp_7630(args.rmxp, objective=args.objective)
+        return tower
+    from .datasets.pcg import generate_tower
+    return generate_tower(args.seed, floors=args.floors, theme=args.theme)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     src = parser.add_mutually_exclusive_group()
@@ -119,6 +131,7 @@ def main(argv=None):
     src.add_argument("--h5", type=str, help="Path to an H5mota (mota-js) project directory")
     src.add_argument("--rmxp", type=str, help="Path to an unpacked RMXP 7630 tower directory")
     parser.add_argument("--objective", default="auto", choices=("auto", "reach_goal", "full_clear"))
+    parser.add_argument("--difficulty", type=str, help="Named difficulty from data.js levelChoose (H5mota)")
     parser.add_argument("--theme", default="breakpoint")
     parser.add_argument("--seed", type=int, default=100)
     parser.add_argument("--floors", type=int, default=2)
@@ -126,15 +139,7 @@ def main(argv=None):
     parser.add_argument("--width", type=int, default=200)
     args = parser.parse_args(argv)
 
-    if args.h5 is not None:
-        from .adapters.h5mota import load_h5mota
-        tower, _ = load_h5mota(args.h5, objective=args.objective)
-    elif args.rmxp is not None:
-        from .adapters.rmxp_7630 import load_rmxp_7630
-        tower, _ = load_rmxp_7630(args.rmxp, objective=args.objective)
-    else:
-        from .datasets.pcg import generate_tower
-        tower = generate_tower(args.seed, floors=args.floors, theme=args.theme)
+    tower = _load_tower_from_args(args)
     report = audit_tower(tower, seconds=args.seconds, width=args.width)
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
