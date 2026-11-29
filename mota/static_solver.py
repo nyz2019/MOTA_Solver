@@ -78,9 +78,15 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
     events = tower.events
     boss_at = tower.boss_at
     step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
+    skip_mask = getattr(analysis, "_collect_skip_mask", 0)
+    free_item_mask = getattr(analysis, "_free_item_mask", 0)
+    battle_loss = getattr(tower, "battle_loss", None)
+    resolve = tower.resolve
+    pick_origin = analysis.pick_origin
+    nonzero_m = 0
     while True:
         s = node.state
-        rem = raw_contacts & ~s.done
+        rem = (raw_contacts & ~s.done) & ~(skip_mask | nonzero_m)
         if allowed_mask is not None:
             rem &= allowed_mask
         taken = False
@@ -89,17 +95,25 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
             rem ^= ebit
             index = ebit.bit_length() - 1
             event = events[index]
-            if event.kind in ("door", "goal", "toll") or event.at == boss_at:
-                continue
-            if event.kind == "monster":
-                loss = tower.battle_loss(event.value, s.attack, s.defense, s.ward)
-                if loss is None or loss > 0:
+            if not (ebit & free_item_mask):
+                if event.kind in ("door", "goal", "toll") or event.at == boss_at:
                     continue
-            origin = analysis.pick_origin(vis, index)
+                if event.kind == "monster" and battle_loss is not None:
+                    loss = battle_loss(event.value, s.attack, s.defense, s.ward)
+                    if loss is None or loss > 0:
+                        nonzero_m |= ebit
+                        continue
+            origin = pick_origin(vis, index)
             if origin is None:
                 continue
-            successor = tower.resolve(s, index, origin)
+            successor = resolve(s, index, origin)
             if successor is not None and successor.hp >= s.hp:
+                if (
+                    successor.attack != s.attack
+                    or successor.defense != s.defense
+                    or successor.ward != s.ward
+                ):
+                    nonzero_m = 0
                 node = Node(successor, node, index)
                 vis, raw_contacts, blocked = step_reach_fn(
                     successor.done, successor.at, vis, raw_contacts, blocked, index
@@ -140,7 +154,10 @@ class TowerAnalysis:
         self.gem_mask = 0
         self.hp_mask = 0
         self.key_mask = 0
+        self.gold_mask = 0
+        self.lp_mask = 0
         self.door_mask = 0
+        goal_mask = 0
         self.doors_by_color = [0] * self.num_keys
         self.door_indices = []
 
@@ -154,6 +171,12 @@ class TowerAnalysis:
                 self.hp_mask |= bit
             elif e.kind == "key":
                 self.key_mask |= bit
+            elif e.kind == "gold":
+                self.gold_mask |= bit
+            elif e.kind == "lp":
+                self.lp_mask |= bit
+            elif e.kind == "goal":
+                goal_mask |= bit
             elif e.kind == "door":
                 self.door_mask |= bit
                 self.doors_by_color[e.value] |= bit
@@ -162,6 +185,8 @@ class TowerAnalysis:
         self.req_monster_mask = self.monster_mask & ~self.boss_mask
         self.toll_mask = sum(1 << i for i, e in enumerate(tower.events) if e.kind == "toll")
         self.has_tolls = bool(self.toll_mask)
+        self._collect_skip_mask = self.door_mask | self.boss_mask | self.toll_mask | goal_mask
+        self._free_item_mask = self.gem_mask | self.hp_mask | self.key_mask | self.gold_mask | self.lp_mask
         self.work_mask = (self.monster_mask | self.door_mask | self.toll_mask) & ~self.boss_mask
         self.total_work = self.work_mask.bit_count()
 
@@ -687,7 +712,10 @@ class TowerAnalysis:
         return _remaining_sum(self._hp_total, self._hp_tables, done)
 
     def rem_keys(self, done, color):
-        return _remaining_sum(self._key_totals[color], self._key_tables[color], done)
+        total = self._key_totals[color]
+        if not total:
+            return 0
+        return _remaining_sum(total, self._key_tables[color], done)
 
     def rem_xp(self, done):
         return _remaining_sum(self._xp_total, self._xp_tables, done)
@@ -904,15 +932,21 @@ class TowerAnalysis:
         spares = []
         done = state.done
         keys = state.keys
+        key_totals = self._key_totals
+        key_tables = self._key_tables
+        mand = self.mandatory_by_color
+        cuts = self.disjoint_cuts
+        buyable = self.buyable_key_colors
         for c in range(self.num_keys):
-            avail = keys[c] + self.rem_keys(done, c)
-            need = (self.mandatory_by_color[c] & ~done).bit_count()
-            for cut_mask in self.disjoint_cuts[c]:
+            total_c = key_totals[c]
+            avail = keys[c] + (_remaining_sum(total_c, key_tables[c], done) if total_c else 0)
+            need = (mand[c] & ~done).bit_count()
+            for cut_mask in cuts[c]:
                 if not (done & cut_mask):
                     need += 1
             spare = avail - need
             if spare < 0:
-                if c in self.buyable_key_colors:
+                if c in buyable:
                     spare = 0
                 else:
                     return None
@@ -1175,6 +1209,14 @@ class DynamicHeuristic:
             self._shop_reach_cache = None
             self._shop_mt_eff = ()
             self._shop_boss_eff = 0.0
+            self._reach_stat_cache = {}
+            self._mand_mts = tuple(
+                (idx, mt.mask)
+                for idx, mt in enumerate(analysis.monster_types)
+                if analysis.mandatory_monsters & mt.mask
+            )
+            self._req_m_total = max(analysis.req_monster_mask.bit_count(), 1)
+            self._boss_is_monster = analysis.tower.events[analysis.boss_index].kind == "monster"
 
     @staticmethod
     def _eval_blend_loss(val, ea, ed, ew, use_ward, easy, diff_scale):
@@ -1198,18 +1240,21 @@ class DynamicHeuristic:
                     strike = solid_gap
                 if easy:
                     strike = int(strike * 1.12)
-                hits_taken = (hp - 1) // strike + first
+                hero_turns = (hp - 1) // strike + 1
+                hits_taken = hero_turns - 1 + first
             else:
+                hero_turns = hp
                 hits_taken = hp - 1 + first
             def_eff = (0 if magic else d) if is_bool_magic else (d - int(d * magic))
             if extra:
                 break_armor, counter_ratio, counter_mode, purge_ratio = extra
                 counter_atk = int(a * counter_ratio) if (counter_ratio and counter_mode == 2) else 0
-                counter_flat = int(a * counter_ratio) if (counter_ratio and counter_mode == 1) else 0
+                counter_flat = int(a * counter_ratio) if (counter_ratio and counter_mode in (1, 3)) else 0
+                counter_turns = hero_turns if counter_mode == 3 else (hits_taken + 1)
                 extra_dmg = (
                     (int(d * break_armor) if break_armor else 0)
                     + (int(w_eval * purge_ratio) if (purge_ratio and w_eval > 0) else 0)
-                    + (counter_flat * (hits_taken + 1) if counter_flat else 0)
+                    + (counter_flat * counter_turns if counter_flat else 0)
                 )
             else:
                 counter_atk = 0
@@ -1587,28 +1632,40 @@ class DynamicHeuristic:
                         score -= pen * (s.done & self._opt_door_masks[c]).bit_count()
             return score
 
-        fa, fd, fw = a.final_stats
-        pa = sa + 0.35 * (fa - sa)
-        pd = sd + 0.35 * (fd - sd)
-        pw = (sw + 0.35 * (fw - sw)) if a.use_ward else 0.0
-        blend = self._fast_blend_loss
+        stat_key = (sa, sd, sw)
+        cached = self._reach_stat_cache.get(stat_key)
+        if cached is None:
+            fa, fd, fw = a.final_stats
+            pa = sa + 0.35 * (fa - sa)
+            pd = sd + 0.35 * (fd - sd)
+            pw = (sw + 0.35 * (fw - sw)) if a.use_ward else 0.0
+            blend = self._fast_blend_loss
+            mt_ests = []
+            weighted_all = 0.0
+            for mt in a.monster_types:
+                est_mt = 0.5 * blend(mt.value, sa, sd, sw) + 0.5 * blend(mt.value, pa, pd, pw)
+                mt_ests.append(est_mt)
+                weighted_all += mt.mask.bit_count() * est_mt
+            boss_est = 0.0
+            if self._boss_is_monster:
+                bval = tower.events[a.boss_index].value
+                boss_est = 0.5 * blend(bval, sa, sd, sw) + 0.5 * blend(bval, pa, pd, pw)
+            frontier_pot = 0.25 * (weighted_all / self._req_m_total)
+            cached = (tuple(mt_ests), frontier_pot, boss_est)
+            if len(self._reach_stat_cache) >= 16384:
+                self._reach_stat_cache.clear()
+            self._reach_stat_cache[stat_key] = cached
 
-        mand_rem = a.mandatory_monsters & ~s.done
+        mt_ests, frontier_pot, boss_est = cached
         mand_loss = 0.0
-        weighted_all = 0.0
-        for mt in a.monster_types:
-            est_mt = 0.5 * blend(mt.value, sa, sd, sw) + 0.5 * blend(mt.value, pa, pd, pw)
-            weighted_all += mt.mask.bit_count() * est_mt
-            mcnt = (mand_rem & mt.mask).bit_count()
-            if mcnt:
-                mand_loss += mcnt * est_mt
-
-        if not (s.done & a.boss_mask) and tower.events[a.boss_index].kind == "monster":
-            bval = tower.events[a.boss_index].value
-            mand_loss += 0.5 * blend(bval, sa, sd, sw) + 0.5 * blend(bval, pa, pd, pw)
-
-        avg_rem_loss = weighted_all / max(a.req_monster_mask.bit_count(), 1)
-        frontier_pot = 0.25 * avg_rem_loss
+        mand_rem = a.mandatory_monsters & ~s.done
+        if mand_rem:
+            for mt_idx, mt_mask in self._mand_mts:
+                mcnt = (mand_rem & mt_mask).bit_count()
+                if mcnt:
+                    mand_loss += mcnt * mt_ests[mt_idx]
+        if not (s.done & a.boss_mask):
+            mand_loss += boss_est
 
         key_bonus = 0.0
         if self.key_scale > 0.0:

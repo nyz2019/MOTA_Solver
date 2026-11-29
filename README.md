@@ -76,7 +76,7 @@ docs/
 
 #### Phase 1：公开经典塔与多引擎语料扩充
 - [x] **本地优先采集与固定工具**已实现 `python3 -B -m mota.datasets ingest-local`（[ingest.py](mota/datasets/ingest.py)），支持本地下载 H5mota / 百度贴吧 / RMXP 作品后自动计算 SHA-256、登记授权与来源并离线验算。
-- [ ] **H5mota（`mota-js`）适配深化**扩展 `mota/adapters/h5mota.py` 与 `mota/h5_screen.py`，放宽并适配常见 V2.8/V2.9 插件（`itemShop`、`shop`、`init` 变体）及静态可建模怪物特性，打通经典 24 层、经典 50 层、《5层小塔》、《小加点练习小塔》与《OneStepToHell》。
+- [ ] **H5mota（`mota-js`）适配深化**已完成 V2.8.1/V2.9 常见插件与函数哈希白名单（`itemShop`/`shop`/`init` 变体）、`special 7/8/9`（破甲/反击/净化）静态建模与真实作品首杀（`h5mota_Hedgehogqinmin1`）；剩余长尾为经典 24/50 层、复杂远程商店/脚本事件及 Node.js 原生回放对照。
 - [ ] **贴吧与 RMXP 长尾攻克**基于[24 座未解魔塔审计](docs/reports/UNSOLVED_TOWERS_AUDIT.md)，继续解决 S0/S1 搜索瓶颈、带变量副作用的暗墙及特殊胜利谓词。
 
 #### Phase 2：符合设计美学与逻辑的程序化生成塔（PCG）

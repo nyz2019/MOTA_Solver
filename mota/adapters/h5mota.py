@@ -1,4 +1,5 @@
 """Import the declarative, static subset of mota-js projects without running JavaScript."""
+import math
 import re
 from collections import Counter
 from hashlib import sha256
@@ -43,6 +44,10 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
     # v2.9-release (verified identical combat/event semantics).
     "7ea52bf6b0c8eb5735e72b31ca23d2adec6b8d65db3ed921ab58b9d3be338c3a",
+})
+_V28_FUNCTIONS_SHA256 = frozenset({
+    "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
+    "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
 })
 # Function spans (character count, LF-normalized SHA-256) from mota-js.
 # Fixed spans let us skip approved code without lexing arbitrary JavaScript bodies.
@@ -468,17 +473,41 @@ def _shop_choice(choice, where, common, *, declared=False):
     return currency, counter, (base, step), option
 
 
-def _enemy(enemy, where, flags):
+def _ratio(value, where):
+    if isinstance(value, str) and re.fullmatch(r"\d+(?:\.\d+)?", value.strip()):
+        value = float(value) if "." in value else int(value)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        _reject("unsupported_value", where, f"expected a non-negative finite number, got {value!r}")
+    return float(value)
+
+
+def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
-    if any(type(entry) is not int or entry not in range(7) for entry in special):
+    if any(type(entry) is not int or entry not in range(10) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
     if flags.get("enableAddPoint") and enemy.get("point", 0):
         _reject("unsupported_enemy", where, "battle triggers an attribute point event")
     hits = (2 if 4 in special else 1) * (3 if 5 in special else 1)
     if 6 in special:
         hits *= _number(enemy.get("n") or 4, where, 1)
-    return (
+    vals = values or {}
+    break_armor = (
+        _ratio((enemy.get("defValue") if legacy_v28 else enemy.get("breakArmor")) or vals.get("breakArmor"),
+               f"{where} breakArmor")
+        if 7 in special else 0.0
+    )
+    counter_ratio = (
+        _ratio((enemy.get("atkValue") if legacy_v28 else enemy.get("counterAttack")) or vals.get("counterAttack"),
+               f"{where} counterAttack")
+        if 8 in special else 0.0
+    )
+    purge_ratio = (
+        _ratio((enemy.get("n") if legacy_v28 else enemy.get("purify")) or vals.get("purify"),
+               f"{where} purify")
+        if 9 in special else 0.0
+    )
+    base = (
         _number(enemy.get("hp"), where, 1),
         _number(enemy.get("atk"), where),
         _number(enemy.get("def"), where),
@@ -486,6 +515,9 @@ def _enemy(enemy, where, flags):
         int(1 in special), 2 in special, hits, int(3 in special),
         _number(enemy.get("money", 0), where),
     )
+    if any((break_armor, counter_ratio, purge_ratio)):
+        return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio),)
+    return base
 
 
 def _item_effect(item_id, item, ratio, values, where):
@@ -534,10 +566,17 @@ class _Project:
         self.free_doors = set()
         self.has_fly = False
         self.level_choices = []
+        self.functions_sha256 = None
 
     def scan(self):
         self.plugins = self.read("plugins")
-        if (self.directory / "functions.js").is_file():
+        func_path = self.directory / "functions.js"
+        if func_path.is_file():
+            try:
+                func_src = func_path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError) as exc:
+                _reject("parse_error", "functions.js", str(exc))
+            self.functions_sha256 = functions_digest(func_src)
             self.read("functions")
         data = self.read("data")
         main = _object(data.get("main", {}), "data.js main")
@@ -826,7 +865,14 @@ class _Project:
             ending = self._effect_combined(entries["afterBattle"], enemy.get("afterBattle"), enemy_where)
             if ending:
                 self.goals.add(at)
-            self._add_event(at, "monster", _enemy(enemy, enemy_where, self.flags), enemy.get("name") or tile_id)
+            self._add_event(
+                at, "monster",
+                _enemy(
+                    enemy, enemy_where, self.flags, self.values,
+                    legacy_v28=(self.functions_sha256 in _V28_FUNCTIONS_SHA256),
+                ),
+                enemy.get("name") or tile_id,
+            )
         elif is_door:
             if walkable or event or trigger not in (None, "openDoor"):
                 _reject("unsupported_door", where, f"nonstandard trigger or passability for {tile_id!r}")

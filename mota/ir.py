@@ -10,6 +10,9 @@ class UnsupportedTowerError(ValueError):
     """Raised when a tower contains dynamic or unsupported mechanics for static IR."""
 
 
+_MISS = object()
+
+
 @dataclass(frozen=True)
 class EventIR:
     """Normalized map interaction event in the unified static Magic Tower IR."""
@@ -115,6 +118,7 @@ class StaticTowerIR:
         self.gate_at = gate_at
         self.sentry_events = frozenset(sentry_events)
         self.metadata = dict(metadata or {})
+        self._loss_cache = {}
 
         self.events = list(events)
         self.shops = tuple(shops)
@@ -251,6 +255,15 @@ class StaticTowerIR:
 
     def battle_loss(self, enemy, attack, defense, ward):
         """Compute HP loss for 7-, 8-, 9-, or 10-tuple static enemy templates."""
+        eff_ward = ward if self.use_ward else 0
+        cache = getattr(self, "_loss_cache", None)
+        cache_key = None
+        if cache is not None and isinstance(enemy, tuple):
+            cache_key = (enemy, attack, defense, eff_ward, self.difficulty)
+            cached = cache.get(cache_key, _MISS)
+            if cached is not _MISS:
+                return cached
+
         if len(enemy) >= 8:
             hp, enemy_attack, enemy_defense, _, first, magic, hits, solid_gap = enemy[:8]
             extra = enemy[9] if len(enemy) > 9 else None
@@ -261,11 +274,14 @@ class StaticTowerIR:
 
         strike = attack - enemy_defense
         if strike <= 0:
+            if cache_key is not None:
+                if len(cache) >= 65536:
+                    cache.clear()
+                cache[cache_key] = None
             return None
         if solid_gap > 0 and strike > solid_gap:
             strike = solid_gap
 
-        eff_ward = ward if self.use_ward else 0
         if self.difficulty == "easy":
             strike = int(strike * 1.12)
             eff_ward = eff_ward + (eff_ward // 2)
@@ -276,25 +292,32 @@ class StaticTowerIR:
             def_eff = defense - int(defense * float(magic))
 
         break_dmg = counter_flat = counter_atk = purge_dmg = 0
+        counter_mode = 0
         if extra:
             break_armor, counter_ratio, counter_mode, purge_ratio = extra
             if break_armor:
                 break_dmg = int(defense * break_armor)
             if counter_ratio and counter_mode == 2:
                 counter_atk = int(attack * counter_ratio)
-            elif counter_ratio and counter_mode == 1:
+            elif counter_ratio and counter_mode in (1, 3):
                 counter_flat = int(attack * counter_ratio)
             if purge_ratio and eff_ward > 0:
                 purge_dmg = int(eff_ward * purge_ratio)
 
         retaliation = max(0, enemy_attack + counter_atk - def_eff)
-        hits_taken = (hp - 1) // strike + first
-        extra_dmg = break_dmg + purge_dmg + (counter_flat * (hits_taken + 1) if counter_flat else 0)
+        hero_turns = (hp - 1) // strike + 1
+        hits_taken = hero_turns - 1 + first
+        counter_turns = hero_turns if counter_mode == 3 else (hits_taken + 1)
+        extra_dmg = break_dmg + purge_dmg + (counter_flat * counter_turns if counter_flat else 0)
         loss = max(0, hits_taken * hits * retaliation + extra_dmg - eff_ward)
         if self.difficulty == "normal":
-            return int(loss * 0.96)
-        if self.difficulty == "easy":
-            return int(loss * 0.90)
+            loss = int(loss * 0.96)
+        elif self.difficulty == "easy":
+            loss = int(loss * 0.90)
+        if cache_key is not None:
+            if len(cache) >= 65536:
+                cache.clear()
+            cache[cache_key] = loss
         return loss
 
     def reach(self, done, start):

@@ -815,3 +815,49 @@ class H5motaAdapterTests(unittest.TestCase):
             load_h5mota(self.root, difficulty="UnknownMode")
         self.edit("items.js", "core.ui.drawBook(0);", "core.status.hero.hp += 999;")
         self.assert_unsupported("custom useItemEffect on 'book'")
+
+    def test_special_7_8_9_traits_and_legacy_v28_fallback(self):
+        # Test modern fields: breakArmor(7), counterAttack(8), purify(9) + first(1).
+        self.edit(
+            "data.js",
+            "values: {redGem: 1, redPotion: 4,},",
+            "values: {redGem: 1, redPotion: 4, breakArmor: 0.5, counterAttack: 0.5, purify: 2},",
+        )
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '反破兽', hp: 7, atk: 2, def: 1, money: 9, exp: 4,
+                    special: [1, 7, 8], breakArmor: 1.0},
+            boss: {name: '净魔', hp: 6, atk: 9, def: 7, special: [9]},
+        };""")
+        # slime with hero atk=5 (after +2 gem), def=2, ward=1, mdef=1:
+        # strike = 4 -> hero_turns = (7-1)//4 + 1 = 2, hits_taken = 1 + first(1) = 2 -> phys 0.
+        # breakArmor=1.0 -> int(2*1.0)=2; counterAttack=0.5 (values) -> int(5*0.5)=2 * hero_turns(2) = 4.
+        # total extra = 6 - ward(1) = 5 loss -> hp 20+8-5 = 23 before boss!
+        # boss with atk=9, def=2, ward=1: phys=(3-1)*(9-2)=14, purify=2 -> int(1*2)=2 -> 14+2-1=15! 23-15=8 HP!
+        tower = load_h5mota(self.root)
+        slime_ev = next(e for e in tower.events if e.name == "反破兽")
+        self.assertEqual(tower.battle_loss(slime_ev.value, 5, 2, 1), 5)
+        solution, _ = solve_tower(tower, seconds=1, width=80)
+        self.assertIsNotNone(solution)
+        final, _, _ = tower.verify_records(list(tower.replay(solution)))
+        self.assertEqual(final.hp, 8)
+
+        # Verify v2.8 field fallback (defValue / atkValue / n) when functions.js matches v2.8 hash.
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '旧破兽', hp: 7, atk: 2, def: 1, money: 9, exp: 4,
+                    special: [7, 8, 9], defValue: 1.0, atkValue: 0.4, n: 3},
+            boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},
+        };""")
+        self.write("functions.js", "var f = {enemys: {}};")
+        v28 = "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75"
+        with patch("mota.adapters.h5mota.functions_digest", return_value=v28):
+            t_v28 = load_h5mota(self.root)
+        e_v28 = next(e for e in t_v28.events if e.name == "旧破兽")
+        # atk=5, def=2, ward=1: turns=2, hits_taken=1 -> phys 0; break=2, purge=3, counter=int(5*0.4)*2=4 -> 2+3+4-1=8
+        self.assertEqual(t_v28.battle_loss(e_v28.value, 5, 2, 1), 8)
+
+        # Reject missing breakArmor ratio when neither enemy nor values defines it.
+        self.edit("data.js", "breakArmor: 0.5,", "")
+        self.edit("enemys.js", "defValue: 1.0,", "")
+        with patch("mota.adapters.h5mota.functions_digest", return_value=v28):
+            with self.assertRaisesRegex(UnsupportedTowerError, "breakArmor"):
+                load_h5mota(self.root)

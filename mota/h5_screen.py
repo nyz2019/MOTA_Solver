@@ -233,7 +233,7 @@ def prescreen_h5_texts(texts, name="h5_project", *, max_floors=None, _partial=Fa
                 notes.append(str(exc))
             special = raw_enemy.get("special", 0)
             codes = [code for code in (special if isinstance(special, list) else [special])
-                     if type(code) is not int or code not in range(7)]
+                     if type(code) is not int or code not in range(10)]
             if codes:
                 notes.append(f"unsupported special {codes!r}")
                 for code in codes:

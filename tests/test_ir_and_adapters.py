@@ -236,6 +236,26 @@ class UnifiedIRAndAdaptersTests(unittest.TestCase):
         self.assertEqual(records[0]["起格"], (1, 0, 1))
         self.assertEqual(counts["stat"], 1)
 
+    def test_counter_mode_3_counts_hero_turns_independent_of_first_strike(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+
+        cells = {(1, 0, 0), (1, 1, 0)}
+        e_m1 = EventIR(1, (1, 1, 0), "monster", (10, 0, 0, 0, 1, False, 1, 0, 0, (0.0, 0.5, 1, 0.0)), "RMXP反先")
+        e_m3 = EventIR(1, (1, 1, 0), "monster", (10, 0, 0, 0, 1, False, 1, 0, 0, (0.0, 0.5, 3, 0.0)), "H5反先")
+        t1 = StaticTowerIR(
+            "m1", cells, {}, [e_m1], IRState((1, 0, 0), 50, 4, 0, 0, 0, 0, (0, 0, 0), 0),
+            (1, 1, 0), (1, 1, 0), objective="reach_goal", use_ward=False,
+        )
+        t3 = StaticTowerIR(
+            "m3", cells, {}, [e_m3], IRState((1, 0, 0), 50, 4, 0, 0, 0, 0, (0, 0, 0), 0),
+            (1, 1, 0), (1, 1, 0), objective="reach_goal", use_ward=False,
+        )
+        # hp=10, atk=4 -> hero_turns = 3; first=1 -> hits_taken = 3.
+        # counter_mode=1 uses hits_taken+1 = 4 -> int(4*0.5)*4 = 8;
+        # counter_mode=3 uses hero_turns = 3 -> int(4*0.5)*3 = 6.
+        self.assertEqual(t1.battle_loss(e_m1.value, 4, 0, 0), 8)
+        self.assertEqual(t3.battle_loss(e_m3.value, 4, 0, 0), 6)
+
 
 if __name__ == "__main__":
     unittest.main()
