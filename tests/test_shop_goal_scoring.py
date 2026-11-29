@@ -407,3 +407,101 @@ class ShopGoalScoringTests(unittest.TestCase):
         self.assertGreater(minimum, 0)
         self.assertEqual(fin.gold, 0)
         self.assertTrue(any(r["类别"] == "toll" for r in records))
+
+    def test_dynamic_cycle_closure_skips_init_reach_once_return_path_unblocked(self):
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0),
+            (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 3, 0), (2, 4, 0),
+            (2, 3, 1), (2, 3, 2),
+        }
+        portals = {
+            (1, 3, 0): (2, 1, 0),
+            (2, 0, 0): (1, 2, 0),
+            (2, 4, 0): (1, 2, 0),
+        }
+        events = [
+            EventIR(1, (1, 1, 0), "stat", (2, 1), "gem0"),
+            EventIR(2, (2, 2, 0), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "m1"),
+            EventIR(3, (2, 3, 1), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "m2"),
+            EventIR(4, (2, 3, 2), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "dyn_cycle_closure", cells, portals, events,
+            IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0),
+            (2, 3, 2), (-1, -1, -1), use_ward=False,
+        )
+        analysis = TowerAnalysis(ir)
+        self.assertFalse(analysis.is_symmetric)
+        self.assertNotEqual(analysis._asym_src_mask, 0)
+        self.assertTrue(any(req > 0 for _, req in analysis._asym_reqs))
+
+        fallbacks = 0
+        orig_cached = analysis._cached_directed_reach
+
+        def counting_fallback(*args):
+            nonlocal fallbacks
+            fallbacks += 1
+            return orig_cached(*args)
+
+        analysis._cached_directed_reach = counting_fallback
+
+        v, r, b = analysis.init_reach(0, ir.initial.at)
+        s1 = ir.resolve(ir.initial, 0, analysis.pick_origin(v, 0))
+        v, r, b = analysis._step_reach_inc(s1.done, s1.at, v, r, b, 0)
+        s2 = ir.resolve(s1, 1, analysis.pick_origin(v, 1))
+        v, r, b = analysis._step_reach_inc(s2.done, s2.at, v, r, b, 1)
+        self.assertTrue(v & analysis._asym_src_mask)
+        self.assertEqual((v, r, b), analysis.init_reach(s2.done, s2.at))
+
+        fallbacks = 0
+        s3 = ir.resolve(s2, 2, analysis.pick_origin(v, 2))
+        step3 = analysis._step_reach_inc(s3.done, s3.at, v, r, b, 2)
+        self.assertEqual(fallbacks, 0)
+        self.assertEqual(step3, analysis.init_reach(s3.done, s3.at))
+
+    def test_key_shop_only_priority_scales_keys_and_gold_from_prices(self):
+        y_shop = ShopIR(
+            1, (1, 0, 1), "y_shop", "gold", ("fixed",), -1,
+            (ShopOption("ykey", 10, keys=((0, 1),)),),
+        )
+        r_shop = ShopIR(
+            2, (1, 0, 2), "r_shop", "gold", ("fixed",), -1,
+            (ShopOption("rkey", 100, keys=((2, 1),)),),
+        )
+        events = [EventIR(1, (1, 1, 0), "goal", False, "exit")]
+        ir = StaticTowerIR(
+            "key_only_shop", {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0)}, {}, events,
+            IRState((1, 0, 0), 1000, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0),
+            (1, 1, 0), (-1, -1, -1), use_ward=False, shops=(y_shop, r_shop),
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._shop_exchange_priority(analysis, 1.6, 1.4, key_cost_scale=1.0)
+        base = SimpleNamespace(hp=1000, attack=10, defense=10, ward=0, keys=(0, 0, 0, 0), gold=0, xp=0, lp=0)
+        gold_10 = SimpleNamespace(hp=1000, attack=10, defense=10, ward=0, keys=(0, 0, 0, 0), gold=10, xp=0, lp=0)
+        y_key = SimpleNamespace(hp=1000, attack=10, defense=10, ward=0, keys=(1, 0, 0, 0), gold=0, xp=0, lp=0)
+        r_key = SimpleNamespace(hp=1000, attack=10, defense=10, ward=0, keys=(0, 0, 1, 0), gold=0, xp=0, lp=0)
+        s_base = prio(SimpleNamespace(state=base), ())
+        s_gold = prio(SimpleNamespace(state=gold_10), ())
+        s_y = prio(SimpleNamespace(state=y_key), ())
+        s_r = prio(SimpleNamespace(state=r_key), ())
+        self.assertGreater(s_gold, s_base)
+        self.assertAlmostEqual(s_r - s_base, 10.0 * (s_y - s_base))
+
+    def test_keys_feasible_matches_keys_spare(self):
+        shop = ShopIR(1, (1, 0, 1), "kshop", "gold", ("fixed",), -1, (ShopOption("bkey", 50, keys=((1, 1),)),))
+        events = [
+            EventIR(1, (1, 1, 0), "door", 0, "ydoor"),
+            EventIR(2, (1, 2, 0), "door", 1, "bdoor"),
+            EventIR(3, (1, 3, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "keys_feasible_eq",
+            {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0), (1, 3, 0)},
+            {}, events,
+            IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (1, 0, 0, 0), 0),
+            (1, 3, 0), (-1, -1, -1), use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        for yk, bk in ((1, 0), (0, 0), (0, 1), (1, 1)):
+            st = replace(ir.initial, keys=(yk, bk, 0, 0))
+            self.assertEqual(analysis.keys_feasible(st), analysis.keys_spare(st) is not None)

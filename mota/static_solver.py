@@ -75,10 +75,15 @@ def _remaining_or(total_or, tables, done):
 
 def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask=None):
     """Take reachable non-door, non-boss events without losing HP using incremental reach."""
+    skip_mask = getattr(analysis, "_collect_skip_mask", 0)
+    rem0 = (raw_contacts & ~node.state.done) & ~skip_mask
+    if allowed_mask is not None:
+        rem0 &= allowed_mask
+    if not rem0:
+        return node, vis, raw_contacts, blocked
     events = tower.events
     boss_at = tower.boss_at
     step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
-    skip_mask = getattr(analysis, "_collect_skip_mask", 0)
     free_item_mask = getattr(analysis, "_free_item_mask", 0)
     battle_loss = getattr(tower, "battle_loss", None)
     resolve = tower.resolve
@@ -295,6 +300,7 @@ class TowerAnalysis:
         )
         sym = all_paired and grid_sym and not has_complex_blocked
         asym_src_mask = 0
+        asym_reqs = []
         if not sym and not has_complex_blocked:
             start_grp = tower.parts.get(tower.initial.at)
             if start_grp is not None:
@@ -316,6 +322,7 @@ class TowerAnalysis:
                     ubit = rem_u & -rem_u
                     rem_u ^= ubit
                     u = ubit.bit_length() - 1
+                    u_req = 0
                     rem_v = edges[u]
                     while rem_v:
                         vbit = rem_v & -rem_v
@@ -338,12 +345,44 @@ class TowerAnalysis:
                             vis_b |= add_b
                             q_b |= add_b
                         if not found_ret:
-                            asym_src_mask |= ubit
-                            break
+                            parent = {v: -1}
+                            queue = [v]
+                            q_head = 0
+                            found_full = False
+                            while q_head < len(queue):
+                                curr = queue[q_head]
+                                q_head += 1
+                                nxt_f = edges[curr]
+                                if nxt_f & ubit:
+                                    found_full = True
+                                    path_req = 0
+                                    p = curr
+                                    while p != -1:
+                                        pbit = 1 << p
+                                        if ever_blocked & pbit:
+                                            path_req |= pbit
+                                        p = parent[p]
+                                    if u_req != -1:
+                                        u_req |= path_req
+                                    break
+                                while nxt_f:
+                                    wbit = nxt_f & -nxt_f
+                                    nxt_f ^= wbit
+                                    w = wbit.bit_length() - 1
+                                    if w not in parent:
+                                        parent[w] = curr
+                                        queue.append(w)
+                            if not found_full:
+                                u_req = -1
+                                break
+                    if u_req != 0:
+                        asym_src_mask |= ubit
+                        asym_reqs.append((ubit, u_req))
                 if asym_src_mask == 0:
                     sym = True
         self.is_symmetric = sym
         self._asym_src_mask = -1 if has_complex_blocked else asym_src_mask
+        self._asym_reqs = () if has_complex_blocked else tuple(asym_reqs)
         if not sym:
             # Directed steps can share a full fill across branches with the same done mask and start.
             self._cached_directed_reach = lru_cache(maxsize=16384)(self.init_reach)
@@ -391,9 +430,10 @@ class TowerAnalysis:
 
     def _step_reach_inc(self, done_next, start_next, vis, raw_contacts, blocked, idx):
         """Incremental flood-fill while inside reversible components, falling back when directed."""
+        asym_mask = 0
         if not self.is_symmetric:
             asym_mask = getattr(self, "_asym_src_mask", -1)
-            if asym_mask < 0 or (vis & asym_mask):
+            if asym_mask < 0:
                 cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
                 return cached_reach(done_next, start_next)
 
@@ -429,6 +469,15 @@ class TowerAnalysis:
                     grp = bit.bit_length() - 1
                     frontier |= edges[grp] & ~(blocked_next | vis)
                     raw_contacts |= g_contacts[grp]
+
+        if asym_mask and (vis & asym_mask):
+            asym_reqs = getattr(self, "_asym_reqs", None)
+            if asym_reqs is None or any(
+                (vis & ubit) and (req < 0 or (blocked_next & req))
+                for ubit, req in asym_reqs
+            ):
+                cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
+                return cached_reach(done_next, start_next)
 
         return vis, raw_contacts, blocked_next
 
@@ -928,6 +977,35 @@ class TowerAnalysis:
             ))
         self.initial_spare = tuple(init_spare)
         self.optional_doors_by_color = tuple(optional_lists)
+        self._check_key_colors = tuple(
+            c
+            for c in range(self.num_keys)
+            if c not in self.buyable_key_colors
+            and (self.mandatory_by_color[c] or self.disjoint_cuts[c])
+        )
+
+    def keys_feasible(self, state):
+        """Fast exact key-feasibility check (equivalent to keys_spare(state) is not None)."""
+        if self.relaxed_keys or not self._check_key_colors:
+            return True
+        done = state.done
+        keys = state.keys
+        key_totals = self._key_totals
+        key_tables = self._key_tables
+        mand = self.mandatory_by_color
+        cuts = self.disjoint_cuts
+        for c in self._check_key_colors:
+            need = (mand[c] & ~done).bit_count()
+            for cut_mask in cuts[c]:
+                if not (done & cut_mask):
+                    need += 1
+            if keys[c] >= need:
+                continue
+            total_c = key_totals[c]
+            avail = keys[c] + (_remaining_sum(total_c, key_tables[c], done) if total_c else 0)
+            if avail < need:
+                return False
+        return True
 
     def keys_spare(self, state):
         """Return tuple of spare keys per color, or None if infeasible."""
@@ -1052,6 +1130,38 @@ def _shop_exchange_priority(analysis, atk_mult=1.8, def_mult=0.75, key_cost_scal
                     best_implied = max(best_implied, val / price)
             if best_implied > 0:
                 hp_rates[currency] = best_implied * 0.95
+    elif key_cost_scale > 0:
+        min_key_price = {}
+        min_color_price = {}
+        for shop in getattr(analysis, "shops", ()):
+            if shop.currency not in hp_rates:
+                continue
+            for index, option in enumerate(shop.options):
+                opt_keys = getattr(option, "keys", ())
+                if not opt_keys:
+                    continue
+                price = shop.price(index, counts)
+                if price <= 0:
+                    continue
+                for kc, kg in opt_keys:
+                    if 0 <= kc < 4 and kg > 0:
+                        unit = price / kg
+                        cur_best = min_key_price.get(shop.currency)
+                        if cur_best is None or unit < cur_best:
+                            min_key_price[shop.currency] = unit
+                        col_best = min_color_price.get(kc)
+                        if col_best is None or unit < col_best[0]:
+                            min_color_price[kc] = (unit, shop.currency)
+        if min_key_price:
+            base_key_hp = 30.0
+            for currency, min_price in min_key_price.items():
+                hp_rates[currency] = base_key_hp / min_price
+            for kc, (unit, currency) in min_color_price.items():
+                key_weights[kc] = key_cost_scale * hp_rates[currency] * unit
+            if not exchange_rates["attack"]:
+                atk_unit = 15.0
+            if not exchange_rates["defense"]:
+                def_unit = 15.0
 
     attack_weight = atk_mult * atk_unit
     defense_weight = def_mult * def_unit
@@ -2378,6 +2488,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     max_unlocking_loss = 0
 
     step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
+    keys_feasible_fn = getattr(analysis, "keys_feasible", None)
 
     def _classify_reach(idx, nxt, loss, ebit, xp_val):
         nonlocal max_unlocking_loss
@@ -2465,7 +2576,11 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             nxt = tower.resolve(s, idx, origin)
             if nxt is None:
                 continue
-            if analysis.keys_spare(nxt) is None:
+            if (
+                (not keys_feasible_fn(nxt))
+                if keys_feasible_fn is not None
+                else (analysis.keys_spare(nxt) is None)
+            ):
                 if diagnostics is not None:
                     diagnostics.key_feasibility_pruned += 1
                 continue
@@ -2931,11 +3046,23 @@ def bucketed_beam_search(
             return state.done == target_done and visited == target_comp
         return state.at == tower.exit_at
 
-    spares0 = analysis.keys_spare(root.state)
-    if spares0 is None:
-        if diagnostics is not None:
-            diagnostics.key_feasibility_pruned += 1
-        return None, None, 0
+    use_keys_feasible = (
+        not getattr(analysis, "is_full_clear", True)
+        and hasattr(analysis, "keys_feasible")
+    )
+    keys_feasible_fn = analysis.keys_feasible if use_keys_feasible else None
+    if use_keys_feasible:
+        if not keys_feasible_fn(root.state):
+            if diagnostics is not None:
+                diagnostics.key_feasibility_pruned += 1
+            return None, None, 0
+        spares0 = ()
+    else:
+        spares0 = analysis.keys_spare(root.state)
+        if spares0 is None:
+            if diagnostics is not None:
+                diagnostics.key_feasibility_pruned += 1
+            return None, None, 0
     if is_target(root.state, vis0):
         return root, root, 0
 
@@ -3046,11 +3173,18 @@ def bucketed_beam_search(
                     if diagnostics is not None:
                         diagnostics.hp_bound_pruned += 1
                     continue
-                spares = analysis.keys_spare(new)
-                if spares is None:
-                    if diagnostics is not None:
-                        diagnostics.key_feasibility_pruned += 1
-                    continue
+                if keys_feasible_fn is not None:
+                    if not keys_feasible_fn(new):
+                        if diagnostics is not None:
+                            diagnostics.key_feasibility_pruned += 1
+                        continue
+                    spares = ()
+                else:
+                    spares = analysis.keys_spare(new)
+                    if spares is None:
+                        if diagnostics is not None:
+                            diagnostics.key_feasibility_pruned += 1
+                        continue
                 dest_b = (new.done & work_mask).bit_count()
                 if dest_b <= b:
                     dest_b = b + 1
@@ -3340,6 +3474,13 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
                 ("shop_exchange_defense", 1.2, 1.5, 0.27, 1.00, 0.28),
             )
             stage1_width = min(width, 160)
+        elif short_large_shop and not analysis.is_full_clear and getattr(analysis, "buyable_key_colors", ()):
+            regimes = (
+                ("shop_exchange_key_narrow", 1.6, 1.4, 0.55, 1.00, 0.09),
+                ("shop_atk_burst", 2.0, 1.4, 0.25, 0.60, 1.15),
+                ("shop_balanced", 1.6, 1.4, 0.20, 0.78, 1.00),
+            )
+            stage1_width = min(width, 160)
         else:
             regimes = (
                 ("shop_atk_burst", 2.0, 1.4, 0.45, 0.60, 1.15),
@@ -3433,7 +3574,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
     fallback_end = min(deadline, start_time + seconds * (0.98 if (analysis.has_shops or not req_complete_nears) else 0.70))
     if best is None and perf_counter() < fallback_end:
         now = perf_counter()
-        fb_width = min(max(width, 180), 300) if analysis.has_shops else min(max(width * 2, 1200), 2000)
+        fb_width = min(max(width, 180), 280) if analysis.has_shops else min(max(width * 2, 1200), 2000)
         fb_heur = (
             best_near_heur
             if best_near_heur is not None

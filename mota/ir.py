@@ -192,6 +192,7 @@ class StaticTowerIR:
             ]
 
         self._build_packed_graph(map_shop_at)
+        self._zero_keys_on_exit = bool(self.metadata.get("zero_keys_on_exit", False))
         self._neighborhood_cache = lru_cache(maxsize=40000)(self._compute_neighborhood)
 
     def _build_packed_graph(self, map_shop_at):
@@ -371,7 +372,8 @@ class StaticTowerIR:
         at, hp, keys = origin, state.hp, state.keys
         attack, defense, ward, xp, rank = state.attack, state.defense, state.ward, state.xp, state.rank
         gold_gain = 0
-        lp = getattr(state, "lp", 0)
+        is_ir = isinstance(state, IRState)
+        lp = state.lp if is_ir else getattr(state, "lp", 0)
         is_boss = event.at == self.boss_at
 
         if event.kind == "goal":
@@ -379,7 +381,7 @@ class StaticTowerIR:
                 if (state.done & self.required) != self.required:
                     return None
                 at = self.exit_at
-                if self.metadata.get("zero_keys_on_exit", False):
+                if self._zero_keys_on_exit:
                     keys = (0, 0, 0) + keys[3:]
         elif event.kind == "monster":
             if is_boss and (state.done & self.required) != self.required:
@@ -402,7 +404,7 @@ class StaticTowerIR:
                 ward += m
             if is_boss:
                 at = self.exit_at
-                if self.metadata.get("zero_keys_on_exit", False):
+                if self._zero_keys_on_exit:
                     keys = (0, 0, 0) + keys[3:]
         elif event.kind == "stat":
             pairs = (value,) if isinstance(value[0], int) else value
@@ -436,7 +438,7 @@ class StaticTowerIR:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
 
-        if self.uses_gold_state or self.uses_lp_state or isinstance(state, IRState):
+        if self.uses_gold_state or self.uses_lp_state or is_ir:
             return IRState(
                 at,
                 hp,
@@ -447,8 +449,8 @@ class StaticTowerIR:
                 rank,
                 keys,
                 state.done | (1 << index),
-                gold=getattr(state, "gold", 0) + gold_gain,
-                shop_counts=getattr(state, "shop_counts", ()),
+                gold=(state.gold if is_ir else getattr(state, "gold", 0)) + gold_gain,
+                shop_counts=state.shop_counts if is_ir else getattr(state, "shop_counts", ()),
                 lp=lp,
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, state.done | (1 << index))
