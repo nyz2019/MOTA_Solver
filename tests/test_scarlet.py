@@ -104,6 +104,52 @@ class ScarletMechanicsAndPlannerTests(unittest.TestCase):
             self.assertEqual(summary["encrypted_saves"], 1)
             self.assertEqual(summary["save_pngs"], ["motaSave1.png"])
 
+    def test_monster_traits_vampiric_enrage_speed_and_shield(self):
+        from scarlet.combat import MonsterTraits, compute_battle_loss
+
+        # Speed advantage adds 1 extra enemy first strike
+        t_slow = MonsterTraits(speed=5)
+        t_fast = MonsterTraits(speed=15)
+        loss_slow = compute_battle_loss(50, 20, 5, t_slow, hero_atk=15, hero_def=10, hero_shield=0, hero_speed=10)
+        loss_fast = compute_battle_loss(50, 20, 5, t_fast, hero_atk=15, hero_def=10, hero_shield=0, hero_speed=10)
+        self.assertEqual(loss_fast - loss_slow, 10)
+
+        # Vampiric + enrage + shield turn simulation increases loss strictly vs plain enemy
+        t_plain = MonsterTraits()
+        t_boss = MonsterTraits(vampiric_pct=0.25, enrage_below_pct=0.5, enrage_atk_mult=1.5, shield_hp=20)
+        l_plain = compute_battle_loss(100, 24, 10, t_plain, hero_atk=22, hero_def=12, hero_shield=0)
+        l_boss = compute_battle_loss(100, 24, 10, t_boss, hero_atk=22, hero_def=12, hero_shield=0)
+        self.assertGreater(l_boss, l_plain)
+
+        # Infinite vampiric stall returns None (unwinnable)
+        t_stall = MonsterTraits(vampiric_pct=2.0)
+        self.assertIsNone(compute_battle_loss(100, 40, 10, t_stall, hero_atk=12, hero_def=5, hero_shield=0))
+
+    def test_challenge_mode_suite_and_json_loader_verify(self):
+        from scarlet.challenge import load_challenge_from_dict, run_challenge_suite
+
+        report = run_challenge_suite(seconds=3.0, width=180)
+        self.assertEqual(report["summary"]["cases"], 2)
+        self.assertEqual(report["summary"]["verified"], 2)
+
+        # Verify declarative JSON loader for custom Challenge Mode stages
+        custom = load_challenge_from_dict({
+            "name": "json_challenge_wall_break",
+            "character": "芙兰朵露",
+            "cells": [[1, 0, 0], [1, 2, 0]],
+            "breakable_walls": [[1, 1, 0]],
+            "map_skills": [{"id": "wb", "character": "芙兰朵露", "name": "破墙", "kind": "wall_break", "mp_cost": 2}],
+            "events": [{"id": 1, "at": [1, 2, 0], "kind": "goal", "name": "终点"}],
+            "initial": {
+                "at": [1, 0, 0], "hp": 100, "max_hp": 100,
+                "base_attack": 10, "base_defense": 5, "mp": 2, "max_mp": 10,
+            },
+            "goal_at": [1, 2, 0],
+        })
+        custom_report = run_challenge_suite((custom,), seconds=2.0, width=80)
+        self.assertEqual(custom_report["summary"]["verified"], 1)
+        self.assertEqual(custom_report["results"][0]["actions"][0], ["map_skill", 0, 0])
+
 
 if __name__ == "__main__":
     unittest.main()
