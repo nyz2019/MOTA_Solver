@@ -292,3 +292,118 @@ class ShopGoalScoringTests(unittest.TestCase):
         # Subsequent jump to floor 2 shrinks visited region via init_reach fallback.
         step3 = a_ow._step_reach_inc(s2.done, (2, 0, 0), *step2, 1)
         self.assertEqual(step3, a_ow.init_reach(s2.done, (2, 0, 0)))
+
+    def test_return_to_start_oneway_portal_stays_symmetric(self):
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0),
+            (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 3, 0), (2, 2, 1),
+        }
+        portals = {
+            (1, 2, 0): (2, 1, 0),
+            (2, 0, 0): (1, 1, 0),
+            (2, 3, 0): (1, 0, 0),
+        }
+        events = [
+            EventIR(1, (2, 2, 0), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "m1"),
+            EventIR(2, (2, 2, 1), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "ret_start_sym", cells, portals, events,
+            IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0),
+            (2, 2, 1), (-1, -1, -1), use_ward=False,
+        )
+        analysis = TowerAnalysis(ir)
+        self.assertTrue(analysis.is_symmetric)
+        self.assertEqual(analysis._asym_src_mask, 0)
+        vis, rc, blk = analysis.init_reach(0, ir.initial.at)
+        s1 = ir.resolve(ir.initial, 0, analysis.pick_origin(vis, 0))
+        self.assertEqual(
+            analysis.step_reach(s1.done, s1.at, vis, rc, blk, 0),
+            analysis.init_reach(s1.done, s1.at),
+        )
+
+    def test_shop_exchange_priority_values_xp_bundle_when_gold_hp_exists(self):
+        gold_shop = ShopIR(
+            1, (1, 0, 1), "gold_shop", "gold", ("fixed",), -1,
+            (
+                ShopOption("hp", 30, hp=600),
+                ShopOption("atk", 30, attack=4),
+                ShopOption("def", 30, defense=4),
+            ),
+        )
+        xp_shop = ShopIR(
+            2, (1, 0, 2), "xp_shop", "xp", ("fixed",), -1,
+            (ShopOption("bundle", 120, hp=600, attack=6, defense=6),),
+        )
+        events = [EventIR(1, (1, 1, 0), "goal", False, "exit")]
+        ir = StaticTowerIR(
+            "xp_bundle", {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0)}, {}, events,
+            IRState((1, 0, 0), 1000, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0),
+            (1, 1, 0), (-1, -1, -1), use_ward=False, shops=(gold_shop, xp_shop),
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._shop_exchange_priority(analysis)
+        s_low = SimpleNamespace(hp=1000, attack=10, defense=10, ward=0, keys=(0, 0, 0, 0), gold=0, xp=0, lp=0)
+        s_xp = SimpleNamespace(hp=1000, attack=10, defense=10, ward=0, keys=(0, 0, 0, 0), gold=0, xp=120, lp=0)
+        self.assertGreater(prio(SimpleNamespace(state=s_xp), ()), prio(SimpleNamespace(state=s_low), ()))
+
+    def test_collect_free_collects_items_before_evaluating_monsters(self):
+        events = [
+            EventIR(1, (1, 0, 1), "monster", (30, 15, 10, 0, 0, False, 1, 0, 0), "m_guard"),
+            EventIR(2, (1, 1, 0), "stat", (2, 1), "atk1"),
+            EventIR(3, (1, 2, 0), "stat", (2, 1), "atk2"),
+            EventIR(4, (1, 0, 2), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "item_first_collect",
+            {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (1, 2, 0)},
+            {}, events,
+            IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0),
+            (1, 0, 2), (-1, -1, -1), use_ward=False,
+        )
+        analysis = TowerAnalysis(ir)
+        orig_battle_loss = ir.battle_loss
+        calls = 0
+
+        def counting_battle_loss(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            return orig_battle_loss(*args, **kwargs)
+
+        ir.battle_loss = counting_battle_loss
+        vis, rc, blk = analysis.init_reach(0, ir.initial.at)
+        res, _, _, _ = static_solver.collect_free(ir, analysis, static_solver.Node(ir.initial), vis, rc, blk)
+        self.assertEqual(res.state.attack, 12)
+        self.assertEqual(calls, 1)
+
+    def test_toll_aware_shop_sig_preserves_toll_saving_branch(self):
+        shop = ShopIR(
+            1, (1, 0, 1), "gold_shop", "gold", ("fixed",), -1,
+            (
+                ShopOption("atk", 10, attack=1),
+                ShopOption("hp", 50, hp=50),
+            ),
+        )
+        events = [
+            EventIR(1, (1, 1, 0), "toll", 100, "toll_100"),
+            EventIR(2, (1, 2, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "toll_sig",
+            {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)},
+            {}, events,
+            IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0, gold=100),
+            (1, 2, 0), (-1, -1, -1), use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._shop_exchange_priority(analysis, atk_mult=2.0, def_mult=1.0, key_cost_scale=0.0)
+        sol, _, _ = static_solver.bucketed_beam_search(
+            ir, analysis, 3, frozenset(), prio,
+        )
+        self.assertIsNotNone(sol)
+        records = ir.unpack_route(sol)
+        fin, _, minimum = ir.verify_records(records)
+        self.assertEqual(fin.at, ir.exit_at)
+        self.assertGreater(minimum, 0)
+        self.assertEqual(fin.gold, 0)
+        self.assertTrue(any(r["类别"] == "toll" for r in records))

@@ -90,35 +90,39 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
         if allowed_mask is not None:
             rem &= allowed_mask
         taken = False
-        while rem:
-            ebit = rem & -rem
-            rem ^= ebit
-            index = ebit.bit_length() - 1
-            event = events[index]
-            if not (ebit & free_item_mask):
-                if event.kind in ("door", "goal", "toll") or event.at == boss_at:
-                    continue
-                if event.kind == "monster" and battle_loss is not None:
-                    loss = battle_loss(event.value, s.attack, s.defense, s.ward)
-                    if loss is None or loss > 0:
-                        nonzero_m |= ebit
+        for pass_items in (True, False):
+            sub = (rem & free_item_mask) if pass_items else (rem & ~free_item_mask)
+            while sub:
+                ebit = sub & -sub
+                sub ^= ebit
+                index = ebit.bit_length() - 1
+                if not pass_items:
+                    event = events[index]
+                    if event.kind in ("door", "goal", "toll") or event.at == boss_at:
                         continue
-            origin = pick_origin(vis, index)
-            if origin is None:
-                continue
-            successor = resolve(s, index, origin)
-            if successor is not None and successor.hp >= s.hp:
-                if (
-                    successor.attack != s.attack
-                    or successor.defense != s.defense
-                    or successor.ward != s.ward
-                ):
-                    nonzero_m = 0
-                node = Node(successor, node, index)
-                vis, raw_contacts, blocked = step_reach_fn(
-                    successor.done, successor.at, vis, raw_contacts, blocked, index
-                )
-                taken = True
+                    if event.kind == "monster" and battle_loss is not None:
+                        loss = battle_loss(event.value, s.attack, s.defense, s.ward)
+                        if loss is None or loss > 0:
+                            nonzero_m |= ebit
+                            continue
+                origin = pick_origin(vis, index)
+                if origin is None:
+                    continue
+                successor = resolve(s, index, origin)
+                if successor is not None and successor.hp >= s.hp:
+                    if (
+                        successor.attack != s.attack
+                        or successor.defense != s.defense
+                        or successor.ward != s.ward
+                    ):
+                        nonzero_m = 0
+                    node = Node(successor, node, index)
+                    vis, raw_contacts, blocked = step_reach_fn(
+                        successor.done, successor.at, vis, raw_contacts, blocked, index
+                    )
+                    taken = True
+                    break
+            if taken:
                 break
         if not taken:
             return node, vis, raw_contacts, blocked
@@ -317,7 +321,7 @@ class TowerAnalysis:
                         vbit = rem_v & -rem_v
                         rem_v ^= vbit
                         v = vbit.bit_length() - 1
-                        if edges[v] & ubit:
+                        if v == start_grp or (edges[v] & ubit):
                             continue
                         vis_b = vbit
                         q_b = vbit
@@ -1012,18 +1016,46 @@ def _shop_exchange_priority(analysis, atk_mult=1.8, def_mult=0.75, key_cost_scal
             price = shop.price(index, counts)
             if price <= 0:
                 continue
+            net_hp_cost = max(1.0, hp_rate * price - getattr(option, "hp", 0))
             for stat, rates in exchange_rates.items():
                 gain = getattr(option, stat, 0)
                 if gain > 0:
-                    rates.append(hp_rate * price / gain)
+                    rates.append(net_hp_cost / gain)
             if key_cost_scale > 0:
                 for kc, kg in getattr(option, "keys", ()):
                     if 0 <= kc < 4 and kg > 0:
                         key_weights[kc] = max(key_weights[kc], key_cost_scale * hp_rate * price / kg)
 
-    attack_weight = atk_mult * min(exchange_rates["attack"], default=10.0)
-    defense_weight = def_mult * min(exchange_rates["defense"], default=10.0)
-    ward_weight = 0.5 * min(exchange_rates["ward"], default=10.0)
+    atk_unit = min(exchange_rates["attack"], default=10.0)
+    def_unit = min(exchange_rates["defense"], default=10.0)
+    ward_unit = min(exchange_rates["ward"], default=10.0)
+    if any(r > 0 for r in hp_rates.values()):
+        for currency in ("gold", "xp", "lp"):
+            if hp_rates[currency] > 0:
+                continue
+            best_implied = 0.0
+            for shop in getattr(analysis, "shops", ()):
+                if shop.currency != currency:
+                    continue
+                for index, option in enumerate(shop.options):
+                    if getattr(option, "keys", ()):
+                        continue
+                    price = shop.price(index, counts)
+                    if price <= 0:
+                        continue
+                    val = (
+                        getattr(option, "hp", 0)
+                        + getattr(option, "attack", 0) * atk_unit
+                        + getattr(option, "defense", 0) * def_unit
+                        + getattr(option, "ward", 0) * ward_unit
+                    )
+                    best_implied = max(best_implied, val / price)
+            if best_implied > 0:
+                hp_rates[currency] = best_implied * 0.95
+
+    attack_weight = atk_mult * atk_unit
+    defense_weight = def_mult * def_unit
+    ward_weight = 0.5 * ward_unit
     gold_rate, xp_rate, lp_rate = (hp_rates[currency] for currency in ("gold", "xp", "lp"))
     kw0, kw1, kw2, kw3 = key_weights
 
@@ -2861,12 +2893,17 @@ def bucketed_beam_search(
                 cost = sh.price(oi, tower.initial.shop_counts)
                 if cost > 0:
                     min_cost[sh.currency] = min(cost, min_cost.get(sh.currency, cost))
+        max_toll = max((e.value for e in tower.events if e.kind == "toll"), default=0) if has_tolls else 0
+        toll_mask = getattr(analysis, "toll_mask", 0)
 
         def _shop_sig(item):
             st = item[0].state
             diff_ad = (st.attack - init_atk) - (st.defense - init_def)
             bias = 1 if diff_ad > 3 else (-1 if diff_ad < -3 else 0)
             hoard = any(_shop_balance(st, currency) >= 2 * cost for currency, cost in min_cost.items())
+            if max_toll > 0 and (st.done & toll_mask) != toll_mask:
+                toll_tier = 2 if st.gold >= max_toll else (1 if st.gold * 2 >= max_toll else 0)
+                return (st.done & sig_mask, bias, hoard, toll_tier)
             return (st.done & sig_mask, bias, hoard)
 
         sig_fn = _shop_sig
@@ -3297,9 +3334,10 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         )
         if short_large_shop and not analysis.is_full_clear and has_hp_exchange:
             regimes = (
-                ("shop_exchange_balanced", 1.6, 1.4, 0.48, 1.00, 1.00),
-                ("shop_exchange_attack", 1.8, 0.75, 0.27, 0.00, 1.00),
-                ("shop_exchange_compact", 1.6, 1.4, 0.25, 1.00, 0.75),
+                ("shop_exchange_balanced", 1.6, 1.4, 0.33, 1.00, 1.00),
+                ("shop_exchange_attack", 1.8, 0.75, 0.21, 0.00, 1.00),
+                ("shop_exchange_compact", 1.6, 1.4, 0.19, 1.00, 0.75),
+                ("shop_exchange_defense", 1.2, 1.5, 0.27, 1.00, 0.28),
             )
             stage1_width = min(width, 160)
         else:
