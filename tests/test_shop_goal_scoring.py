@@ -540,3 +540,103 @@ class ShopGoalScoringTests(unittest.TestCase):
         fin, _, minimum = ir.verify_records(ir.unpack_route(sol))
         self.assertEqual(fin.at, ir.exit_at)
         self.assertGreater(minimum, 0)
+
+    def test_escalating_shop_live_gold_rate_prevents_hoarding(self):
+        shop = ShopIR(
+            1, (0, 0, 0), "esc_shop", "gold", ("linear", 20, 1), 0,
+            (ShopOption("atk", None, attack=1), ShopOption("hp", None, hp=200)),
+            remote=True,
+        )
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (200, 10, 5, 0, 0, 0, 1, 0), "guard"),
+            EventIR(2, (1, 2, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "esc_live_rate",
+            {(1, 0, 0), (1, 1, 0), (1, 2, 0)},
+            {}, events,
+            IRState((1, 0, 0), 500, 5, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=35, shop_counts=(0,)),
+            (1, 2, 0), (-1, -1, -1), use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._shop_exchange_priority(analysis, 1.6, 1.4, key_cost_scale=0.0)
+        hoard = replace(ir.initial, gold=35, attack=5, shop_counts=(15,))
+        bought = replace(ir.initial, gold=0, attack=6, shop_counts=(16,))
+        self.assertGreater(prio(static_solver.Node(bought), ()), prio(static_solver.Node(hoard), ()))
+
+    def test_allow_hp_buys_crosses_lethal_gatekeeper_with_side_doors(self):
+        shop = ShopIR(
+            1, (0, 0, 0), "hp_shop", "gold", ("fixed",), -1,
+            (ShopOption("atk", 25, attack=1), ShopOption("hp", 25, hp=200)),
+            remote=True,
+        )
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "opt_door"),
+            EventIR(2, (1, 0, 2), "monster", (100, 10, 0, 0, 0, 0, 1, 0), "opt_drain"),
+            EventIR(3, (1, 0, 3), "stat", (2, 1), "opt_reward"),
+            EventIR(4, (1, 1, 0), "monster", (150, 20, 0, 0, 0, 0, 1, 0), "lethal_guard"),
+            EventIR(5, (1, 3, 0), "monster", (10, 10, 0, 0, 0, 0, 1, 0), "weak_guard"),
+            EventIR(6, (1, 4, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "hp_buy_side_door",
+            {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3), (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0)},
+            {}, events,
+            IRState((1, 0, 0), 100, 10, 0, 0, 0, 0, (1, 0, 0, 0), 0, gold=25),
+            (1, 4, 0), (-1, -1, -1), use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        prio = static_solver._shop_exchange_priority(analysis, 2.0, 0.5, key_cost_scale=0.0)
+        sol_no, _, _ = static_solver.bucketed_beam_search(
+            ir, analysis, 4, frozenset(analysis.door_indices), prio, allow_hp_buys=False,
+        )
+        self.assertIsNone(sol_no)
+        sol_yes, _, _ = static_solver.bucketed_beam_search(
+            ir, analysis, 4, frozenset(analysis.door_indices), prio, allow_hp_buys=True,
+        )
+        self.assertIsNotNone(sol_yes)
+        fin, _, minimum = ir.verify_records(ir.unpack_route(sol_yes), require_economy=True)
+        self.assertEqual(fin.at, ir.exit_at)
+        self.assertGreater(minimum, 0)
+
+    def test_choke_point_deferral_and_goal_distance_table(self):
+        shop = ShopIR(
+            1, (0, 0, 0), "shop", "gold", ("fixed",), -1,
+            (ShopOption("atk", 20, attack=5), ShopOption("hp", 20, hp=200)),
+            remote=True,
+        )
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 250, "side_potion"),
+            EventIR(2, (1, 0, 2), "stat", (2, 10), "side_sword"),
+            EventIR(3, (1, 1, 0), "monster", (200, 30, 0, 0, 0, 0, 1, 0), "choke_guard"),
+            EventIR(4, (1, 2, 0), "monster", (120, 20, 0, 0, 0, 0, 1, 0), "boss"),
+        ]
+        ir = StaticTowerIR(
+            "choke_deferral_test",
+            {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (1, 2, 0)},
+            {}, events,
+            IRState((1, 0, 0), 120, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=20),
+            (1, 2, 0), (-1, -1, -1), use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        dist_tiers, d0, max_d = analysis.goal_distance_table()
+        self.assertTrue(dist_tiers)
+        self.assertGreaterEqual(d0, 1)
+        self.assertLessEqual(d0, max_d)
+        # Simulated near-route that hits the choke guard with >= 150 HP bleed:
+        near = static_solver.Node(
+            replace(ir.initial, at=(1, 1, 0), hp=10, done=1 << 2),
+            static_solver.Node(replace(ir.initial, hp=210)),
+            2,
+        )
+        m_spike, max_loss, _ = static_solver._find_bleed_spike(ir, near)
+        self.assertEqual(m_spike, 2)
+        self.assertGreaterEqual(max_loss, 150)
+        sol, _, _ = static_solver._choke_point_deferral_search(
+            ir, analysis, near, frozenset(analysis.door_indices),
+            static_solver.perf_counter() + 5.0, width=10,
+        )
+        self.assertIsNotNone(sol)
+        fin, _, minimum = ir.verify_records(ir.unpack_route(sol), require_economy=True)
+        self.assertEqual(fin.at, ir.exit_at)
+        self.assertGreater(minimum, 0)

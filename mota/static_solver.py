@@ -1079,6 +1079,76 @@ class TowerAnalysis:
                 return strata
         return []
 
+    def goal_distance_table(self):
+        """Return cached (dist_tiers, init_dist, max_dist) by backward 0-1 BFS to boss."""
+        cached = getattr(self, "_goal_dist_cache", None)
+        if cached is not None:
+            return cached
+        edges = getattr(self, "_edges", ())
+        boss_idx = getattr(self, "boss_index", None)
+        gcm = getattr(self, "group_contact_mask", ())
+        if not edges or not gcm or boss_idx is None:
+            res = ((), 0, 0)
+            self._goal_dist_cache = res
+            return res
+
+        n_groups = len(edges)
+        group_is_work = [0] * n_groups
+        work_mask = getattr(self, "work_mask", 0)
+        block_bits = getattr(self, "event_block_bit", ())
+        for idx, bmask in enumerate(block_bits):
+            if work_mask & (1 << idx):
+                m = bmask
+                while m:
+                    gb = m & -m
+                    m ^= gb
+                    group_is_work[gb.bit_length() - 1] = 1
+
+        rev_adj = [[] for _ in range(n_groups)]
+        for u, mask in enumerate(edges):
+            m = mask
+            while m:
+                gb = m & -m
+                m ^= gb
+                rev_adj[gb.bit_length() - 1].append(u)
+
+        boss_bit = 1 << boss_idx
+        boss_groups = [g for g in range(n_groups) if gcm[g] & boss_bit]
+        inf = 10**9
+        dist = [inf] * n_groups
+        dq = deque(boss_groups)
+        for g in boss_groups:
+            dist[g] = 0
+        while dq:
+            v = dq.popleft()
+            dv = dist[v]
+            w = group_is_work[v]
+            for u in rev_adj[v]:
+                nd = dv + w
+                if nd < dist[u]:
+                    dist[u] = nd
+                    (dq.appendleft if w == 0 else dq.append)(u)
+
+        by_d = {}
+        for g, d in enumerate(dist):
+            if d < inf:
+                by_d[d] = by_d.get(d, 0) | (1 << g)
+        dist_tiers = tuple(sorted(by_d.items()))
+        max_d = dist_tiers[-1][0] if dist_tiers else 0
+        vis0 = self.init_reach(self.tower.initial.done, self.tower.initial.at)[0]
+        d0 = _min_goal_dist(vis0, dist_tiers, max_d + 1)
+        res = (dist_tiers, d0, max_d)
+        self._goal_dist_cache = res
+        return res
+
+
+def _min_goal_dist(vis, dist_tiers, fallback_d):
+    """Return minimum work-barrier distance to boss among visited groups."""
+    for d, mask in dist_tiers:
+        if vis & mask:
+            return d
+    return fallback_d
+
 
 def _shop_balance(state, currency):
     return getattr(state, currency, 0)
@@ -1186,6 +1256,29 @@ def _shop_exchange_priority(analysis, atk_mult=1.8, def_mult=0.75, key_cost_scal
     gold_rate, xp_rate, lp_rate = (hp_rates[currency] for currency in ("gold", "xp", "lp"))
     kw0, kw1, kw2, kw3 = key_weights
 
+    esc_hp = {}
+    for sh in getattr(analysis, "shops", ()):
+        cur = sh.currency
+        if hp_rates.get(cur, 0.0) <= 0:
+            continue
+        pricing = getattr(sh, "pricing", ())
+        if getattr(sh, "counter_id", -1) < 0 or len(pricing) < 3 or pricing[2] <= 0:
+            continue
+        for oi, opt in enumerate(sh.options):
+            if (
+                getattr(opt, "cost", None) is None
+                and getattr(opt, "hp", 0) > 0
+                and getattr(opt, "attack", 0) == 0
+                and getattr(opt, "defense", 0) == 0
+                and getattr(opt, "ward", 0) == 0
+                and not getattr(opt, "keys", ())
+            ):
+                esc_hp.setdefault(cur, []).append((sh, oi, opt.hp))
+    esc_items = tuple(
+        (cur, hp_rates[cur], tuple(opts))
+        for cur, opts in esc_hp.items()
+    )
+
     def priority(node, _spares):
         state = node.state
         keys = state.keys
@@ -1194,12 +1287,29 @@ def _shop_exchange_priority(analysis, atk_mult=1.8, def_mult=0.75, key_cost_scal
             if key_cost_scale > 0
             else 50 * sum(keys)
         )
-        return (
+        score = (
             state.hp + _shop_balance(state, "gold") * gold_rate
             + _shop_balance(state, "lp") * lp_rate + _shop_balance(state, "xp") * xp_rate
             + state.attack * attack_weight + state.defense * defense_weight
             + state.ward * ward_weight + key_score
         )
+        if esc_items:
+            sc = getattr(state, "shop_counts", ())
+            for cur, base_rate, opts in esc_items:
+                bal = _shop_balance(state, cur)
+                if bal <= 0:
+                    continue
+                live_rate = 0.0
+                for sh, oi, hp_gain in opts:
+                    if len(sc) > sh.counter_id:
+                        p = sh.price(oi, sc)
+                        if p > 0:
+                            r = hp_gain / p
+                            if r > live_rate:
+                                live_rate = r
+                if 0.0 < live_rate < base_rate:
+                    score += bal * (live_rate - base_rate)
+        return score
 
     return priority
 
@@ -2269,7 +2379,7 @@ def _retain_currency_pareto(entries, candidate, use_xp, use_lp=False):
 
 
 def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn,
-                      diagnostics=None):
+                      diagnostics=None, allow_hp_buys=False, select_fn=None):
     """Expand intra-bucket reachable shop purchases (0-buy hoard, bursts, needed keys)."""
     shops = analysis.shops
     vis_masks = analysis.shop_vis_mask
@@ -2448,12 +2558,63 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
     cap = max(width * 2, width)
     if len(out) > cap:
         before_cap = len(out)
-        out = select_diverse_beam(out, cap, sig_mask, priority_fn, sig_fn=sig_fn)
+        selector = select_fn or select_diverse_beam
+        out = selector(out, cap, sig_mask, priority_fn, sig_fn=sig_fn)
         if diagnostics is not None:
             dropped = before_cap - len(out)
             diagnostics.beam_truncated_count += 1
             diagnostics.beam_dropped += dropped
             diagnostics.shop_candidates_pruned += dropped
+    if allow_hp_buys:
+        max_pure_hp = max(
+            (opt.hp for sh in shops for opt in sh.options
+             if opt.hp > 0 and not opt.keys and opt.attack == 0 and opt.defense == 0 and opt.ward == 0),
+            default=0,
+        )
+        if max_pure_hp > 0:
+            hp_extra = []
+            events = getattr(tower, "events", ())
+            mmask = getattr(analysis, "monster_mask", 0)
+            hp_cap = 4 * max_pure_hp
+            for node, vis, rc, blk, spares in beam:
+                s = node.state
+                if not _has_shop_funds(analysis, s):
+                    continue
+                cm = (rc & ~s.done) & mmask
+                if not cm:
+                    continue
+                has_near_lethal = False
+                rem = cm
+                while rem:
+                    eb = rem & -rem
+                    rem ^= eb
+                    loss = tower.battle_loss(events[eb.bit_length() - 1].value, s.attack, s.defense, s.ward)
+                    if loss is not None and s.hp <= loss < s.hp + hp_cap:
+                        has_near_lethal = True
+                        break
+                if not has_near_lethal:
+                    continue
+                for si, sh in enumerate(shops):
+                    if not (vis & vis_masks[si]) or _shop_balance(s, sh.currency) <= 0:
+                        continue
+                    origin = analysis.pick_shop_origin(vis, si, s.at)
+                    if origin is None:
+                        continue
+                    for oi, opt in enumerate(sh.options):
+                        if opt.hp <= 0 or opt.keys or opt.attack > 0 or opt.defense > 0 or opt.ward > 0:
+                            continue
+                        cur = node
+                        for _ in range(4):
+                            nxt = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else origin)
+                            if nxt is None:
+                                break
+                            cur = Node(nxt, cur, ("shop", si, oi))
+                            hp_extra.append((cur, vis, rc, blk, spares))
+                            if diagnostics is not None:
+                                diagnostics.shop_buys += 1
+                                diagnostics.shop_candidates_generated += 1
+            if hp_extra:
+                out.extend(hp_extra[:width])
     return out
 
 
@@ -2993,6 +3154,8 @@ def bucketed_beam_search(
     stop_on_first=False,
     lazy_hp=True,
     diagnostics=None,
+    allow_hp_buys=False,
+    goal_progress_bonus=0.0,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
     if deadline is not None and perf_counter() >= deadline:
@@ -3039,6 +3202,28 @@ def bucketed_beam_search(
             return (st.done & sig_mask, bias, hoard)
 
         sig_fn = _shop_sig
+
+    _select_beam = select_diverse_beam
+    if goal_progress_bonus > 0.0 and not getattr(analysis, "is_full_clear", True) and hasattr(analysis, "goal_distance_table"):
+        dist_tiers, d0, max_d = analysis.goal_distance_table()
+        if dist_tiers:
+            fallback_d = max_d + 1
+
+            def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None):
+                vis_map = {id(it[0]): it[1] for it in entries}
+
+                def p_wrap(node, spares):
+                    sc = _prio_fn(node, spares)
+                    vis_entry = vis_map.get(id(node))
+                    if vis_entry is not None:
+                        sc += goal_progress_bonus * (d0 - _min_goal_dist(vis_entry, dist_tiers, fallback_d))
+                    return sc
+
+                def s_wrap(item):
+                    base_sig = sig_fn(item) if sig_fn is not None else (item[0].state.done & _sig_mask)
+                    return (_min_goal_dist(item[1], dist_tiers, fallback_d), base_sig)
+
+                return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap)
 
     unreachable_hp = (
         (analysis.hp_mask & ~analysis.reachable_hp_mask(door_mask))
@@ -3117,7 +3302,7 @@ def bucketed_beam_search(
                 raw_entries.extend(plist)
                 if diagnostics is not None:
                     diagnostics.pareto_group_sizes[len(plist)] += 1
-            beam = select_diverse_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
+            beam = _select_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
             dropped = len(raw_entries) - len(beam)
             if diagnostics is not None and dropped:
                 diagnostics.beam_truncated_count += 1
@@ -3126,12 +3311,13 @@ def bucketed_beam_search(
                 if diagnostics is not None:
                     shop_start = perf_counter_ns()
                 beam = _expand_shop_beam(
-                    tower, analysis, beam, width, priority_fn, sig_mask, sig_fn, diagnostics
+                    tower, analysis, beam, width, priority_fn, sig_mask, sig_fn, diagnostics,
+                    allow_hp_buys=allow_hp_buys, select_fn=_select_beam,
                 )
                 if diagnostics is not None:
                     diagnostics.shop_beam_ns += perf_counter_ns() - shop_start
         else:
-            beam = select_diverse_beam(list(bucket.values()), width, sig_mask, priority_fn)
+            beam = _select_beam(list(bucket.values()), width, sig_mask, priority_fn)
             dropped = len(bucket) - len(beam)
             if diagnostics is not None and dropped:
                 diagnostics.beam_truncated_count += 1
@@ -3448,6 +3634,187 @@ def _update_near(tower, analysis, near, best_near, best_near_key, heur, best_nea
     return best_near, best_near_key, best_near_heur
 
 
+def _find_bleed_spike(tower, node):
+    """Return (event_idx, max_loss, total_loss) for the costliest fight in node."""
+    chain = _chain_nodes(node)
+    events = tower.events
+    m_spike = None
+    max_loss = 0
+    total_loss = 0
+    for k in range(1, len(chain)):
+        ev = chain[k].event
+        if isinstance(ev, int) and events[ev].kind == "monster":
+            loss = chain[k - 1].state.hp - chain[k].state.hp
+            total_loss += loss
+            if loss > max_loss:
+                max_loss = loss
+                m_spike = ev
+    return m_spike, max_loss, total_loss
+
+
+def _splice_shop_window(tower, analysis, chain, start_idx, end_idx, new_end):
+    """Splice a shop-aware window chain into full prefix/route and replay suffix."""
+    anchor = chain[start_idx]
+    cur = anchor
+    for n in _chain_nodes(new_end)[1:]:
+        cur = Node(n.state, cur, n.event)
+
+    for suffix_node in chain[end_idx + 1:]:
+        ev = suffix_node.event
+        if isinstance(ev, tuple) and ev[0] == "shop":
+            si, oi = ev[1], ev[2]
+            sh = tower.shops[si]
+            vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+            if not (vis & analysis.shop_vis_mask[si]):
+                return None
+            origin = cur.state.at if sh.remote else analysis.pick_shop_origin(vis, si, cur.state.at)
+            if origin is None:
+                return None
+            nxt = tower.resolve_shop(cur.state, si, oi, origin)
+            if nxt is None:
+                return None
+            cur = Node(nxt, cur, ev)
+        else:
+            contacts, _ = tower.reach(cur.state.done, cur.state.at)
+            item = contacts.get(ev)
+            if item is None:
+                return None
+            origin, _ = item
+            nxt = tower.resolve(cur.state, ev, origin)
+            if nxt is None:
+                return None
+            cur = Node(nxt, cur, ev)
+
+    end_target = chain[-1].state
+    if cur.state.done != end_target.done:
+        return None
+    if (
+        cur.state.hp > end_target.hp
+        and cur.state.attack >= end_target.attack
+        and cur.state.defense >= end_target.defense
+        and cur.state.ward >= end_target.ward
+        and cur.state.gold >= end_target.gold
+        and cur.state.shop_counts == end_target.shop_counts
+    ):
+        return cur
+    return None
+
+
+def _shop_lns_polish(tower, analysis, node, priority_fn, deadline, width=70):
+    """Sliding-window shop-aware LNS optimizing HP while preserving stats/shop_counts."""
+    best = node
+    for win_size, stride in ((18, 8), (28, 12)):
+        sw = 0
+        while perf_counter() < deadline:
+            chain = _chain_nodes(best)
+            work_indices = [
+                k for k in range(1, len(chain))
+                if isinstance(chain[k].event, int)
+                and chain[k].event != analysis.boss_index
+                and (
+                    chain[k].state.hp < chain[k - 1].state.hp
+                    or tower.events[chain[k].event].kind == "door"
+                )
+            ]
+            if sw >= len(work_indices):
+                break
+            ew = min(sw + win_size - 1, len(work_indices) - 1)
+            if ew - sw < 3:
+                break
+            i = work_indices[sw] - 1
+            j = work_indices[ew + 1] - 1 if ew + 1 < len(work_indices) else len(chain) - 1
+            sw += stride
+            if j <= i + 1:
+                continue
+            st_i = chain[i].state
+            st_j = chain[j].state
+            delta_done = st_j.done & ~st_i.done
+            if not delta_done:
+                continue
+            win_doors = frozenset(idx for idx in analysis.door_indices if delta_done & (1 << idx))
+            _, target_comp = analysis.neighborhood(st_j.done, st_j.at)
+            max_sc = st_j.shop_counts
+            accept = lambda s, msc=max_sc: all(a <= b for a, b in zip(s.shop_counts, msc))
+            cand, _, _ = bucketed_beam_search(
+                tower, analysis, width, win_doors, priority_fn,
+                start_node=Node(st_i), accept_fn=accept,
+                deadline=min(deadline, perf_counter() + 0.30),
+                allowed_event_mask=delta_done, target_done=st_j.done,
+                target_comp=target_comp, lazy_hp=False,
+            )
+            if cand is None or not all(a <= b for a, b in zip(cand.state.shop_counts, max_sc)):
+                continue
+            spliced = _splice_shop_window(tower, analysis, chain, i, j, cand)
+            if spliced is not None and spliced.state.hp > best.state.hp:
+                best = spliced
+    return best
+
+
+def _choke_point_deferral_search(
+    tower, analysis, near_node, all_doors, deadline, *, width=60,
+    enable_macros=False, diagnostics=None,
+):
+    """Defer the costliest bleed choke point to clear earlier resources, then punch through."""
+    m_spike, max_loss, total_loss = _find_bleed_spike(tower, near_node)
+    if (
+        m_spike is None
+        or max_loss < 150
+        or max_loss * 8 < total_loss
+        or deadline - perf_counter() < 3.5
+    ):
+        return None, None, 0
+
+    total_exp = 0
+    pre_mask = analysis.all_events_mask & ~(1 << m_spike)
+    rem = deadline - perf_counter()
+    pre_heur = _shop_exchange_priority(analysis, 1.4, 1.4, 4.0)
+    _, pre_cp, exp2a = bucketed_beam_search(
+        tower, analysis, min(width, 40), all_doors, pre_heur,
+        deadline=min(deadline, perf_counter() + min(4.2, rem * 0.42)),
+        allowed_event_mask=pre_mask, enable_macros=enable_macros,
+        lazy_hp=True, diagnostics=diagnostics,
+    )
+    total_exp += exp2a
+    if pre_cp is None:
+        return None, None, total_exp
+
+    rem = deadline - perf_counter()
+    sol, best_near, exp2b = bucketed_beam_search(
+        tower, analysis, min(width, 56), all_doors,
+        _shop_exchange_priority(analysis, 2.2, 0.6, 2.0),
+        start_node=pre_cp,
+        deadline=min(deadline, perf_counter() + min(4.8, rem * 0.65)),
+        enable_macros=enable_macros, lazy_hp=True, diagnostics=diagnostics,
+        allow_hp_buys=True, goal_progress_bonus=300.0,
+    )
+    total_exp += exp2b
+    if sol is not None:
+        return sol, best_near, total_exp
+
+    if deadline - perf_counter() >= 2.0:
+        lns_budget = min(1.2, (deadline - perf_counter()) * 0.35)
+        pre_cp_opt = _shop_lns_polish(
+            tower, analysis, pre_cp, pre_heur, perf_counter() + lns_budget, width=70,
+        )
+        sol2, near2, exp2c = bucketed_beam_search(
+            tower, analysis, min(width, 56), all_doors,
+            _shop_exchange_priority(analysis, 2.5, 0.5, 2.0),
+            start_node=pre_cp_opt, deadline=deadline,
+            enable_macros=enable_macros, lazy_hp=True, diagnostics=diagnostics,
+            allow_hp_buys=True, goal_progress_bonus=300.0,
+        )
+        total_exp += exp2c
+        if sol2 is not None:
+            return sol2, near2, total_exp
+        if near2 is not None and (
+            best_near is None
+            or (near2.state.done.bit_count(), near2.state.hp)
+            > (best_near.state.done.bit_count(), best_near.state.hp)
+        ):
+            best_near = near2
+    return None, best_near, total_exp
+
+
 def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_diagnostics: bool = False):
     """Run the search portfolio, with optional aggregate and per-run diagnostics in meta."""
     start_time = perf_counter()
@@ -3486,10 +3853,10 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         if short_large_shop and not analysis.is_full_clear and has_hp_exchange:
             if getattr(analysis, "unbuyable_scarce_keys", ()):
                 regimes = (
-                    ("shop_exchange_key_conserve", 1.6, 1.4, 0.48, 15.0, 0.10),
-                    ("shop_exchange_balanced", 1.6, 1.4, 0.22, 1.00, 1.00),
-                    ("shop_exchange_defense", 1.2, 1.5, 0.18, 1.00, 0.28),
-                    ("shop_exchange_attack", 1.8, 0.75, 0.12, 0.00, 1.00),
+                    ("shop_exchange_key_conserve", 1.6, 1.4, 0.56, 15.0, 0.10),
+                    ("shop_exchange_key_mid", 1.6, 1.0, 0.17, 4.0, 0.20),
+                    ("shop_exchange_balanced", 1.6, 1.4, 0.14, 1.00, 1.00),
+                    ("shop_exchange_attack", 1.8, 0.75, 0.13, 0.00, 1.00),
                 )
             else:
                 regimes = (
@@ -3545,6 +3912,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         if not analysis.is_full_clear and analysis.total_work > 100 and seconds <= 25.0:
             stage1_width = min(stage1_width, 220)
 
+    choke_deferral_ran = False
     for ridx, (rlabel, ks, gm, rweight, gd, ap) in enumerate(regimes):
         now = perf_counter()
         if now >= stage1_end:
@@ -3594,9 +3962,77 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
         }, run_diagnostics)
+        if (
+            rlabel == "shop_exchange_key_mid"
+            and best is None
+            and best_near is not None
+            and not choke_deferral_ran
+            and deadline - perf_counter() >= 4.5
+        ):
+            choke_deferral_ran = True
+            choke_start = perf_counter()
+            choke_diag = new_diagnostics()
+            c_sol, c_near, c_exp = _choke_point_deferral_search(
+                tower, analysis, best_near, all_doors,
+                min(deadline, choke_start + 9.5),
+                width=min(width, 60), enable_macros=enable_macros,
+                diagnostics=choke_diag,
+            )
+            total_expanded += c_exp
+            if c_sol is not None and (best is None or c_sol.state.hp > best.state.hp):
+                best = c_sol
+                best_heur = heur
+            best_near, best_near_key, best_near_heur = _update_near(
+                tower, analysis, c_near, best_near, best_near_key, heur, best_near_heur, req_complete_nears
+            )
+            log_run({
+                "run": "shop_choke_deferral",
+                "seconds": round(perf_counter() - choke_start, 2),
+                "width": min(width, 60),
+                "expanded": c_exp,
+                "exit_hp": c_sol.state.hp if c_sol is not None else None,
+                "near_req": (c_near.state.done & prog_mask).bit_count() if c_near else 0,
+                "near_hp": c_near.state.hp if c_near else None,
+            }, choke_diag)
+            if best is not None:
+                break
 
     # Wider fallback if no full solution was found in Stage 1
     fallback_end = deadline if analysis.has_shops else min(deadline, start_time + seconds * (0.98 if not req_complete_nears else 0.70))
+    if (
+        analysis.has_shops
+        and not analysis.is_full_clear
+        and best is None
+        and best_near is not None
+        and not choke_deferral_ran
+        and fallback_end - perf_counter() >= 4.5
+    ):
+        choke_deferral_ran = True
+        choke_start = perf_counter()
+        choke_diag = new_diagnostics()
+        c_sol, c_near, c_exp = _choke_point_deferral_search(
+            tower, analysis, best_near, all_doors,
+            min(fallback_end, choke_start + 8.5),
+            width=min(width, 60), enable_macros=enable_macros,
+            diagnostics=choke_diag,
+        )
+        total_expanded += c_exp
+        if c_sol is not None:
+            best = c_sol
+            best_heur = best_near_heur
+        best_near, best_near_key, best_near_heur = _update_near(
+            tower, analysis, c_near, best_near, best_near_key, best_near_heur, best_near_heur, req_complete_nears
+        )
+        prog_mask = analysis.work_mask | analysis.gem_mask
+        log_run({
+            "run": "shop_choke_deferral",
+            "seconds": round(perf_counter() - choke_start, 2),
+            "width": min(width, 60),
+            "expanded": c_exp,
+            "exit_hp": c_sol.state.hp if c_sol is not None else None,
+            "near_req": (c_near.state.done & prog_mask).bit_count() if c_near else 0,
+            "near_hp": c_near.state.hp if c_near else None,
+        }, choke_diag)
     if best is None and perf_counter() < fallback_end:
         now = perf_counter()
         fb_width = min(max(width, 180), 280) if analysis.has_shops else min(max(width * 2, 1200), 2000)
