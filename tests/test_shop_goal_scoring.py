@@ -505,3 +505,38 @@ class ShopGoalScoringTests(unittest.TestCase):
         for yk, bk in ((1, 0), (0, 0), (0, 1), (1, 1)):
             st = replace(ir.initial, keys=(yk, bk, 0, 0))
             self.assertEqual(analysis.keys_feasible(st), analysis.keys_spare(st) is not None)
+
+    def test_unbuyable_scarce_key_valuation_conserves_keys_and_solves(self):
+        shop = ShopIR(
+            1, (1, -1, 0), "gold_shop", "gold", ("fixed",), -1,
+            (
+                ShopOption("hp", 30, hp=600),
+                ShopOption("atk", 30, attack=4),
+            ),
+        )
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "opt_ydoor"),
+            EventIR(2, (1, 0, 2), "stat", (2, 1), "small_gem"),
+            EventIR(3, (1, 1, 0), "door", 0, "mand_ydoor"),
+            EventIR(4, (1, 2, 0), "goal", False, "exit"),
+        ]
+        ir = StaticTowerIR(
+            "scarce_unbuyable_key",
+            {(1, -1, 0), (1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (1, 2, 0)},
+            {}, events,
+            IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (1, 0, 0, 0), 0),
+            (1, 2, 0), (-1, -1, -1), use_ward=False, shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        self.assertEqual(analysis.unbuyable_scarce_keys, (0,))
+        prio = static_solver._shop_exchange_priority(analysis, 1.6, 1.4, key_cost_scale=15.0)
+        keep = replace(ir.initial, keys=(1, 0, 0, 0), attack=10)
+        wasted = replace(ir.initial, keys=(0, 0, 0, 0), attack=11)
+        self.assertGreater(prio(static_solver.Node(keep), ()), prio(static_solver.Node(wasted), ()))
+        sol, _, _ = static_solver.bucketed_beam_search(
+            ir, analysis, 1, frozenset(analysis.door_indices), prio,
+        )
+        self.assertIsNotNone(sol)
+        fin, _, minimum = ir.verify_records(ir.unpack_route(sol))
+        self.assertEqual(fin.at, ir.exit_at)
+        self.assertGreater(minimum, 0)

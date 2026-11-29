@@ -983,6 +983,13 @@ class TowerAnalysis:
             if c not in self.buyable_key_colors
             and (self.mandatory_by_color[c] or self.disjoint_cuts[c])
         )
+        self.unbuyable_scarce_keys = tuple(
+            c
+            for c in range(self.num_keys)
+            if c not in self.buyable_key_colors
+            and (init.keys[c] + self.rem_keys(0, c)) > 0
+            and self.doors_by_color[c].bit_count() > (init.keys[c] + self.rem_keys(0, c))
+        )
 
     def keys_feasible(self, state):
         """Fast exact key-feasibility check (equivalent to keys_spare(state) is not None)."""
@@ -1162,6 +1169,16 @@ def _shop_exchange_priority(analysis, atk_mult=1.8, def_mult=0.75, key_cost_scal
                 atk_unit = 15.0
             if not exchange_rates["defense"]:
                 def_unit = 15.0
+    if key_cost_scale > 1.0 and any(r > 0 for r in hp_rates.values()):
+        scarce_unbuyable = getattr(analysis, "unbuyable_scarce_keys", ())
+        if scarce_unbuyable:
+            stat_anchor = max(atk_unit, def_unit)
+            init_keys = analysis.tower.initial.keys
+            for c in scarce_unbuyable:
+                dc = analysis.doors_by_color[c].bit_count()
+                ac = init_keys[c] + analysis.rem_keys(0, c)
+                scarcity = min(dc / max(ac, 1), 3.0)
+                key_weights[c] = max(key_weights[c], key_cost_scale * stat_anchor * scarcity)
 
     attack_weight = atk_mult * atk_unit
     defense_weight = def_mult * def_unit
@@ -3467,12 +3484,20 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             getattr(analysis, f"best_hp_per_{c}", 0.0) > 0 for c in ("gold", "xp", "lp")
         )
         if short_large_shop and not analysis.is_full_clear and has_hp_exchange:
-            regimes = (
-                ("shop_exchange_balanced", 1.6, 1.4, 0.33, 1.00, 1.00),
-                ("shop_exchange_attack", 1.8, 0.75, 0.21, 0.00, 1.00),
-                ("shop_exchange_compact", 1.6, 1.4, 0.19, 1.00, 0.75),
-                ("shop_exchange_defense", 1.2, 1.5, 0.27, 1.00, 0.28),
-            )
+            if getattr(analysis, "unbuyable_scarce_keys", ()):
+                regimes = (
+                    ("shop_exchange_key_conserve", 1.6, 1.4, 0.48, 15.0, 0.10),
+                    ("shop_exchange_balanced", 1.6, 1.4, 0.22, 1.00, 1.00),
+                    ("shop_exchange_defense", 1.2, 1.5, 0.18, 1.00, 0.28),
+                    ("shop_exchange_attack", 1.8, 0.75, 0.12, 0.00, 1.00),
+                )
+            else:
+                regimes = (
+                    ("shop_exchange_balanced", 1.6, 1.4, 0.33, 1.00, 1.00),
+                    ("shop_exchange_attack", 1.8, 0.75, 0.21, 0.00, 1.00),
+                    ("shop_exchange_compact", 1.6, 1.4, 0.19, 1.00, 0.75),
+                    ("shop_exchange_defense", 1.2, 1.5, 0.27, 1.00, 0.28),
+                )
             stage1_width = min(width, 160)
         elif short_large_shop and not analysis.is_full_clear and getattr(analysis, "buyable_key_colors", ()):
             regimes = (
@@ -3571,7 +3596,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         }, run_diagnostics)
 
     # Wider fallback if no full solution was found in Stage 1
-    fallback_end = min(deadline, start_time + seconds * (0.98 if (analysis.has_shops or not req_complete_nears) else 0.70))
+    fallback_end = deadline if analysis.has_shops else min(deadline, start_time + seconds * (0.98 if not req_complete_nears else 0.70))
     if best is None and perf_counter() < fallback_end:
         now = perf_counter()
         fb_width = min(max(width, 180), 280) if analysis.has_shops else min(max(width * 2, 1200), 2000)
