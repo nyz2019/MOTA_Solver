@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>绯红编年史 · 实时辅助伴侣 (Scarlet Companion)</title>
+  <style>
+    :root {
+      --bg: #120c10; --panel: #1d1319; --border: #3d2230;
+      --text: #f5e9ee; --muted: #a88997; --crimson: #ff4d6d;
+      --gold: #f4c95d; --good: #52d681;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
+    header h1 { margin: 0; font-size: 16px; color: var(--crimson); }
+    button { background: #2c1923; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 13px; }
+    button:hover { border-color: var(--crimson); }
+    main { max-width: 1120px; margin: 0 auto; padding: 16px 20px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
+    .card h2 { margin: 0 0 10px; font-size: 13px; color: var(--muted); letter-spacing: 0.05em; text-transform: uppercase; }
+    .grid4 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+    .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+    .metric .k { font-size: 11px; color: var(--muted); }
+    .metric .v { font-size: 17px; font-weight: 700; margin-top: 2px; }
+    .item { padding: 8px 10px; border-bottom: 1px solid #2b1822; font-size: 13px; display: flex; justify-content: space-between; gap: 8px; }
+    .badge { font-size: 11px; padding: 2px 6px; border-radius: 4px; background: rgba(255, 77, 109, 0.2); color: var(--crimson); }
+    .good { color: var(--good); } .warn { color: var(--gold); }
+    @media (max-width: 820px) { main { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>绯红编年史 · 实时辅助伴侣 (Scarlet Companion)</h1>
+    <div>
+      <button id="refreshBtn">↻ 刷新规划</button>
+      <button id="undoBtn">↶ 同步撤销 (A)</button>
+      <span id="status" style="margin-left:10px;font-size:12px;color:var(--muted);">连接中...</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>芙兰实时状态</h2>
+      <div class="grid4">
+        <div class="metric"><div class="k">HP / MaxHP</div><div class="v" id="mHp">-</div></div>
+        <div class="metric"><div class="k">有效攻 / 防</div><div class="v" id="mStat">-</div></div>
+        <div class="metric"><div class="k">血池 (R) / 血点 (F)</div><div class="v" id="mBlood">-</div></div>
+        <div class="metric"><div class="k">Q / W / E 冷却</div><div class="v" id="mCd">-</div></div>
+      </div>
+      <h2 style="margin-top:14px;">推荐行动序列</h2>
+      <div id="steps"></div>
+    </section>
+
+    <section class="card">
+      <h2>Boss / 精英技能组合与临界点雷达</h2>
+      <div id="warnings" style="margin-bottom:8px;"></div>
+      <div id="radar"></div>
+    </section>
+  </main>
+
+  <script>
+    const el = (id) => document.getElementById(id);
+
+    function render(data) {
+      el("status").textContent = `${data.region} · ${data.status} (${data.elapsed_ms}ms)`;
+      const h = data.hero;
+      el("mHp").textContent = `${h.hp} / ${h.max_hp}`;
+      el("mStat").textContent = `${h.effective_atk} / ${h.effective_def}`;
+      el("mBlood").textContent = `${h.blood_pool} / ${h.blood_points}`;
+      el("mCd").textContent = h.cooldowns.map((c) => c === 0 ? "就绪" : `CD:${c}`).join(" · ");
+
+      el("warnings").innerHTML = (data.warnings || [])
+        .map((w) => `<div class="warn" style="font-size:12px;margin-bottom:4px;">⚠ ${w.message}</div>`)
+        .join("");
+
+      el("steps").innerHTML = (data.recommended_steps || [])
+        .map((s, i) => `<div class="item"><span>${i + 1}. ${s.label}</span><span class="${s.hp_delta < 0 ? "warn" : "good"}">${s.hp_delta >= 0 ? "+" : ""}${s.hp_delta} → ${s.hp_after} HP</span></div>`)
+        .join("") || `<div class="item">暂无推荐步骤</div>`;
+
+      el("radar").innerHTML = (data.radar || [])
+        .map((r) => `<div class="item"><div><b>${r.name}</b> ${r.boss ? '<span class="badge">BOSS</span>' : ''}<div style="font-size:11px;color:var(--muted);margin-top:2px;">推荐技能: ${r.best_skill_combo} (损 ${r.best_skill_loss ?? "不可破防"}) · ${r.stat_tip}</div></div><div>裸打损 ${r.unbreakable ? "∞" : r.current_loss}</div></div>`)
+        .join("") || `<div class="item">无可接触敌人</div>`;
+    }
+
+    async function refresh() {
+      try {
+        const res = await fetch("/api/scarlet/advise");
+        render(await res.json());
+      } catch (err) {
+        el("status").textContent = "连接失败: " + err.message;
+      }
+    }
+
+    el("refreshBtn").onclick = refresh;
+    el("undoBtn").onclick = async () => {
+      const res = await fetch("/api/scarlet/undo", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+      render(await res.json());
+    };
+    refresh();
+  </script>
+</body>
+</html>
