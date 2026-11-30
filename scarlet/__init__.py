@@ -25,6 +25,14 @@ from .domain import (
     TransitionResult,
     WorldSpec,
 )
+from .rule_learner import (
+    CombatCandidate,
+    FittedCombatRuleSet,
+    analyze_observation_file,
+    default_combat_candidates,
+    fit_combat_rules,
+    fit_mp_and_skill_rules,
+)
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
 from .solver import (
     apply_state_overrides,
@@ -35,15 +43,20 @@ from .solver import (
     validate_hud_observation,
 )
 from .userdata import load_scarlet_userdata_summary, parse_godot_cfg
+from .vision import CANONICAL_SIZE, HUD_ROIS, classify_hud_surface, extract_hud_crops, frame_cues_from_image
 
 __all__ = [
     "AuxGauge",
+    "CANONICAL_SIZE",
+    "CombatCandidate",
     "ContextTracker",
     "EXACT_ACTIVITIES",
     "EventSpec",
     "EventState",
+    "FittedCombatRuleSet",
     "FixedLoadout",
     "FrameCues",
+    "HUD_ROIS",
     "Location",
     "MapSkillSpec",
     "PlanResult",
@@ -59,7 +72,14 @@ __all__ = [
     "UnverifiedScarletRuleSet",
     "VERIFIED_SOURCES",
     "WorldSpec",
+    "analyze_observation_file",
     "apply_state_overrides",
+    "classify_hud_surface",
+    "default_combat_candidates",
+    "extract_hud_crops",
+    "fit_combat_rules",
+    "fit_mp_and_skill_rules",
+    "frame_cues_from_image",
     "load_hud_observations",
     "load_scarlet_userdata_summary",
     "oracle_enumerate",
