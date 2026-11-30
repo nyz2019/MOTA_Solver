@@ -91,13 +91,15 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
     resolve = tower.resolve
     pick_origin = analysis.pick_origin
     reset_mask = getattr(analysis, "item_mask", 0) | getattr(analysis, "prereq_sources", 0)
+    is_symmetric = getattr(analysis, "is_symmetric", True)
 
     if zero_loss_fn is not None:
         last_stats = None
         zmask = 0
+        oneway_skip = 0
         while True:
             s = node.state
-            rem = (raw_contacts & ~s.done) & ~skip_mask
+            rem = (raw_contacts & ~s.done) & ~(skip_mask | oneway_skip)
             if allowed_mask is not None:
                 rem &= allowed_mask
             taken = False
@@ -111,10 +113,15 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
                     continue
                 successor = resolve(s, index, origin)
                 if successor is not None and successor.hp >= s.hp:
-                    node = Node(successor, node, index)
-                    vis, raw_contacts, blocked = step_reach_fn(
+                    nv, nc, nb = step_reach_fn(
                         successor.done, successor.at, vis, raw_contacts, blocked, index
                     )
+                    if not is_symmetric and (vis & ~nv):
+                        oneway_skip |= ebit
+                        continue
+                    node = Node(successor, node, index)
+                    vis, raw_contacts, blocked = nv, nc, nb
+                    oneway_skip = 0
                     taken = True
                     break
             if taken:
@@ -133,19 +140,25 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
                     continue
                 successor = resolve(s, index, origin)
                 if successor is not None and successor.hp >= s.hp:
-                    node = Node(successor, node, index)
-                    vis, raw_contacts, blocked = step_reach_fn(
+                    nv, nc, nb = step_reach_fn(
                         successor.done, successor.at, vis, raw_contacts, blocked, index
                     )
+                    if not is_symmetric and (vis & ~nv):
+                        oneway_skip |= ebit
+                        continue
+                    node = Node(successor, node, index)
+                    vis, raw_contacts, blocked = nv, nc, nb
+                    oneway_skip = 0
                     taken = True
                     break
             if not taken:
                 return node, vis, raw_contacts, blocked
 
     nonzero_m = 0
+    oneway_skip = 0
     while True:
         s = node.state
-        rem = (raw_contacts & ~s.done) & ~(skip_mask | nonzero_m)
+        rem = (raw_contacts & ~s.done) & ~(skip_mask | nonzero_m | oneway_skip)
         if allowed_mask is not None:
             rem &= allowed_mask
         taken = False
@@ -169,6 +182,12 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
                     continue
                 successor = resolve(s, index, origin)
                 if successor is not None and successor.hp >= s.hp:
+                    nv, nc, nb = step_reach_fn(
+                        successor.done, successor.at, vis, raw_contacts, blocked, index
+                    )
+                    if not is_symmetric and (vis & ~nv):
+                        oneway_skip |= ebit
+                        continue
                     if (
                         successor.attack != s.attack
                         or successor.defense != s.defense
@@ -176,10 +195,9 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
                         or (reset_mask and (ebit & reset_mask))
                     ):
                         nonzero_m = 0
+                    oneway_skip = 0
                     node = Node(successor, node, index)
-                    vis, raw_contacts, blocked = step_reach_fn(
-                        successor.done, successor.at, vis, raw_contacts, blocked, index
-                    )
+                    vis, raw_contacts, blocked = nv, nc, nb
                     taken = True
                     break
             if taken:
@@ -1586,7 +1604,7 @@ def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
     for idx, event in enumerate(tower.events):
         if not (contacts & ~state.done & (1 << idx)):
             continue
-        if event.kind in ("monster", "door", "toll", "goal"):
+        if event.kind in ("monster", "door", "toll", "goal") or not getattr(analysis, "is_symmetric", True):
             origin = analysis.pick_origin(vis, idx)
             if origin is not None and tower.resolve(state, idx, origin) is not None:
                 actionable = True
@@ -2543,6 +2561,64 @@ def _cashout_before_boss(tower, analysis, node, vis, boss_idx, boss_origin, diag
     return best_exit
 
 
+def _cashout_before_oneway(tower, analysis, node, vis, lost_shops, diagnostics=None):
+    """Spend funds at non-remote shops before crossing a one-way event drops access."""
+    shops = analysis.shops
+    use_ward = getattr(analysis, "use_ward", False)
+    results = []
+    seen = set()
+    for prof in ("atk", "bal", "hp"):
+        cur = node
+        for _ in range(80):
+            s = cur.state
+            best_opt = None
+            best_score = -1.0
+            sc = getattr(s, "shop_counts", ())
+            for si in lost_shops:
+                sh = shops[si]
+                if sh.remote:
+                    continue
+                funds = _shop_balance(s, sh.currency)
+                if funds <= 0:
+                    continue
+                orig = analysis.pick_shop_origin(vis, si, s.at)
+                if orig is None:
+                    continue
+                for oi, opt in enumerate(sh.options):
+                    if opt.keys:
+                        continue
+                    cost = sh.price(oi, sc)
+                    if cost <= 0 or cost > funds:
+                        continue
+                    w_val = opt.ward if use_ward else 0
+                    if prof == "atk":
+                        val = opt.attack * 1000.0 + w_val * 200.0 + opt.defense * 10.0 + opt.hp * 0.1
+                    elif prof == "bal":
+                        val = (opt.attack + opt.defense + w_val * 0.5) * 500.0 + opt.hp * 0.1
+                    else:
+                        val = opt.hp * 1.0 + opt.attack * 0.01 + opt.defense * 0.01 + w_val * 0.01
+                    score = val / cost
+                    if score > best_score:
+                        best_score = score
+                        best_opt = (si, oi, orig)
+            if best_opt is None:
+                break
+            si, oi, orig = best_opt
+            nxt = tower.resolve_shop(cur.state, si, oi, orig)
+            if nxt is None:
+                break
+            cur = Node(nxt, cur, ("shop", si, oi))
+            if diagnostics is not None:
+                diagnostics.shop_buys += 1
+        if cur is not node:
+            cs = cur.state
+            sig = (cs.attack, cs.defense, cs.ward, cs.hp, getattr(cs, "gold", 0), cs.xp, getattr(cs, "lp", 0))
+            if sig not in seen:
+                seen.add(sig)
+                results.append(cur)
+    return results
+
+
 def _retain_currency_pareto(entries, candidate, use_xp, use_lp=False):
     if not entries:
         return [candidate]
@@ -2856,9 +2932,10 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     has_gold_sink = has_gold_shops or has_tolls
     can_spend_gold = has_gold_sink or has_xp_shops
     prereq_sources = getattr(analysis, "prereq_sources", 0)
+    is_symmetric = getattr(analysis, "is_symmetric", True)
     use_lazy = (
         lazy_hp
-        and getattr(analysis, "is_symmetric", False)
+        and is_symmetric
         and bool(rem_gems_mask or has_shops)
         and allowed_event_mask is None
     )
@@ -2881,9 +2958,22 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
         for sm in shop_vis_mask:
             all_shop_vis_mask |= sm
 
-    def _classify_reach(idx, nxt, loss, ebit, xp_val):
+    def _classify_reach(idx, nxt, loss, ebit, xp_val, origin=None):
         nonlocal max_unlocking_loss
         nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+        if not is_symmetric and has_shops and origin is not None and (vis & ~nv) and _has_shop_funds(analysis, s):
+            lost_shops = [
+                si for si, sm in enumerate(shop_vis_mask)
+                if not analysis.shops[si].remote and (vis & sm) and not (nv & sm)
+            ]
+            if lost_shops:
+                for cn in _cashout_before_oneway(tower, analysis, node, vis, lost_shops, diagnostics):
+                    cnxt = tower.resolve(cn.state, idx, origin)
+                    if cnxt is not None:
+                        cnv, cnc, cnb = step_reach_fn(cnxt.done, cnxt.at, vis, raw_contacts, blocked, idx)
+                        unlocking_out.append(
+                            collect_free(tower, analysis, Node(cnxt, cn, idx), cnv, cnc, cnb, allowed_event_mask)
+                        )
         if not use_lazy or (ebit & (sentries | toll_mask | prereq_sources)):
             if loss > max_unlocking_loss:
                 max_unlocking_loss = loss
@@ -2981,7 +3071,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if diagnostics is not None:
                     diagnostics.key_feasibility_pruned += 1
                 continue
-            _classify_reach(idx, nxt, 0, ebit, -1)
+            _classify_reach(idx, nxt, 0, ebit, -1, origin=origin)
             continue
 
         if e.kind == "toll":
@@ -2990,7 +3080,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if origin is not None:
                     nxt = tower.resolve(s, idx, origin)
                     if nxt is not None:
-                        _classify_reach(idx, nxt, 0, ebit, -1)
+                        _classify_reach(idx, nxt, 0, ebit, -1, origin=origin)
             continue
 
         if e.kind == "monster":
@@ -3044,9 +3134,17 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                     continue
                 nxt = tower.resolve(s, idx, origin)
                 if nxt is not None:
-                    _classify_reach(idx, nxt, loss, ebit, e.value[3])
+                    _classify_reach(idx, nxt, loss, ebit, e.value[3], origin=origin)
             else:
                 non_unlocking_monsters.append((loss / max(e.value[3], 1), loss, idx))
+            continue
+
+        if not is_symmetric and e.kind != "goal":
+            origin = analysis.pick_origin(vis, idx)
+            if origin is not None:
+                nxt = tower.resolve(s, idx, origin)
+                if nxt is not None:
+                    _classify_reach(idx, nxt, 0, ebit, -1, origin=origin)
 
     has_unlocking = bool(unlocking_out)
     for out in unlocking_out:
@@ -3508,7 +3606,9 @@ def bucketed_beam_search(
     expanded = 0
 
     max_b = analysis.total_work
-    for b in range(b0, max_b + 1):
+    b = b0 - 1
+    while b < max_b:
+        b += 1
         bucket = buckets.pop(b, None)
         if not bucket:
             continue
@@ -3611,6 +3711,13 @@ def bucketed_beam_search(
                 dest_b = (new.done & work_mask).bit_count()
                 if dest_b <= b:
                     dest_b = b + 1
+                if dest_b > max_b:
+                    max_b = dest_b
+                    if diagnostics is not None:
+                        extra = max_b + 1 - len(diagnostics.bucket_nodes_expanded)
+                        if extra > 0:
+                            diagnostics.bucket_nodes_expanded.extend([0] * extra)
+                            diagnostics.bucket_beam_dropped.extend([0] * extra)
                 dest_bucket = buckets.setdefault(dest_b, {})
                 cand_entry = (cand, cand_vis, cand_rc, cand_blk, spares)
                 if use_currency_pareto:
@@ -4292,6 +4399,60 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             "near_req": (c_near.state.done & prog_mask).bit_count() if c_near else 0,
             "near_hp": c_near.state.hp if c_near else None,
         }, choke_diag)
+    if (
+        best is None
+        and total_expanded > 0
+        and analysis.has_shops
+        and not analysis.is_full_clear
+        and perf_counter() < fallback_end
+    ):
+        hp_fb_width = min(width, 60)
+        hp_fb_regimes = (
+            ("shop_narrow_hp_bal", 1.7, 1.6, 0.5, 1.0, 0.55),
+            ("shop_narrow_hp_atk", 3.5, 0.4, 0.0, 0.0, 0.45),
+        )
+        hp_fb_start = perf_counter()
+        hp_fb_total = max(fallback_end - hp_fb_start, 0.0)
+        hp_fb_spent = 0.0
+        for rlabel, atk_m, def_m, ks_val, gold_m, frac in hp_fb_regimes:
+            now = perf_counter()
+            if now >= fallback_end or best is not None:
+                break
+            hp_fb_spent += hp_fb_total * frac
+            rdeadline = min(fallback_end, hp_fb_start + hp_fb_spent)
+            rheur = _shop_exchange_priority(analysis, atk_m, def_m, key_cost_scale=ks_val, gold_mult=gold_m)
+            rdiag = new_diagnostics()
+            sol, near, expanded = bucketed_beam_search(
+                tower,
+                analysis,
+                hp_fb_width,
+                all_doors,
+                rheur,
+                deadline=rdeadline,
+                enable_macros=enable_macros,
+                lazy_hp=True,
+                diagnostics=rdiag,
+                allow_hp_buys=True,
+            )
+            total_expanded += expanded
+            if sol is not None and (best is None or sol.state.hp > best.state.hp):
+                best = sol
+                best_heur = rheur
+            best_near, best_near_key, best_near_heur = _update_near(
+                tower, analysis, near, best_near, best_near_key, best_near_heur or rheur, best_near_heur, req_complete_nears
+            )
+            prog_mask = analysis.work_mask | analysis.gem_mask
+            log_run({
+                "run": rlabel,
+                "seconds": round(perf_counter() - now, 2),
+                "width": hp_fb_width,
+                "expanded": expanded,
+                "exit_hp": sol.state.hp if sol is not None else None,
+                "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+                "near_hp": near.state.hp if near else None,
+            }, rdiag)
+            if best is not None:
+                break
     if (
         best is None
         and total_expanded > 0

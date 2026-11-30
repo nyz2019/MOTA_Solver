@@ -67,6 +67,7 @@ STANDARD_SWITCHES = frozenset({2, 9, 10, 46})
 MONSTER_NAME_RE = re.compile(r"^怪物(\d+)(?:[A-Za-z_][A-Za-z0-9_]*)?$")
 FLOOR_COLON_RE = re.compile(r"^(\d+)\s*[:：]\s*(-?\d+)$")
 FLOOR_V1_RE = re.compile(r"^(\d)([0-9-])(\d{2})$")
+FLOOR_3D_RE = re.compile(r"^([1-9])(\d{2})$")
 RAND_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])rand\s*\(")
 VANILLA_RMXP_RAND_RE = re.compile(
     r"@current_action\.speed\b|roulette\[rand|@encounter_count\b|encounter_list\.size"
@@ -594,6 +595,7 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
 
     start_mid = getattr(sys_obj, "start_map_id", 0) or 0
     ce_list = ce_list or ()
+    use_3d_floors = sum(1 for mname in name_by_mid.values() if FLOOR_3D_RE.match(mname)) >= 2
 
     def _is_scratch(mid):
         if mid not in minfos:
@@ -661,7 +663,11 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
                     break
         if not seeds:
             for mid, mname in sorted(name_by_mid.items()):
-                if not _is_scratch(mid) and (FLOOR_COLON_RE.match(mname) or FLOOR_V1_RE.match(mname)):
+                if not _is_scratch(mid) and (
+                    FLOOR_COLON_RE.match(mname)
+                    or FLOOR_V1_RE.match(mname)
+                    or (use_3d_floors and FLOOR_3D_RE.match(mname))
+                ):
                     seeds.append(mid)
                     break
 
@@ -682,6 +688,7 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
         mname = name_by_mid.get(mid, "")
         colon_match = FLOOR_COLON_RE.match(mname)
         v1_match = FLOOR_V1_RE.match(mname) if colon_match is None else None
+        m3_match = FLOOR_3D_RE.match(mname) if (use_3d_floors and colon_match is None and v1_match is None) else None
         has_up_stair = False
         has_down_stair = False
         tower_switches = set()
@@ -779,6 +786,20 @@ def find_playable_maps(file_map, sys_obj, minfos, ce_list=None):
             for t_sw in tower_switches:
                 for key in (f"{t_sw}001", f"{t_sw}101", f"{t_sw}-01", f"{t_sw}:1", f"{t_sw}:-1"):
                     stair_targets.extend(name_to_mids.get(key, ()))
+        elif m3_match is not None:
+            t_id, fl = m3_match.group(1), int(m3_match.group(2))
+            if has_up_stair:
+                stair_targets.extend(name_to_mids.get(f"{t_id}{fl + 1:02d}", ()))
+            if has_down_stair:
+                if fl == 1:
+                    if 1 in minfos:
+                        stair_targets.append(1)
+                    stair_targets.extend(name_to_mids.get("00", ()))
+                    stair_targets.extend(name_to_mids.get(f"{t_id}00", ()))
+                else:
+                    stair_targets.extend(name_to_mids.get(f"{t_id}{fl - 1:02d}", ()))
+            for t_sw in tower_switches:
+                stair_targets.extend(name_to_mids.get(f"{t_sw}01", ()))
         elif mid == 1 or mname.startswith(("00", "OO")):
             t_ids = {"1"} | tower_switches
             for t_id in t_ids:

@@ -712,6 +712,229 @@ class StaticTriageTests(unittest.TestCase):
         final, _, min_hp = ir.verify_records(ir.unpack_route(sol), require_economy=True)
         self.assertEqual((final.hp, min_hp), (99, 99))
 
+    def test_3digit_floor_names_and_00_hub(self):
+        st_up = lambda x=10: _event(x, _cmd(121, 2, 2, 1), _cmd(117, 7), name="上楼")
+        st_dn = lambda x=1: _event(x, _cmd(121, 2, 2, 0), _cmd(117, 7), name="下楼")
+        hub = [_event(0, _cmd(201, 0, 7, 1, 0)), st_up(5)]
+        f101 = [st_dn(1), st_up(10)]
+        f102 = [st_dn(1), _event(5, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物001")]
+
+        db = _rmxp_fixture(start=(), floor=[], common={1: [_cmd(0)], 7: [_cmd(0)]})
+        db["system.rxdata"] = SimpleNamespace(start_map_id=2, elements=[])
+        tiles = db["map004.rxdata"].data
+        mk = lambda evs: SimpleNamespace(width=12, height=1, tileset_id=0, data=tiles,
+                                         events=dict(enumerate(evs, 1)))
+        db["map002.rxdata"] = mk([_event(0, _cmd(201, 0, 7, 1, 0))])
+        db["map007.rxdata"] = mk(hub)
+        db["map004.rxdata"] = mk(f101)
+        db["map005.rxdata"] = mk(f102)
+        db["mapinfos.rxdata"] = {
+            2: SimpleNamespace(name="开始地图"),
+            7: SimpleNamespace(name="00"),
+            4: SimpleNamespace(name="101"),
+            5: SimpleNamespace(name="102"),
+        }
+        with _fixture_loader(db):
+            ir, _ = load_rmxp_7630("synthetic")
+        self.assertIn((7, 5, 0), ir.portals)
+        self.assertEqual(ir.portals[(7, 5, 0)][0], 4)
+        self.assertEqual(ir.portals[(4, 10, 0)][0], 5)
+        self.assertEqual(ir.portals[(5, 1, 0)][0], 4)
+        sol, meta = static_solver.solve_tower(ir, seconds=2, width=30)
+        self.assertIsNotNone(sol, meta)
+
+        # Negative check: a single 3-digit map name alone must not trigger 3-digit floor mode.
+        db_single = _rmxp_fixture(
+            floor=[_event(5, _cmd(117, 1), name="怪物001")],
+            common={1: [_cmd(0)], 7: [_cmd(0)]},
+        )
+        db_single["mapinfos.rxdata"] = {2: SimpleNamespace(name="开始地图"), 4: SimpleNamespace(name="001")}
+        db_single["map004.rxdata"] = mk([st_dn(1), st_up(10), _event(5, _cmd(117, 1), name="怪物001")])
+        db_single["map005.rxdata"] = mk([st_dn(1)])
+        db_single["mapinfos.rxdata"][5] = SimpleNamespace(name="002")
+        from mota.adapters.rmxp_7630 import _resolve_ce7_target
+        self.assertIsNone(_resolve_ce7_target(4, "001", 1, set(), {"002": [5]}, {4, 5}, use_3d_floors=False))
+
+    def test_ce4_key_item_map_renamed_and_iron_key(self):
+        ce4 = [
+            _cmd(111, 1, 5, 0, 1, 0),
+            _cmd(111, 8, 1, indent=1),
+            _cmd(126, 1, 1, 0, 1, indent=2),
+            _cmd(412, indent=1),
+            _cmd(412),
+            _cmd(111, 1, 5, 0, 4, 0),
+            _cmd(111, 8, 14, indent=1),
+            _cmd(126, 14, 1, 0, 1, indent=2),
+            _cmd(412, indent=1),
+            _cmd(412),
+        ]
+        ce11 = [_cmd(355, "$game_party.gain_item($game_variables[20], 1)")]
+        mk_key = lambda x, iid, nm: _event(x, _cmd(122, 20, 20, 0, 0, iid), _cmd(117, 11), name=nm)
+        k1 = mk_key(1, 1, "木钥匙")
+        k4 = mk_key(2, 14, "物品")
+        d1 = _event(3, _cmd(122, 5, 5, 0, 0, 1), _cmd(117, 4), name="木门")
+        d4 = _event(4, _cmd(122, 5, 5, 0, 0, 4), _cmd(117, 4), name="铁门")
+        goal = _event(5, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[k1, k4, d1, d4, goal], common={1: [_cmd(0)], 4: ce4, 11: ce11})
+        items = [None] * 15
+        items[1] = SimpleNamespace(name="木钥匙", price=0)
+        items[14] = SimpleNamespace(name="铁门钥匙", price=0)
+        db["items.rxdata"] = items
+        with _fixture_loader(db):
+            ir, _ = load_rmxp_7630("synthetic")
+        self.assertEqual(ir.events[ir.event_at[(4, 1, 0)]].value, (0, 1))
+        self.assertEqual(ir.events[ir.event_at[(4, 2, 0)]].value, (3, 1))
+        self.assertEqual(ir.events[ir.event_at[(4, 4, 0)]].value, 3)
+
+        # Negative 1: if a green door coexists, item 14 must NOT map to key color 3.
+        green = _event(6, _cmd(122, 5, 5, 0, 0, 5), _cmd(117, 4), name="绿门")
+        db2 = _rmxp_fixture(floor=[k1, k4, d4, green, goal], common={1: [_cmd(0)], 4: ce4, 11: ce11})
+        db2["items.rxdata"] = items
+        with _fixture_loader(db2):
+            ir2, _ = load_rmxp_7630("synthetic")
+        self.assertNotIn((4, 2, 0), ir2.event_at)
+
+        # Negative 2: without any V[5]==4 door on playable maps, item 14 must NOT map to key color 3.
+        db3 = _rmxp_fixture(floor=[k1, k4, d1, goal], common={1: [_cmd(0)], 4: ce4, 11: ce11})
+        db3["items.rxdata"] = items
+        with _fixture_loader(db3):
+            ir3, _ = load_rmxp_7630("synthetic")
+        self.assertNotIn((4, 2, 0), ir3.event_at)
+
+    def test_loop_var_copy_exp_shop(self):
+        shop = _event(
+            1,
+            _cmd(101, "5经验换1攻"),
+            _cmd(112),
+            _cmd(122, 120, 120, 0, 4, 1, 1, indent=1),
+            _cmd(111, 1, 120, 0, 5, 1, indent=1),
+            _cmd(102, ["1攻击", "100生命", "取消"], 3, indent=2),
+            _cmd(402, 0, "1攻击", indent=2),
+            _cmd(315, 1, 1, 0, 5, indent=3),
+            _cmd(317, 1, 2, 0, 0, 1, indent=3),
+            _cmd(402, 1, "100生命", indent=2),
+            _cmd(315, 1, 1, 0, 5, indent=3),
+            _cmd(311, 1, 0, 0, 100, False, indent=3),
+            _cmd(402, 2, "取消", indent=2),
+            _cmd(113, indent=3),
+            _cmd(404, indent=2),
+            _cmd(411, indent=1),
+            _cmd(113, indent=2),
+            _cmd(412, indent=1),
+            _cmd(413),
+            name="经验老人",
+        )
+        goal = _event(2, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[shop, goal], common={1: [_cmd(0)]})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["exp_shops_parsed"], 1)
+        self.assertEqual(len(ir.shops), 1)
+        sh = ir.shops[0]
+        self.assertEqual((sh.currency, sh.pricing), ("xp", ("fixed",)))
+        self.assertEqual([(o.cost, o.attack, o.hp) for o in sh.options], [(5, 1, 0), (5, 0, 100)])
+
+    def test_rmxp_302_shop_with_ce4_keys_and_ce9_consumables(self):
+        ce4 = [
+            _cmd(111, 1, 5, 0, 1, 0),
+            _cmd(126, 1, 1, 0, 1, indent=1),
+            _cmd(412),
+        ]
+        ce9 = [
+            _cmd(111, 1, 20, 0, 32, 0),
+            _cmd(355, "addhp=$game_variables[61]*$game_variables[13]", indent=1),
+            _cmd(655, "$game_actors[$game_variables[1]+1].hp+=addhp", indent=1),
+            _cmd(412),
+            _cmd(111, 1, 20, 0, 36, 0),
+            _cmd(355, "$game_actors[$game_variables[1]+1].str+=$game_variables[65]*$game_variables[13]", indent=1),
+            _cmd(412),
+        ]
+        shop = _event(
+            1,
+            _cmd(302, 0, 1),
+            _cmd(605, 0, 32),
+            _cmd(605, 0, 36),
+            name="物品商店",
+        )
+        goal = _event(2, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(
+            start=(_cmd(122, 61, 61, 0, 0, 200), _cmd(122, 65, 65, 0, 0, 3)),
+            floor=[shop, goal],
+            common={1: [_cmd(0)], 4: ce4, 9: ce9},
+        )
+        items = [None] * 37
+        items[1] = SimpleNamespace(name="木钥匙", price=25, common_event_id=0)
+        items[32] = SimpleNamespace(name="灵草", price=15, common_event_id=9)
+        items[36] = SimpleNamespace(name="红宝石", price=30, common_event_id=9)
+        db["items.rxdata"] = items
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["shops_parsed"], 1)
+        sh = ir.shops[0]
+        self.assertEqual(
+            [(o.cost, o.keys, o.hp, o.attack) for o in sh.options],
+            [(25, ((0, 1),), 0, 0), (15, (), 200, 0), (30, (), 0, 3)],
+        )
+
+    def test_oneway_collect_free_guard_and_shop_cashout(self):
+        shop = ShopIR(1, (1, 0, 1), "金币商店", "gold", ("fixed",), -1,
+                      (ShopOption("加攻", 10, attack=5),))
+        hp_item = EventIR(2, (2, 0, 1), "hp", 100, "黄血瓶")
+        boss = EventIR(3, (2, 0, 2), "monster", (200, 25, 5, 0, 0, False, 1, 0, 0), "怪物001", "魔王")
+        cells = {_at(0, 0), _at(1, 0), _at(2, 0), (1, 0, 1), (2, 0, 0), (2, 0, 1), (2, 0, 2)}
+        portals = {_at(2, 0): (2, 0, 0)}
+        init = IRState(_at(0, 0), 1200, 5, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=10, shop_counts=())
+        ir = StaticTowerIR(
+            "oneway_shop_cashout", cells, portals, [hp_item, boss],
+            init, (2, 0, 2), _at(99), objective="reach_goal", shops=(shop,),
+        )
+        analysis = static_solver.TowerAnalysis(ir)
+        self.assertFalse(analysis.is_symmetric)
+        self.assertEqual(static_solver.validate_tower_health(ir, analysis), (True, None))
+        root = Node(init)
+        vis, rc, blk = analysis.init_reach(0, init.at)
+        cf_node, cf_vis, _, _ = static_solver.collect_free(ir, analysis, root, vis, rc, blk)
+        self.assertEqual(cf_node.state.done, 0)
+        self.assertEqual(cf_vis, vis)
+        sol, meta = static_solver.solve_tower(ir, seconds=2.0, width=30)
+        self.assertIsNotNone(sol, meta)
+        recs = ir.unpack_route(sol)
+        final, _, min_hp = ir.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(final.attack, 10)
+        self.assertEqual(recs[0]["类别"], "shop")
+
+    def test_two_page_111_var_gate(self):
+        mon = _event(1, _cmd(117, 1), _cmd(122, 130, 130, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        cond_ss = SimpleNamespace(switch1_valid=False, switch2_valid=False, variable_valid=False,
+                                  self_switch_valid=True, switch1_id=1, switch2_id=1, variable_id=1,
+                                  variable_value=0, self_switch_ch="A")
+        gate_cmds = [
+            _cmd(111, 1, 130, 0, 1, 0),
+            _cmd(123, "A", 0, indent=1),
+            _cmd(411),
+            _cmd(412),
+        ]
+        gate = SimpleNamespace(
+            id=2, name="机关", x=2, y=0,
+            pages=[
+                SimpleNamespace(list=gate_cmds, move_type=0, trigger=0, through=False,
+                                graphic=SimpleNamespace(tile_id=0, character_name="wall"),
+                                condition=SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                                          variable_valid=False, self_switch_valid=False)),
+                SimpleNamespace(list=[_cmd(0)], move_type=0, trigger=0, through=False,
+                                graphic=SimpleNamespace(tile_id=0, character_name=""), condition=cond_ss),
+            ],
+        )
+        goal = _event(3, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        db = _rmxp_fixture(floor=[mon, gate, goal], common={1: [_cmd(0)]})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["var_gates_parsed"], 1)
+        self.assertEqual(ir.event_prereqs[ir.event_at[(4, 2, 0)]], 1 << ir.event_at[(4, 1, 0)])
+        sol, meta = static_solver.solve_tower(ir, seconds=2, width=30)
+        self.assertIsNotNone(sol, meta)
+
 
 @unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
 class CorpusTriageTests(unittest.TestCase):

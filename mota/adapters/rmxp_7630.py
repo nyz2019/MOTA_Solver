@@ -5,6 +5,7 @@ import re
 import zlib
 
 from ..corpus_screen import (
+    FLOOR_3D_RE,
     FLOOR_COLON_RE,
     FLOOR_V1_RE,
     MONSTER_NAME_RE,
@@ -94,7 +95,103 @@ def _tile_passable(tileset, raw_map, x, y):
     return True
 
 
-def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
+def _ce4_key_item_map(ce_list, allow_color3=False):
+    """Infer item_id -> key_color (0..3) from CE 4's V[5]==k door branches."""
+    if not ce_list or len(ce_list) <= 4 or ce_list[4] is None:
+        return {}
+    v5_guards = {}
+    consumed_by_k = defaultdict(set)
+    for c in getattr(ce_list[4], "list", ()) or ():
+        if not c.code:
+            continue
+        ind = c.indent
+        if c.code == 411 and ind in v5_guards:
+            v5_guards[ind] = None
+            continue
+        if c.code == 412 and ind in v5_guards:
+            del v5_guards[ind]
+            continue
+        v5_guards = {d: v for d, v in v5_guards.items() if d < ind}
+        if c.code == 111 and len(c.parameters) >= 5 and c.parameters[:3] == [1, 5, 0] and c.parameters[4] == 0:
+            v5_guards[ind] = int(c.parameters[3])
+            continue
+        if c.code == 126 and len(c.parameters) >= 4 and c.parameters[1] == 1 and c.parameters[2] == 0 and c.parameters[3] == 1:
+            active_ks = [v for v in v5_guards.values() if v is not None]
+            if len(active_ks) == 1:
+                consumed_by_k[active_ks[0]].add(int(c.parameters[0]))
+
+    key_map = {}
+    for k in (1, 2, 3):
+        iids = consumed_by_k.get(k, ())
+        if len(iids) == 1:
+            key_map[next(iter(iids))] = k - 1
+    if allow_color3:
+        iids4 = consumed_by_k.get(4, ())
+        if len(iids4) == 1:
+            iid4 = next(iter(iids4))
+            if iid4 not in key_map:
+                key_map[iid4] = 3
+    return key_map
+
+
+def _item_key_color(iid, item_names, ce4_key_map):
+    if iid in ce4_key_map:
+        return ce4_key_map[iid]
+    return KEY_COLOR_MAP.get(item_names.get(iid, ""))
+
+
+def _parse_ce9_consumable_effects(ce_list, items, vars_init):
+    """Extract stat/HP gains per unit for consumable items dispatched through CE 9."""
+    if not ce_list or len(ce_list) <= 9 or ce_list[9] is None:
+        return {}
+    cmds = [c for c in (getattr(ce_list[9], "list", ()) or ()) if c.code]
+    sections = []
+    cur_iid = None
+    cur_cmds = []
+    for c in cmds:
+        if c.indent == 0 and c.code == 111 and len(c.parameters) >= 5 and c.parameters[:3] == [1, 20, 0] and c.parameters[4] == 0:
+            if cur_iid is not None:
+                sections.append((cur_iid, cur_cmds))
+            cur_iid = int(c.parameters[3])
+            cur_cmds = []
+        elif c.indent == 0 and c.code == 412 and cur_iid is not None:
+            sections.append((cur_iid, cur_cmds))
+            cur_iid = None
+            cur_cmds = []
+        elif cur_iid is not None:
+            cur_cmds.append(c)
+    if cur_iid is not None:
+        sections.append((cur_iid, cur_cmds))
+
+    hp_re = re.compile(r"addhp\s*=\s*\$game_variables\[(\d+)\]\s*\*\s*\$game_variables\[13\]")
+    hp_apply_re = re.compile(r"\.hp\s*\+=\s*addhp\b")
+    stat_re = re.compile(r"\.(str|dex|int)\s*\+=\s*\$game_variables\[(\d+)\]\s*\*\s*\$game_variables\[13\]")
+    stat_map = {"str": "attack", "dex": "defense", "int": "ward"}
+    effects = {}
+    for iid, sec_cmds in sections:
+        if iid <= 0 or iid >= len(items) or items[iid] is None:
+            continue
+        if int(getattr(items[iid], "common_event_id", 0) or 0) != 9:
+            continue
+        if any(c.code in (125, 127, 128, 201, 315, 316) for c in sec_cmds):
+            continue
+        found = set()
+        for block in _join_scripts(sec_cmds):
+            if hp_apply_re.search(block):
+                for m in hp_re.finditer(block):
+                    gain = int(vars_init.get(int(m.group(1)), 0))
+                    if gain > 0:
+                        found.add(("hp", gain))
+            for m in stat_re.finditer(block):
+                gain = int(vars_init.get(int(m.group(2)), 0))
+                if gain > 0:
+                    found.add((stat_map[m.group(1)], gain))
+        if len(found) == 1:
+            effects[iid] = next(iter(found))
+    return effects
+
+
+def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set, ce4_key_map=None):
     start_mid = getattr(sys_obj, "start_map_id", 0) or 0
     vars_init = {54: 1, 55: 1, 57: 1, 58: 0.9, 70: 0.1, 104: 3}
     actor_stats = {}
@@ -123,10 +220,10 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set):
             item_prices[idx] = int(getattr(it, "price", 0) or 0)
 
     def _add_key_item(iid, qty):
-        iname = item_names.get(iid, "")
-        if iname in KEY_COLOR_MAP:
-            start_keys[KEY_COLOR_MAP[iname]] += qty
-        elif iid in (1, 2, 3, 4) and not iname:
+        c_i = _item_key_color(iid, item_names, ce4_key_map or {})
+        if c_i is not None:
+            start_keys[c_i] += qty
+        elif iid in (1, 2, 3, 4) and not item_names.get(iid, ""):
             start_keys[iid - 1] += qty
 
     NON_INIT_CES = frozenset({1, 2, 3, 4, 7, 10, 11, 12, 13, 14, 17})
@@ -332,6 +429,9 @@ def _extract_floor_number(mname):
             return abs(int(dd))
         num = int(sign_ch + dd)
         return num - 100 if num > 100 else num
+    m3 = FLOOR_3D_RE.match(mname)
+    if m3 is not None:
+        return int(m3.group(2))
     return 1
 
 
@@ -621,17 +721,20 @@ def _presentation_command(cmd):
     return False
 
 
-def _interaction_paths(cmds):
+def _interaction_paths(cmds, *, allow_loop=False):
     """Yield (conditions, choice label, commands) for structured 111/102 blocks."""
     if not cmds:
         yield (), None, ()
         return
     first, *rest = cmds
-    if first.code in (115, 353, 354):
+    if first.code in (115, 353, 354) or (allow_loop and first.code == 113):
         yield (), None, (first,)
         return
+    if allow_loop and first.code in (112, 413):
+        yield from _interaction_paths(rest, allow_loop=allow_loop)
+        return
     if first.code not in (111, 102):
-        for guards, label, body in _interaction_paths(rest):
+        for guards, label, body in _interaction_paths(rest, allow_loop=allow_loop):
             yield guards, label, (first, *body)
         return
 
@@ -659,17 +762,17 @@ def _interaction_paths(cmds):
         ]
 
     for guard, label, branch in alternatives:
-        for inner_guards, inner_label, body in _interaction_paths(branch):
+        for inner_guards, inner_label, body in _interaction_paths(branch, allow_loop=allow_loop):
             conditions = (guard, *inner_guards) if guard else inner_guards
             choice = inner_label if inner_label is not None else label
-            if body and body[-1].code in (115, 353, 354):
+            if body and (body[-1].code in (115, 353, 354) or (allow_loop and body[-1].code == 113)):
                 yield conditions, choice, body
                 continue
-            for later_guards, later_label, later_body in _interaction_paths(rest[end + 1:]):
+            for later_guards, later_label, later_body in _interaction_paths(rest[end + 1:], allow_loop=allow_loop):
                 yield conditions + later_guards, later_label if later_label is not None else choice, body + later_body
 
 
-def _payment_guard(guards, currency):
+def _payment_guard(guards, currency, exp_vars=()):
     cost = None
     for command, taken in guards:
         params = command.parameters
@@ -683,6 +786,16 @@ def _payment_guard(guards, currency):
             match = EXP_MIN_RE.fullmatch(string(params[1]).strip())
             if match:
                 cost = int(match[1])
+        elif (
+            currency == "xp"
+            and exp_vars
+            and len(params) >= 5
+            and params[0] == 1
+            and params[1] in exp_vars
+            and params[2] == 0
+            and params[4] == 1
+        ):
+            cost = params[3]
         if type(cost) is not int or cost < 1:
             return None
     return cost
@@ -797,6 +910,18 @@ def _level_pickup(pages, selectors, gain, audit):
     return 0
 
 
+def _is_actor_exp_var_copy(c, actor_selectors):
+    p = c.parameters
+    return (
+        c.code == 122
+        and len(p) >= 6
+        and p[0] == p[1]
+        and p[2:4] == [0, 4]
+        and p[4] in actor_selectors
+        and p[5] == 1
+    )
+
+
 def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
     if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
         return None
@@ -806,11 +931,17 @@ def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
         return None
     cmds = [c for c in pages[0].list if c.code]
     options = []
-    for guards, label, branch in _interaction_paths(cmds):
-        changes = [c for c in branch if not _presentation_command(c) and c.code not in (115, 353, 354)]
+    for guards, label, branch in _interaction_paths(cmds, allow_loop=True):
+        exp_vars = {c.parameters[0] for c in branch if _is_actor_exp_var_copy(c, actor_selectors)}
+        changes = [
+            c for c in branch
+            if not _presentation_command(c)
+            and c.code not in (112, 113, 115, 353, 354, 413)
+            and not _is_actor_exp_var_copy(c, actor_selectors)
+        ]
         if not changes:
             continue
-        cost = _payment_guard(guards, "xp")
+        cost = _payment_guard(guards, "xp", exp_vars=exp_vars)
         if cost is None or any(c.code in (115, 353, 354) for c in branch):
             return None
         charges = []
@@ -1041,12 +1172,67 @@ def _gate_pg1_clears(
     return has_clear, resets_self
 
 
+def _two_page_111_var_gate(pages):
+    """Return (var_id, threshold, resets_self) for a 2-page conditional 111 var barrier, else None."""
+    if len(pages) != 2:
+        return None
+    pg0, pg1 = pages[0], pages[1]
+    if (
+        _has_page_gate(pg0)
+        or pg0.condition.self_switch_valid
+        or pg0.through
+        or not _has_graphic(pg0)
+        or not _blank_final_page(pages)
+        or not pg1.condition.self_switch_valid
+    ):
+        return None
+    cmds = [c for c in (getattr(pg0, "list", ()) or ()) if c.code]
+    if not cmds:
+        return None
+    spec = None
+    resets_self = False
+    has_clear = False
+    for guards, _, branch in _interaction_paths(cmds):
+        effects = [c for c in branch if not _presentation_command(c) and c.code not in (115, 353, 354)]
+        if not effects:
+            continue
+        if any(c.code in (115, 353, 354) for c in branch):
+            return None
+        active = [(cmd, taken) for cmd, taken in guards if cmd.parameters != [0, 9, 0] or taken]
+        if len(active) != 1 or not active[0][1]:
+            return None
+        p = active[0][0].parameters
+        if not (active[0][0].code == 111 and len(p) >= 5 and p[0] == 1 and p[2] == 0 and p[4] in (0, 1)):
+            return None
+        vid, kval = int(p[1]), int(p[3])
+        if vid <= 20 or kval <= 0:
+            return None
+        if spec is None:
+            spec = (vid, kval)
+        elif spec != (vid, kval):
+            return None
+        branch_clear = False
+        for c in effects:
+            if _clears_final_page(c, pages) or c.code == 214:
+                branch_clear = True
+            elif c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [vid, vid, 0, 0, 0]:
+                resets_self = True
+            else:
+                return None
+        if not branch_clear:
+            return None
+        has_clear = True
+    if not has_clear or spec is None:
+        return None
+    return spec[0], spec[1], resets_self
+
+
 def _var_gate_spec(
     pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init
 ):
-    """Return (var_id, threshold, resets_self) for a 3-page variable-counter barrier, else None."""
+    """Return (var_id, threshold, resets_self) for a 3-page or 2-page variable-counter barrier, else None."""
     if not _is_three_page_gate_shell(pages):
-        return None
+        return _two_page_111_var_gate(pages)
     cond1 = pages[1].condition
     if not cond1.variable_valid or cond1.switch1_valid or cond1.switch2_valid:
         return None
@@ -1117,8 +1303,12 @@ def _collect_custom_switch_writes(pages):
 
 def _record_non_monster_var_writes(pages, impure_vars):
     """Record variables (> 20) written by non-monster events, ignoring gate self/template resets."""
+    two_pg = _two_page_111_var_gate(pages)
+    two_pg_reset = two_pg[0] if (two_pg is not None and two_pg[2]) else None
     for idx, pg in enumerate(pages):
         ignored_resets = set()
+        if idx == 0 and two_pg_reset is not None:
+            ignored_resets.add(two_pg_reset)
         if (
             len(pages) == 3
             and idx == 1
@@ -1162,9 +1352,10 @@ def _is_explicit_ending(pages, ename, is_monster):
     return False
 
 
-def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, ename):
+def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, ename, ce4_key_map=None):
     """Parse hand-written RMXP 102+125 gold shop (fixed or linear escalating)."""
     item_names = init_info["item_names"]
+    kmap = ce4_key_map or {}
     for pg in pages:
         cmds = [c for c in (getattr(pg, "list", ()) or ()) if c.code]
         for idx, cmd in enumerate(cmds):
@@ -1233,9 +1424,10 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                         d_hp += int(bc.parameters[3])
 
                 for kind, iid, qty in _item_grants(b_cmds, init_info["ce11_mode"]):
-                    if kind == "item" and (iname := item_names.get(iid)) in KEY_COLOR_MAP:
-                        c_i = KEY_COLOR_MAP[iname]
-                        key_gains[c_i] = key_gains.get(c_i, 0) + qty
+                    if kind == "item":
+                        c_i = _item_key_color(iid, item_names, kmap)
+                        if c_i is not None:
+                            key_gains[c_i] = key_gains.get(c_i, 0) + qty
 
                 for block in _join_scripts(b_cmds):
                     for m in ACTOR_GAIN_RE.finditer(block):
@@ -1288,28 +1480,43 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
     return None
 
 
-def _parse_rmxp_302_key_shop(all_cmds, init_info, eid, pos, ename):
-    """Parse RMXP built-in Shop Processing (302/605) selling standard keys."""
+def _parse_rmxp_302_shop(all_cmds, init_info, ce4_key_map, ce9_effects, eid, pos, ename):
+    """Parse RMXP built-in Shop Processing (302/605) selling keys or CE 9 consumables."""
     item_names = init_info["item_names"]
     item_prices = init_info["item_prices"]
     opts = []
-    seen_c = set()
+    seen = set()
+    has_mdef = False
     for c in all_cmds:
         if c.code in (302, 605) and len(c.parameters) >= 2 and c.parameters[0] == 0:
             iid = int(c.parameters[1])
             iname = item_names.get(iid, "")
             price = item_prices.get(iid, 0)
-            if iname in KEY_COLOR_MAP and price > 0:
-                c_i = KEY_COLOR_MAP[iname]
-                if c_i not in seen_c:
-                    seen_c.add(c_i)
+            if price <= 0:
+                continue
+            c_i = _item_key_color(iid, item_names, ce4_key_map)
+            if c_i is not None:
+                if ("key", c_i) not in seen:
+                    seen.add(("key", c_i))
                     opts.append(ShopOption(f"买{iname}", price, keys=((c_i, 1),)))
+            elif iid in ce9_effects and ("item", iid) not in seen:
+                seen.add(("item", iid))
+                stat, gain = ce9_effects[iid]
+                if stat == "ward":
+                    has_mdef = True
+                opts.append(ShopOption(f"买{iname}", price, **{stat: gain}))
     if not opts:
         return None
-    return ShopIR(eid, pos, ename or "钥匙商店", "gold", ("fixed",), -1, tuple(opts))
+    only_keys = all(o.keys for o in opts)
+    return ShopIR(eid, pos, ename or ("钥匙商店" if only_keys else "商店"), "gold", ("fixed",), -1, tuple(opts)), has_mdef
 
 
-def _resolve_ce7_target(mid, mname, direction, tower_switches, name_to_mids, playable_set, name_by_mid=None):
+def _parse_rmxp_302_key_shop(all_cmds, init_info, eid, pos, ename):
+    res = _parse_rmxp_302_shop(all_cmds, init_info, {}, {}, eid, pos, ename)
+    return res[0] if res is not None else None
+
+
+def _resolve_ce7_target(mid, mname, direction, tower_switches, name_to_mids, playable_set, name_by_mid=None, use_3d_floors=False):
     def _is_hub_m1():
         if 1 not in playable_set:
             return False
@@ -1318,11 +1525,16 @@ def _resolve_ce7_target(mid, mname, direction, tower_switches, name_to_mids, pla
         m1_name = name_by_mid.get(1, "")
         if m1_name.startswith(("00", "OO")):
             return True
-        return FLOOR_COLON_RE.match(m1_name) is None and FLOOR_V1_RE.match(m1_name) is None
+        return (
+            FLOOR_COLON_RE.match(m1_name) is None
+            and FLOOR_V1_RE.match(m1_name) is None
+            and (not use_3d_floors or FLOOR_3D_RE.match(m1_name) is None)
+        )
 
     candidates = []
     colon_m = FLOOR_COLON_RE.match(mname)
     v1_m = FLOOR_V1_RE.match(mname) if colon_m is None else None
+    m3_m = FLOOR_3D_RE.match(mname) if (use_3d_floors and colon_m is None and v1_m is None) else None
     if colon_m is not None:
         t_id, fl = colon_m.group(1), int(colon_m.group(2))
         nxt = fl + direction
@@ -1358,12 +1570,24 @@ def _resolve_ce7_target(mid, mname, direction, tower_switches, name_to_mids, pla
                 candidates.extend(name_to_mids.get(f"{t_id}001", ()))
             else:
                 candidates.extend(name_to_mids.get(f"{t_id}{num + direction:03d}", ()))
+    elif m3_m is not None:
+        t_id, fl = m3_m.group(1), int(m3_m.group(2))
+        nxt = fl + direction
+        if nxt == 0:
+            candidates.extend(name_to_mids.get("00", ()))
+            candidates.extend(name_to_mids.get(f"{t_id}00", ()))
+            if _is_hub_m1():
+                candidates.append(1)
+        else:
+            candidates.extend(name_to_mids.get(f"{t_id}{nxt:02d}", ()))
     elif mid == 1 or mname.startswith(("00", "OO")):
         t_ids = list(tower_switches) or ["1"]
         for t_id in t_ids:
             if direction > 0:
                 candidates.extend(name_to_mids.get(f"{t_id}:1", ()))
                 candidates.extend(name_to_mids.get(f"{t_id}001", ()))
+                if use_3d_floors:
+                    candidates.extend(name_to_mids.get(f"{t_id}01", ()))
             else:
                 candidates.extend(name_to_mids.get(f"{t_id}:-1", ()))
                 candidates.extend(name_to_mids.get(f"{t_id}-01", ()))
@@ -1575,10 +1799,35 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 if any(c.code for c in getattr(pages[0], "list", ()) or ()):
                     raise UnsupportedTowerError("Tower contains autonomous moving events")
 
-    init_info = _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set)
+    has_green_door_v5 = False
+    has_iron_door_v4 = False
+    for mid in playable_mids:
+        mobj = loaded_maps.get(mid)
+        if mobj is None or not hasattr(mobj, "events"):
+            continue
+        for ev in mobj.events.values():
+            if string(getattr(ev, "name", "")).strip() == "绿门":
+                has_green_door_v5 = True
+            pages = getattr(ev, "pages", ()) or ()
+            acmds = [c for pg in pages for c in (getattr(pg, "list", ()) or ()) if c.code]
+            if any(c.code == 117 and c.parameters == [4] for c in acmds):
+                for c in acmds:
+                    if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:4] == [5, 5, 0, 0]:
+                        if c.parameters[4] == 5:
+                            has_green_door_v5 = True
+                        elif c.parameters[4] == 4:
+                            has_iron_door_v4 = True
+
+    ce4_key_map = _ce4_key_item_map(ce_list, allow_color3=(has_iron_door_v4 and not has_green_door_v5))
+    init_info = _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set, ce4_key_map=ce4_key_map)
     vars_init = init_info["vars"]
     sw_state = init_info["sw_state"]
     hp_table, stat_table = _parse_ce_tables(ce_list, vars_init)
+    ce9_effects = _parse_ce9_consumable_effects(ce_list, items, vars_init)
+    use_3d_floors = sum(
+        1 for mi in minfos.values()
+        if mi is not None and FLOOR_3D_RE.match(string(getattr(mi, "name", "")).strip())
+    ) >= 2
 
     name_by_mid = {mid: string(getattr(minfos[mid], "name", "")).strip() for mid in playable_mids}
     name_to_mids = {}
@@ -1744,7 +1993,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
                         for c in all_cmds
                     )
                     dst_mid = _resolve_ce7_target(
-                        mid, mname, direction, tw_sw, name_to_mids, playable_set, name_by_mid=name_by_mid
+                        mid, mname, direction, tw_sw, name_to_mids, playable_set,
+                        name_by_mid=name_by_mid, use_3d_floors=use_3d_floors,
                     )
                     if dst_mid is not None and dst_mid in loaded_maps:
                         landing_xy = _pick_ce7_landing(dst_mid, loaded_maps[dst_mid], direction, use_alt, cells)
@@ -2015,13 +2265,17 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     fl_num = _extract_floor_number(mname)
                     parsed_shop = _build_ce14_shop(ce14_spec, fl_num, vars_init, _get_counter, eid, pos, ename)
                 if parsed_shop is None and (102 in codes_present and 125 in codes_present):
-                    res = _parse_hand_gold_shop(pages, vars_init, init_info, _get_counter, eid, pos, ename)
+                    res = _parse_hand_gold_shop(pages, vars_init, init_info, _get_counter, eid, pos, ename, ce4_key_map=ce4_key_map)
                     if res is not None:
                         parsed_shop, shop_has_mdef = res
                         if shop_has_mdef:
                             has_mdef_gem = True
                 if parsed_shop is None and (302 in codes_present):
-                    parsed_shop = _parse_rmxp_302_key_shop(all_cmds, init_info, eid, pos, ename)
+                    res302 = _parse_rmxp_302_shop(all_cmds, init_info, ce4_key_map, ce9_effects, eid, pos, ename)
+                    if res302 is not None:
+                        parsed_shop, shop_has_mdef = res302
+                        if shop_has_mdef:
+                            has_mdef_gem = True
                 if parsed_shop is not None:
                     shops.append(parsed_shop)
                     occupied_coords.add(pos)
@@ -2035,11 +2289,11 @@ def load_rmxp_7630(game_dir, objective="auto"):
             for kind, iid, qty in item_grants:
                 if kind != "item":
                     continue
-                iname = init_info["item_names"].get(iid, "")
-                if iname in KEY_COLOR_MAP:
-                    granted_keys.append((KEY_COLOR_MAP[iname], qty))
+                c_i = _item_key_color(iid, init_info["item_names"], ce4_key_map)
+                if c_i is not None:
+                    granted_keys.append((c_i, qty))
                 else:
-                    non_key_items.append((iid, iname))
+                    non_key_items.append((iid, init_info["item_names"].get(iid, "")))
             if granted_keys:
                 # Emit first key grant (for standard single-key pickups qty is sum if same color)
                 c0, q0 = granted_keys[0][0], sum(q for c_idx, q in granted_keys if c_idx == granted_keys[0][0])
