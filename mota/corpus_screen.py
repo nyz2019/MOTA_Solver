@@ -64,7 +64,7 @@ SPATIAL_OR_HIGH_TOOLS = (
 )
 SCRATCH_MAP_KEYWORDS = ("开始地图", "魔塔样板", "空白地图", "素材", "备用", "复制", "测试", "样板")
 STANDARD_SWITCHES = frozenset({2, 9, 10, 46})
-MONSTER_NAME_RE = re.compile(r"^怪物(\d+)$")
+MONSTER_NAME_RE = re.compile(r"^怪物(\d+)(?:[A-Za-z_][A-Za-z0-9_]*)?$")
 FLOOR_COLON_RE = re.compile(r"^(\d+)\s*[:：]\s*(-?\d+)$")
 FLOOR_V1_RE = re.compile(r"^(\d)([0-9-])(\d{2})$")
 RAND_CALL_RE = re.compile(r"(?<![A-Za-z0-9_])rand\s*\(")

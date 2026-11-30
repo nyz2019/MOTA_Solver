@@ -1152,7 +1152,7 @@ class TowerAnalysis:
     def is_unlocking(self, done, visited_groups, contact_mask, idx):
         """True if resolving event idx can expand visited cells or reveal contacts."""
         bit = 1 << idx
-        if bit & (self.tower.sentries | self.toll_mask):
+        if bit & (self.tower.sentries | self.toll_mask | self.prereq_sources):
             return True
         g = self.event_group[idx]
         if g < 0:
@@ -4066,6 +4066,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         run_logs.append(run)
 
     # Stage 1: Multi-regime 100% free-door portfolio (~60% of budget)
+    key_scarce = False
     if analysis.has_shops:
         short_large_shop = seconds <= 25.0 and analysis.total_work > 100
         has_hp_exchange = any(
@@ -4291,6 +4292,47 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             "near_req": (c_near.state.done & prog_mask).bit_count() if c_near else 0,
             "near_hp": c_near.state.hp if c_near else None,
         }, choke_diag)
+    if (
+        best is None
+        and total_expanded > 0
+        and not analysis.has_shops
+        and not analysis.is_full_clear
+        and key_scarce
+        and perf_counter() < fallback_end
+    ):
+        now = perf_counter()
+        sm_deadline = min(fallback_end, now + (fallback_end - now) * 0.78)
+        sm_width = min(max(width, 150), 160)
+        sm_heur = _smooth_stat_priority(analysis, atk_mult=1.20, def_mult=0.90, key_weight=0.35)
+        sm_diag = new_diagnostics()
+        sol, near, expanded = bucketed_beam_search(
+            tower,
+            analysis,
+            sm_width,
+            all_doors,
+            sm_heur,
+            deadline=sm_deadline,
+            enable_macros=enable_macros,
+            lazy_hp=True,
+            diagnostics=sm_diag,
+        )
+        total_expanded += expanded
+        if sol is not None:
+            best = sol
+            best_heur = sm_heur
+        best_near, best_near_key, best_near_heur = _update_near(
+            tower, analysis, near, best_near, best_near_key, best_near_heur or sm_heur, best_near_heur, req_complete_nears
+        )
+        prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
+        log_run({
+            "run": "free_smooth_fallback",
+            "seconds": round(perf_counter() - now, 2),
+            "width": sm_width,
+            "expanded": expanded,
+            "exit_hp": sol.state.hp if sol is not None else None,
+            "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+            "near_hp": near.state.hp if near else None,
+        }, sm_diag)
     if best is None and perf_counter() < fallback_end:
         now = perf_counter()
         if analysis.has_shops:

@@ -692,6 +692,26 @@ class StaticTriageTests(unittest.TestCase):
         fin, _, minimum = nm_ir.verify_records(nm_ir.unpack_route(sol))
         self.assertEqual((fin.hp, fin.defense, minimum), (16, 20, 16))
 
+    def test_open_room_prereq_monster_not_pruned_by_is_unlocking(self):
+        # Prereq monster in a dead-end alcove has no unvisited cells or hidden contacts behind it,
+        # yet must remain unlocking so beam search does not prune it before opening the prereq gate.
+        m1 = _monster(1, _at(1, 1), attack=1, defense=0)
+        gate = EventIR(2, _at(2), "talk", None, "机关墙")
+        goal = EventIR(3, _at(3), "goal", False, "终点")
+        cells = {_at(0), _at(1), _at(2), _at(3), _at(1, 1)}
+        ir = StaticTowerIR(
+            "prereq_alcove", cells, {}, [m1, gate, goal],
+            IRState(_at(0), 100, 5, 0, 0, 0, 0, (0, 0, 0, 0), 0),
+            _at(3), _at(99), event_prereqs={_at(2): (_at(1, 1),)},
+        )
+        analysis = static_solver.TowerAnalysis(ir)
+        vis, raw_contacts, _ = analysis.init_reach(0, _at(0))
+        self.assertTrue(analysis.is_unlocking(0, vis, raw_contacts, 0))
+        sol, meta = static_solver.solve_tower(ir, seconds=2.0, width=50)
+        self.assertIsNotNone(sol, meta)
+        final, _, min_hp = ir.verify_records(ir.unpack_route(sol), require_economy=True)
+        self.assertEqual((final.hp, min_hp), (99, 99))
+
 
 @unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
 class CorpusTriageTests(unittest.TestCase):
@@ -1009,6 +1029,148 @@ class CorpusTriageTests(unittest.TestCase):
         self.assertEqual(audit["ignored_equip_items"], 2)
         self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
         self.assertFalse(any(e.kind == "equip" for e in ir.events))
+
+    def _p3_gate(self, x, *, vid=0, kval=0, sw1=0, sw2=0, cmds1=None, name="暗墙?"):
+        def _cond(*, v=0, kv=0, s1=0, s2=0, ss=None):
+            return SimpleNamespace(
+                switch1_valid=bool(s1), switch2_valid=bool(s2), variable_valid=bool(v),
+                self_switch_valid=bool(ss), switch1_id=s1 or 1, switch2_id=s2 or 1,
+                variable_id=v, variable_value=kv, self_switch_ch=ss or "A",
+            )
+
+        p0 = SimpleNamespace(
+            condition=_cond(), graphic=SimpleNamespace(tile_id=0, character_name="wall"),
+            trigger=0, through=False, list=[_cmd(0)],
+        )
+        p1 = SimpleNamespace(
+            condition=_cond(v=vid, kv=kval, s1=sw1, s2=sw2),
+            graphic=SimpleNamespace(tile_id=0, character_name="wall"),
+            trigger=4, through=False, list=list(cmds1 or [_cmd(117, 13), _cmd(0)]),
+        )
+        p2 = SimpleNamespace(
+            condition=_cond(ss="A"), graphic=SimpleNamespace(tile_id=0, character_name=""),
+            trigger=0, through=False, list=[_cmd(0)],
+        )
+        return SimpleNamespace(id=x, name=name, x=x, y=0, pages=[p0, p1, p2])
+
+    def test_boss_suffix_monster_names_parsed_and_feed_var_gates(self):
+        boss_mon = _event(1, _cmd(117, 1), _cmd(122, 140, 140, 1, 0, 1), _cmd(117, 13), name="怪物001B")
+        gate = self._p3_gate(2, vid=140, kval=1)
+        goal = _event(3, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        db = _rmxp_fixture(floor=[boss_mon, gate, goal], common={1: [_cmd(0)]})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        mon_idx = ir.event_at[(4, 1, 0)]
+        gate_idx = ir.event_at[(4, 2, 0)]
+        self.assertEqual(ir.events[mon_idx].kind, "monster")
+        self.assertEqual(audit["var_gates_parsed"], 1)
+        self.assertEqual(ir.event_prereqs[gate_idx], 1 << mon_idx)
+        sol, meta = static_solver.solve_tower(ir, seconds=2, width=50)
+        self.assertIsNotNone(sol, meta)
+        final, _, _ = ir.verify_records(ir.unpack_route(sol), require_economy=True)
+        self.assertGreaterEqual(final.hp, 1)
+
+    def test_multipage_ungated_dark_wall_opens_while_gated_stays_blocked(self):
+        ce4 = [
+            _cmd(355, "$game_variables[5]=0"),
+            _cmd(111, 1, 5, 0, 0, 0),
+            _cmd(117, 13, indent=1),
+            _cmd(412),
+        ]
+        free_3p = self._p3_gate(1, cmds1=[_cmd(117, 4), _cmd(0)], name="暗墙?")
+        gated_3p = self._p3_gate(2, sw2=77, cmds1=[_cmd(117, 4), _cmd(0)], name="暗墙?")
+        goal = _event(3, _cmd(117, 1), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[free_3p, gated_3p, goal], common={1: [_cmd(0)], 4: ce4})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["pure_dark_walls_opened"], 1)
+        self.assertIn((4, 1, 0), ir.cells)
+        self.assertNotIn((4, 2, 0), ir.cells)
+
+    def test_per_map_reused_var_gate_and_template_v115_reset(self):
+        m4_a = _event(1, _cmd(117, 1), _cmd(122, 115, 115, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        m4_b = _event(2, _cmd(117, 1), _cmd(122, 115, 115, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        gate4 = self._p3_gate(3, vid=115, kval=2, cmds1=[_cmd(117, 13), _cmd(122, 115, 115, 0, 0, 0), _cmd(0)])
+        mon_p1_var = _event(4, _cmd(117, 1), _cmd(117, 13), name="怪物001")
+        mon_p1_var.pages.append(SimpleNamespace(
+            list=[_cmd(122, 151, 151, 1, 0, 1), _cmd(0)], move_type=0, trigger=0, through=False,
+            graphic=SimpleNamespace(tile_id=0, character_name=b""),
+            condition=SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                      variable_valid=False, self_switch_valid=True, self_switch_ch="A"),
+        ))
+        gate_tpl = self._p3_gate(5, vid=151, kval=1, cmds1=[_cmd(117, 13), _cmd(122, 115, 115, 0, 0, 0), _cmd(0)])
+        portal = _event(6, _cmd(201, 0, 5, 0, 0), name="上楼")
+
+        m5_a = _event(1, _cmd(117, 1), _cmd(122, 115, 115, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        gate5 = self._p3_gate(2, vid=115, kval=1, cmds1=[_cmd(117, 13), _cmd(122, 115, 115, 0, 0, 0), _cmd(0)])
+        goal5 = _event(3, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+
+        db = _rmxp_fixture(
+            floor=[m4_a, m4_b, gate4, mon_p1_var, gate_tpl, portal],
+            top=[m5_a, gate5, goal5],
+            common={1: [_cmd(0)]},
+        )
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["var_gates_parsed"], 3)
+        self.assertEqual(
+            ir.event_prereqs[ir.event_at[(4, 3, 0)]],
+            (1 << ir.event_at[(4, 1, 0)]) | (1 << ir.event_at[(4, 2, 0)]),
+        )
+        self.assertEqual(ir.event_prereqs[ir.event_at[(4, 5, 0)]], 1 << ir.event_at[(4, 4, 0)])
+        self.assertEqual(ir.event_prereqs[ir.event_at[(5, 2, 0)]], 1 << ir.event_at[(5, 1, 0)])
+
+    def test_switch_gated_barrier_from_monster_or_door_prereq(self):
+        mon = _event(1, _cmd(117, 1), _cmd(121, 60, 60, 0), _cmd(117, 13), name="怪物001")
+        door = _event(2, _cmd(121, 61, 61, 0), _cmd(117, 13), name="红门")
+        dw_setter = _event(3, _cmd(121, 62, 62, 0), _cmd(117, 13), name="暗墙")
+        gate_mon = self._p3_gate(4, sw1=60)
+        gate_door = self._p3_gate(5, sw1=61)
+        gate_dw = self._p3_gate(6, sw1=62, name="被墙锁住的门")
+        goal = _event(7, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        db = _rmxp_fixture(
+            floor=[mon, door, dw_setter, gate_mon, gate_door, gate_dw, goal],
+            common={1: [_cmd(0)]},
+        )
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["switch_gates_parsed"], 2)
+        self.assertEqual(ir.event_prereqs[ir.event_at[(4, 4, 0)]], 1 << ir.event_at[(4, 1, 0)])
+        self.assertEqual(ir.event_prereqs[ir.event_at[(4, 5, 0)]], 1 << ir.event_at[(4, 2, 0)])
+        self.assertNotIn((4, 6, 0), ir.cells)
+
+    def test_ce4_free_dark_wall_with_unconditional_switch_opens_without_unblocking_switch_gate(self):
+        def _p2_wall(x, *cmds, name="暗墙"):
+            ev = _event(x, *cmds, name=name)
+            ev.pages.append(SimpleNamespace(
+                list=[_cmd(0)], move_type=0, trigger=0, through=False,
+                graphic=SimpleNamespace(tile_id=0, character_name=""),
+                condition=SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                          variable_valid=False, self_switch_valid=True,
+                                          self_switch_ch="A"),
+            ))
+            return ev
+
+        ce4 = [
+            _cmd(355, "$game_variables[5]=0"),
+            _cmd(111, 1, 5, 0, 0, 0),
+            _cmd(117, 13, indent=1),
+            _cmd(412),
+        ]
+        open_sw = _p2_wall(1, _cmd(117, 4), _cmd(121, 57, 57, 0))
+        gated_sw = self._p3_gate(2, sw1=57, cmds1=[_cmd(117, 4), _cmd(0)], name="暗墙?")
+        off_sw = _p2_wall(3, _cmd(117, 4), _cmd(121, 58, 58, 1))
+        cond_sw = _p2_wall(4, _cmd(117, 4), _cmd(121, 59, 59, 0, indent=1))
+        goal = _event(5, _cmd(117, 1), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[open_sw, gated_sw, off_sw, cond_sw, goal], common={1: [_cmd(0)], 4: ce4})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["pure_dark_walls_opened"], 1)
+        self.assertEqual(audit["switch_gates_parsed"], 0)
+        self.assertIn((4, 1, 0), ir.cells)
+        self.assertNotIn((4, 2, 0), ir.cells)
+        self.assertNotIn((4, 3, 0), ir.cells)
+        self.assertNotIn((4, 4, 0), ir.cells)
 
 
 if __name__ == "__main__":

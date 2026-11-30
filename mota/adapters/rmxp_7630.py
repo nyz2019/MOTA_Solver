@@ -569,6 +569,18 @@ def _blank_final_page(pages):
     return len(pages) > 1 and not _has_graphic(pages[-1]) and not any(c.code for c in pages[-1].list)
 
 
+def _active_initial_page(pages):
+    """Return the unconditionally active RMXP initial page before a blank final page, else None."""
+    if not _blank_final_page(pages) or _has_page_gate(pages[-1]):
+        return None
+    for page in reversed(pages[:-1]):
+        if _has_page_gate(page):
+            return None
+        if not page.condition.self_switch_valid:
+            return page
+    return None
+
+
 def _clears_final_page(cmd, pages):
     if not _blank_final_page(pages):
         return False
@@ -853,11 +865,10 @@ def _parse_paid_toll(pages):
 
 
 def _is_cosmetic_dark_wall(pages):
-    if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
+    active = _active_initial_page(pages)
+    if active is None:
         return False
-    if not _blank_final_page(pages) or len(pages) != 2:
-        return False
-    cmds = [c for c in pages[0].list if c.code]
+    cmds = [c for c in active.list if c.code]
     if any(
         not (_presentation_command(c) or _clears_final_page(c, pages)
              or (c.code == 111 and c.parameters == [0, 9, 0]) or c.code in (115, 411, 412))
@@ -931,25 +942,30 @@ def _is_ce4_free_dark_wall(
 ):
     if not ce4_has_free_zero or ename in ce4_nonzero_names or ename in DOOR_COLOR_MAP:
         return False
-    if not v5_vals:
-        if not (ce4_resets_v5_zero or int(vars_init.get(5, 0)) == 0):
-            return False
-    elif any(v != 0 for v in v5_vals):
-        return False
-    if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
-        return False
-    if not _blank_final_page(pages) or len(pages) != 2:
+    active = _active_initial_page(pages)
+    if active is None:
         return False
     last_cond = pages[-1].condition
     if not (last_cond.self_switch_valid and string(last_cond.self_switch_ch) == "A"):
         return False
-    cmds = [c for c in pages[0].list if c.code]
+    cmds = [c for c in active.list if c.code]
+    active_v5_vals = [
+        c.parameters[4]
+        for c in cmds
+        if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:4] == [5, 5, 0, 0]
+    ]
+    if not active_v5_vals:
+        if not (ce4_resets_v5_zero or int(vars_init.get(5, 0)) == 0):
+            return False
+    elif any(v != 0 for v in active_v5_vals):
+        return False
     if not any(c.code == 117 and c.parameters == [4] for c in cmds):
         return False
     for c in cmds:
         if (
             (c.code == 117 and c.parameters in ([4], [5], [13]))
             or (c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [5, 5, 0, 0, 0])
+            or (c.code == 121 and len(c.parameters) >= 3 and c.parameters[2] == 0 and getattr(c, "indent", 0) == 0)
             or _presentation_command(c)
             or _clears_final_page(c, pages)
             or (c.code == 111 and c.parameters == [0, 9, 0])
@@ -960,15 +976,13 @@ def _is_ce4_free_dark_wall(
     return True
 
 
-def _var_gate_spec(
-    pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init
-):
-    """Return (var_id, threshold) for a 3-page variable-counter barrier, else None."""
-    if len(pages) != 3 or not _blank_final_page(pages):
-        return None
-    pg0, pg1, pg2 = pages
-    if _has_page_gate(pg0) or pg0.condition.self_switch_valid:
-        return None
+def _is_three_page_gate_shell(pages):
+    """Verify standard 3-page gate layout: ungated benign p0, non-self-switch p1, blank p2."""
+    if len(pages) != 3 or not _blank_final_page(pages) or _has_page_gate(pages[-1]):
+        return False
+    pg0, pg1, _ = pages
+    if _has_page_gate(pg0) or pg0.condition.self_switch_valid or pg1.condition.self_switch_valid:
+        return False
     cmds0 = [c for c in (getattr(pg0, "list", ()) or ()) if c.code]
     for c in cmds0:
         if (
@@ -977,19 +991,22 @@ def _var_gate_spec(
             or (c.code == 121 and _standard_switch_command(c))
         ):
             continue
-        return None
-    cond1 = pg1.condition
-    if (
-        not cond1.variable_valid
-        or cond1.switch1_valid
-        or cond1.switch2_valid
-        or cond1.self_switch_valid
-    ):
-        return None
-    vid = int(cond1.variable_id)
-    kval = int(cond1.variable_value)
-    if vid <= 20 or kval <= 0:
-        return None
+        return False
+    return True
+
+
+def _gate_pg1_clears(
+    pages,
+    ename,
+    ce4_has_free_zero,
+    ce4_resets_v5_zero,
+    ce4_nonzero_names,
+    vars_init,
+    *,
+    reset_var_id=None,
+):
+    """Return (clears, resets_self) if gate page 1 cleanly clears to blank page 2."""
+    pg2 = pages[2]
     can_ce4_clear = (
         ce4_has_free_zero
         and ename not in ce4_nonzero_names
@@ -999,41 +1016,119 @@ def _var_gate_spec(
         and string(pg2.condition.self_switch_ch) == "A"
     )
     has_clear = False
-    cmds1 = [c for c in (getattr(pg1, "list", ()) or ()) if c.code]
+    resets_self = False
+    cmds1 = [c for c in (getattr(pages[1], "list", ()) or ()) if c.code]
     for c in cmds1:
         if _clears_final_page(c, pages) or c.code == 214 or (c.code == 117 and c.parameters == [13]):
             has_clear = True
             continue
         if c.code == 117 and c.parameters == [4]:
             if not can_ce4_clear:
-                return None
+                return False, False
             has_clear = True
             continue
         if c.code == 117 and c.parameters == [5]:
             continue
-        if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [vid, vid, 0, 0, 0]:
-            continue
+        if c.code == 122 and len(c.parameters) >= 5:
+            if reset_var_id is not None and c.parameters[:5] == [reset_var_id, reset_var_id, 0, 0, 0]:
+                resets_self = True
+                continue
+            if c.parameters[:5] == [115, 115, 0, 0, 0]:
+                continue
         if _presentation_command(c) or (c.code == 111 and c.parameters == [0, 9, 0]) or c.code in (115, 411, 412):
             continue
+        return False, False
+    return has_clear, resets_self
+
+
+def _var_gate_spec(
+    pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init
+):
+    """Return (var_id, threshold, resets_self) for a 3-page variable-counter barrier, else None."""
+    if not _is_three_page_gate_shell(pages):
         return None
-    if not has_clear:
+    cond1 = pages[1].condition
+    if not cond1.variable_valid or cond1.switch1_valid or cond1.switch2_valid:
         return None
-    return vid, kval
+    vid = int(cond1.variable_id)
+    kval = int(cond1.variable_value)
+    if vid <= 20 or kval <= 0:
+        return None
+    clears, resets_self = _gate_pg1_clears(
+        pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init,
+        reset_var_id=vid,
+    )
+    if not clears:
+        return None
+    return vid, kval, resets_self
+
+
+def _switch_gate_spec(
+    pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init, sw_state
+):
+    """Return required custom switch tuple for a 3-page switch-gated barrier, else None."""
+    if not _is_three_page_gate_shell(pages):
+        return None
+    cond1 = pages[1].condition
+    if cond1.variable_valid or not (cond1.switch1_valid or cond1.switch2_valid):
+        return None
+    req_switches = tuple(dict.fromkeys(
+        int(sw)
+        for valid, sw in ((cond1.switch1_valid, cond1.switch1_id), (cond1.switch2_valid, cond1.switch2_id))
+        if valid
+    ))
+    if not req_switches or any(sw in STANDARD_SWITCHES or sw_state.get(sw, False) for sw in req_switches):
+        return None
+    clears, _ = _gate_pg1_clears(
+        pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init,
+    )
+    if not clears:
+        return None
+    return req_switches
+
+
+def _collect_custom_switch_writes(pages):
+    """Return (uncond_on, impure) sets of non-standard switches written across pages."""
+    uncond_on = set()
+    impure = set()
+    all_cmds = []
+    for pg in pages:
+        for c in getattr(pg, "list", ()) or ():
+            if not c.code:
+                continue
+            all_cmds.append(c)
+            if c.code == 121 and len(c.parameters) >= 3:
+                s0, s1, op = int(c.parameters[0]), int(c.parameters[1]), int(c.parameters[2])
+                for sw in range(s0, s1 + 1):
+                    if sw in STANDARD_SWITCHES:
+                        continue
+                    if op == 0 and getattr(c, "indent", 0) == 0:
+                        uncond_on.add(sw)
+                    else:
+                        impure.add(sw)
+    for block in _join_scripts(all_cmds):
+        for m in SW_ASSIGN_RE.finditer(block):
+            sw = int(m.group(1))
+            if sw not in STANDARD_SWITCHES:
+                impure.add(sw)
+    uncond_on -= impure
+    return uncond_on, impure
 
 
 def _record_non_monster_var_writes(pages, impure_vars):
-    """Record variables (> 20) written by non-monster events, ignoring a var-gate's self-reset."""
+    """Record variables (> 20) written by non-monster events, ignoring gate self/template resets."""
     for idx, pg in enumerate(pages):
-        self_reset_vid = None
+        ignored_resets = set()
         if (
             len(pages) == 3
             and idx == 1
-            and pg.condition.variable_valid
-            and not pg.condition.switch1_valid
-            and not pg.condition.switch2_valid
+            and _blank_final_page(pages)
             and not pg.condition.self_switch_valid
+            and (pg.condition.variable_valid or pg.condition.switch1_valid or pg.condition.switch2_valid)
         ):
-            self_reset_vid = int(pg.condition.variable_id)
+            ignored_resets.add(115)
+            if pg.condition.variable_valid:
+                ignored_resets.add(int(pg.condition.variable_id))
         for c in getattr(pg, "list", ()) or ():
             if c.code == 122 and len(c.parameters) >= 5:
                 v0, v1, op, src, val = (
@@ -1045,7 +1140,7 @@ def _record_non_monster_var_writes(pages, impure_vars):
                 )
                 for vid in range(v0, v1 + 1):
                     if vid > 20:
-                        if vid == self_reset_vid and v0 == v1 and op == 0 and src == 0 and val == 0:
+                        if vid in ignored_resets and v0 == v1 and op == 0 and src == 0 and val == 0:
                             continue
                         impure_vars.add(vid)
 
@@ -1542,6 +1637,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
         "tolls_parsed": 0,
         "pure_dark_walls_opened": 0,
         "var_gates_parsed": 0,
+        "switch_gates_parsed": 0,
         "gold_pickups": 0,
         "ignored_npcs": 0,
         "ignored_passive_items": 0,
@@ -1557,6 +1653,9 @@ def load_rmxp_7630(game_dir, objective="auto"):
     monster_var_incs = defaultdict(list)
     impure_vars = set()
     candidate_var_gates = []
+    impure_switches = set()
+    raw_switch_on_events = []
+    candidate_switch_gates = []
 
     use_alt_stair_global = sw_state.get(34, False)
 
@@ -1598,6 +1697,11 @@ def load_rmxp_7630(game_dir, objective="auto"):
             all_cmds = [c for pg in pages for c in (getattr(pg, "list", ()) or ()) if c.code]
             if not all_cmds:
                 continue
+
+            uncond_sw_on, sw_imp = _collect_custom_switch_writes(pages)
+            impure_switches.update(sw_imp)
+            if uncond_sw_on:
+                raw_switch_on_events.append((eid, pos, uncond_sw_on))
 
             ce_calls = {c.parameters[0] for c in all_cmds if c.code == 117 and c.parameters}
             codes_present = {c.code for c in all_cmds}
@@ -1734,23 +1838,31 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 if is_explicit_end:
                     explicit_boss_monsters.append((floor_order, ev_idx, ev_ir))
                 inc_by_var = {}
-                for c in cmds0:
-                    if c.code == 122 and len(c.parameters) >= 5:
-                        v0, v1, op, src, val_c = (
-                            int(c.parameters[0]),
-                            int(c.parameters[1]),
-                            int(c.parameters[2]),
-                            int(c.parameters[3]),
-                            int(c.parameters[4]),
-                        )
-                        for vid in range(v0, v1 + 1):
-                            if vid > 20:
-                                if v0 == v1 and op == 1 and src == 0 and val_c > 0:
-                                    inc_by_var[vid] = inc_by_var.get(vid, 0) + val_c
-                                else:
-                                    impure_vars.add(vid)
+                for pg in pages:
+                    page_inc = {}
+                    for c in getattr(pg, "list", ()) or ():
+                        if c.code == 122 and len(c.parameters) >= 5:
+                            v0, v1, op, src, val_c = (
+                                int(c.parameters[0]),
+                                int(c.parameters[1]),
+                                int(c.parameters[2]),
+                                int(c.parameters[3]),
+                                int(c.parameters[4]),
+                            )
+                            for vid in range(v0, v1 + 1):
+                                if vid > 20:
+                                    if v0 == v1 and op == 1 and src == 0 and val_c > 0:
+                                        page_inc[vid] = page_inc.get(vid, 0) + val_c
+                                    else:
+                                        impure_vars.add(vid)
+                    for vid, amt in page_inc.items():
+                        if vid in inc_by_var:
+                            impure_vars.add(vid)
+                        else:
+                            inc_by_var[vid] = amt
                 for vid, amt in inc_by_var.items():
-                    monster_var_incs[vid].append((pos, amt))
+                    if vid not in impure_vars:
+                        monster_var_incs[vid].append((pos, amt))
                 continue
 
             # 3. Non-monster explicit ending / goal
@@ -2013,7 +2125,19 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 vars_init,
             )
             if vg_spec is not None:
-                candidate_var_gates.append((eid, pos, ename, vg_spec[0], vg_spec[1]))
+                candidate_var_gates.append((eid, pos, ename, vg_spec[0], vg_spec[1], vg_spec[2]))
+            else:
+                sg_spec = _switch_gate_spec(
+                    pages,
+                    ename,
+                    ce4_has_free_zero,
+                    ce4_resets_v5_zero,
+                    ce4_nonzero_names,
+                    vars_init,
+                    sw_state,
+                )
+                if sg_spec is not None:
+                    candidate_switch_gates.append((eid, pos, ename, sg_spec))
 
             # 8. Remaining ignored shops/NPCs/decorations: remove permanently blocking tiles from cells
             is_shop = is_shop_like or ("商店" in ename)
@@ -2056,14 +2180,26 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 blocked_npc_cells.add(pos)
 
     event_prereqs = {}
-    for eid, pos, ename, vid, kval in candidate_var_gates:
+    var_gate_maps_by_vid = defaultdict(set)
+    for _, pos, _, vid, _, _ in candidate_var_gates:
+        var_gate_maps_by_vid[vid].add(pos[0])
+
+    for eid, pos, ename, vid, kval, resets_self in candidate_var_gates:
         if pos in occupied_coords or vid in impure_vars:
             continue
         incs = monster_var_incs.get(vid, ())
         init_v = int(vars_init.get(vid, 0))
-        if not incs or init_v >= kval or init_v + sum(d for _, d in incs) != kval:
+        req_incs = None
+        if incs and init_v < kval and init_v + sum(d for _, d in incs) == kval:
+            req_incs = incs
+        else:
+            map_incs = [item for item in incs if item[0][0] == pos[0]]
+            other_map_gates = var_gate_maps_by_vid[vid] - {pos[0]}
+            if map_incs and init_v == 0 and sum(d for _, d in map_incs) == kval and (resets_self or not other_map_gates):
+                req_incs = map_incs
+        if not req_incs:
             continue
-        req_positions = tuple(dict.fromkeys(mpos for mpos, _ in incs))
+        req_positions = tuple(dict.fromkeys(mpos for mpos, _ in req_incs))
         if not all(mpos in occupied_coords for mpos in req_positions):
             continue
         events.append(EventIR(eid, pos, "talk", None, ename))
@@ -2072,6 +2208,36 @@ def load_rmxp_7630(game_dir, objective="auto"):
         cells.add(pos)
         event_prereqs[pos] = req_positions
         audit["var_gates_parsed"] += 1
+
+    ev_kind_by_pos = {ev.at: (ev.id, ev.kind) for ev in events}
+    switch_setters_on = defaultdict(list)
+    for eid, pos, uncond_sw_on in raw_switch_on_events:
+        ev_match = ev_kind_by_pos.get(pos)
+        if ev_match is not None and ev_match[0] == eid and ev_match[1] in ("monster", "door"):
+            for sw in uncond_sw_on:
+                switch_setters_on[sw].append(pos)
+        else:
+            impure_switches.update(uncond_sw_on)
+
+    for eid, pos, ename, req_switches in candidate_switch_gates:
+        if pos in occupied_coords:
+            continue
+        if any(
+            sw in impure_switches
+            or sw_state.get(sw, False)
+            or len(dict.fromkeys(switch_setters_on.get(sw, ()))) != 1
+            for sw in req_switches
+        ):
+            continue
+        req_positions = tuple(dict.fromkeys(switch_setters_on[sw][0] for sw in req_switches))
+        if not all(mpos in occupied_coords for mpos in req_positions):
+            continue
+        events.append(EventIR(eid, pos, "talk", None, ename))
+        occupied_coords.add(pos)
+        blocked_npc_cells.discard(pos)
+        cells.add(pos)
+        event_prereqs[pos] = req_positions
+        audit["switch_gates_parsed"] += 1
 
     init_slot_stats = {}
     for raw_slot, (kind, iid) in init_equip_ids.items():
