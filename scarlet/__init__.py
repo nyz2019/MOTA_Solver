@@ -34,6 +34,13 @@ from .rule_learner import (
     fit_mp_and_skill_rules,
 )
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
+from .scarlet_rules import (
+    ScarletCalamityRuleSet,
+    apply_blood_pool_heal,
+    apply_potion_with_overflow,
+    build_crimson_catastrophe_loadout,
+    compute_scarlet_battle_loss,
+)
 from .solver import (
     apply_state_overrides,
     load_hud_observations,

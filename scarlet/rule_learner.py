@@ -1,9 +1,9 @@
 """Automated symbolic rule learner & holdout validator for Chronicle of Scarlet.
 
 Consumes structured `transition_observations.json` collected by a local Windows
-agent (or passive telemetry) and automatically fits/validates candidate formulas
-for:
-- Combat HP loss (ATK, DEF, Shield, Speed, turn order, floor/min-damage rules)
+agent and automatically fits/validates candidate formulas for:
+- Combat HP loss (ATK, DEF, Shield, Speed / ATB turn order, physical resistance,
+  preemptive hits, Crimson physical multiplier, floor/round rules)
 - Post-battle MP recovery (`mp_delta`)
 - Overworld map skill (`Q/W/E`) MP cost and damage/effect patterns
 
@@ -11,8 +11,8 @@ Strict soundness contract:
 - Uses train/holdout split; a candidate formula is promoted to `verified=True`
   ONLY when both training and holdout residuals are identically zero and minimum
   sample counts are met.
-- Any unmatched or under-sampled rule remains `UNKNOWN` with an explicit residual
-  report listing the failing observation IDs.
+- Trait-bearing enemies (e.g. `迅翼追击`, `裂甲打击`) are separated from vanilla
+  baseline fitting so special monster abilities do not corrupt base combat math.
 """
 from __future__ import annotations
 
@@ -20,10 +20,14 @@ from dataclasses import dataclass
 import json
 import math
 from pathlib import Path
-from typing import Any, Callable, Optional
+import re
+from typing import Any, Optional
 
 from .domain import ScarletAction, ScarletState, TransitionResult, WorldSpec
 from .rules import RuleSet
+
+_LEADING_INT_RE = re.compile(r"^\s*(\d+)")
+_HP_PCT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 
 
 @dataclass(frozen=True)
@@ -33,10 +37,18 @@ class CombatCandidate:
     model_id: str
     description: str
     shield_mode: str  # "none" | "per_enemy_hit" | "flat_once"
-    speed_mode: str  # "hero_first" | "speed_initiative" | "speed_ratio_extra_hits"
+    speed_mode: str  # "hero_first" | "speed_initiative" | "speed_ratio_extra_hits" | "atb_strict_before"
     min_damage: int  # 0 or 1
+    damage_round: str = "floor"  # "floor" | "round"
 
-    def predict_hp_loss(self, hero: dict[str, int], enemy: dict[str, int]) -> Optional[int]:
+    def predict_hp_loss(
+        self,
+        hero: dict[str, Any],
+        enemy: dict[str, Any],
+        *,
+        preemptive_hits: int = 0,
+        phys_mult: float = 1.0,
+    ) -> Optional[int]:
         """Predict HP lost by hero against enemy; returns None if hero cannot deal damage."""
         h_atk = int(hero["attack"])
         h_def = int(hero["defense"])
@@ -47,22 +59,33 @@ class CombatCandidate:
         e_atk = int(enemy["attack"])
         e_def = int(enemy["defense"])
         e_spd = int(enemy.get("speed", 0))
+        e_res = float((enemy.get("resistances") or {}).get("physical", 0.0) or 0.0)
 
-        hero_hit = max(self.min_damage, h_atk - e_def) if h_atk > e_def else self.min_damage
+        raw_hit = max(0, h_atk - e_def) * (1.0 - e_res) * phys_mult
+        rounded_hit = math.floor(raw_hit) if self.damage_round == "floor" else round(raw_hit)
+        hero_hit = max(self.min_damage, rounded_hit) if h_atk > e_def else self.min_damage
         if hero_hit <= 0:
             return None
 
-        if self.speed_mode == "speed_ratio_extra_hits" and e_spd > 0:
+        rem_hp = e_hp - max(0, preemptive_hits) * hero_hit
+        if rem_hp <= 0:
+            return 0
+
+        if self.speed_mode == "atb_strict_before":
+            hero_hits_needed = math.ceil(rem_hp / hero_hit)
+            if e_spd <= 0 or h_spd <= 0:
+                enemy_attacks = max(0, hero_hits_needed - 1)
+            else:
+                enemy_attacks = max(0, math.ceil(hero_hits_needed * e_spd / h_spd) - 1)
+        elif self.speed_mode == "speed_ratio_extra_hits" and e_spd > 0:
             hits_per_turn = max(1, h_spd // max(1, e_spd))
-        else:
-            hits_per_turn = 1
-
-        hero_dmg_per_turn = hero_hit * hits_per_turn
-        turns_to_kill = math.ceil(e_hp / hero_dmg_per_turn)
-
-        if self.speed_mode == "speed_initiative" and e_spd > h_spd:
+            turns_to_kill = math.ceil(rem_hp / (hero_hit * hits_per_turn))
+            enemy_attacks = max(0, turns_to_kill - 1)
+        elif self.speed_mode == "speed_initiative" and e_spd > h_spd:
+            turns_to_kill = math.ceil(rem_hp / hero_hit)
             enemy_attacks = turns_to_kill
         else:
+            turns_to_kill = math.ceil(rem_hp / hero_hit)
             enemy_attacks = max(0, turns_to_kill - 1)
 
         raw_enemy_hit = max(0, e_atk - h_def)
@@ -78,17 +101,46 @@ def default_combat_candidates() -> list[CombatCandidate]:
     """Generate the standard grid of interpretable symbolic combat hypotheses."""
     candidates: list[CombatCandidate] = []
     for shield_mode in ("none", "per_enemy_hit", "flat_once"):
-        for speed_mode in ("hero_first", "speed_initiative", "speed_ratio_extra_hits"):
+        for speed_mode in ("hero_first", "speed_initiative", "speed_ratio_extra_hits", "atb_strict_before"):
             for min_damage in (0, 1):
-                cid = f"combat_shd-{shield_mode}_spd-{speed_mode}_min-{min_damage}"
-                desc = (
-                    f"shield={shield_mode}, speed={speed_mode}, min_hero_hit={min_damage}"
-                )
-                candidates.append(CombatCandidate(cid, desc, shield_mode, speed_mode, min_damage))
+                for damage_round in ("floor", "round"):
+                    if speed_mode != "atb_strict_before" and damage_round == "round":
+                        continue
+                    cid = f"combat_shd-{shield_mode}_spd-{speed_mode}_min-{min_damage}_{damage_round}"
+                    desc = (
+                        f"shield={shield_mode}, speed={speed_mode}, "
+                        f"min_hero_hit={min_damage}, round={damage_round}"
+                    )
+                    candidates.append(
+                        CombatCandidate(cid, desc, shield_mode, speed_mode, min_damage, damage_round)
+                    )
     return candidates
 
 
-def _extract_battle_sample(obs: dict[str, Any]) -> Optional[dict[str, Any]]:
+def _infer_loadout_context(raw_bundle: Optional[dict[str, Any]], obs: dict[str, Any]) -> tuple[int, float]:
+    """Infer preemptive_hits and crimson physical multiplier from fixed loadout & observation notes."""
+    preemptive_hits = 0
+    crimson_phys_bonus = 0.0
+    if isinstance(raw_bundle, dict):
+        loadout = raw_bundle.get("fixed_loadout") or {}
+        eqs = loadout.get("equipment_names") or []
+        if any("轻灵便鞋" in str(e) for e in eqs):
+            preemptive_hits = 2
+        weapon = str(loadout.get("weapon_name") or "")
+        if "暴君" in weapon:
+            crimson_phys_bonus = 0.08
+    notes = str(obs.get("effect_notes") or "")
+    is_crimson = "真红" in notes
+    phys_mult = 1.0 + (crimson_phys_bonus if is_crimson else 0.0)
+    return preemptive_hits, phys_mult
+
+
+def _extract_battle_sample(
+    obs: dict[str, Any],
+    *,
+    raw_bundle: Optional[dict[str, Any]] = None,
+    prefer_overlay_damage: bool = True,
+) -> Optional[dict[str, Any]]:
     action = obs.get("action", {})
     if action.get("kind") != "battle":
         return None
@@ -113,11 +165,37 @@ def _extract_battle_sample(obs: dict[str, Any]) -> Optional[dict[str, Any]]:
     except (KeyError, TypeError, ValueError):
         return None
 
+    # Parse exact battle loss: if an explicit integer overlay is present and the note
+    # indicates post-battle auto-pickup (potion/gem), use the overlay as pure combat loss.
+    raw_hp_delta = hp_before - hp_after
+    overlay_raw = str(obs.get("observed_overlay_raw") or "")
+    overlay_match = _LEADING_INT_RE.match(overlay_raw)
+    notes = str(obs.get("effect_notes") or "")
+    has_auto_pickup = ("自动拾取" in notes) or ("拾取" in notes and ("血瓶" in notes or "黄宝石" in notes))
+    if prefer_overlay_damage and overlay_match and has_auto_pickup:
+        actual_hp_loss = int(overlay_match.group(1))
+    else:
+        actual_hp_loss = raw_hp_delta
+
+    # Handle damaged enemies where overlay mentions percentage HP (e.g. "目标生命显示54%")
+    effective_enemy = dict(enemy)
+    pct_match = _HP_PCT_RE.search(overlay_raw)
+    if pct_match and "hp" in effective_enemy and effective_enemy["hp"] is not None:
+        pct = float(pct_match.group(1))
+        if 0.0 < pct < 100.0:
+            effective_enemy["hp"] = max(1, round(int(effective_enemy["hp"]) * pct / 100.0))
+
+    preemptive_hits, phys_mult = _infer_loadout_context(raw_bundle, obs)
+    traits = list(enemy.get("traits") or [])
+
     return {
         "observation_id": obs.get("observation_id", "unknown"),
         "hero": hero,
-        "enemy": enemy,
-        "actual_hp_loss": hp_before - hp_after,
+        "enemy": effective_enemy,
+        "traits": traits,
+        "preemptive_hits": preemptive_hits,
+        "phys_mult": phys_mult,
+        "actual_hp_loss": actual_hp_loss,
         "mp_delta": mp_delta,
     }
 
@@ -127,7 +205,12 @@ def _eval_candidate(candidate: CombatCandidate, samples: list[dict[str, Any]]) -
     abs_errors: list[int] = []
     mismatches: list[dict[str, Any]] = []
     for s in samples:
-        pred = candidate.predict_hp_loss(s["hero"], s["enemy"])
+        pred = candidate.predict_hp_loss(
+            s["hero"],
+            s["enemy"],
+            preemptive_hits=s["preemptive_hits"],
+            phys_mult=s["phys_mult"],
+        )
         actual = s["actual_hp_loss"]
         if pred == actual:
             exact += 1
@@ -154,17 +237,27 @@ def _eval_candidate(candidate: CombatCandidate, samples: list[dict[str, Any]]) -
 def fit_combat_rules(
     observations: list[dict[str, Any]],
     *,
+    raw_bundle: Optional[dict[str, Any]] = None,
     holdout_ratio: float = 0.25,
     min_total_samples: int = 4,
+    vanilla_only: bool = True,
     candidates: Optional[list[CombatCandidate]] = None,
 ) -> dict[str, Any]:
     """Fit symbolic combat formulas on battle observations with strict holdout validation."""
-    samples = [s for obs in observations if (s := _extract_battle_sample(obs)) is not None]
+    all_samples = [
+        s
+        for obs in observations
+        if (s := _extract_battle_sample(obs, raw_bundle=raw_bundle)) is not None
+    ]
+    trait_samples = [s for s in all_samples if s["traits"]]
+    samples = [s for s in all_samples if not s["traits"]] if vanilla_only else all_samples
+
     if len(samples) < min_total_samples:
         return {
             "status": "INSUFFICIENT_SAMPLES",
             "verified": False,
             "sample_count": len(samples),
+            "trait_sample_count": len(trait_samples),
             "min_required": min_total_samples,
             "best_candidate": None,
             "leaderboard": [],
@@ -209,6 +302,8 @@ def fit_combat_rules(
         "status": "VERIFIED" if best["verified"] else "UNVERIFIED_RESIDUALS",
         "verified": bool(best["verified"]),
         "sample_count": len(samples),
+        "trait_sample_count": len(trait_samples),
+        "excluded_trait_enemies": sorted({s["enemy"].get("name", "?") for s in trait_samples}),
         "train_count": len(train_samples),
         "holdout_count": len(holdout_samples),
         "verified_model_ids": verified_models,
@@ -266,11 +361,12 @@ def analyze_observation_file(path: str | Path) -> dict[str, Any]:
     """Load a `transition_observations.json` bundle and run full automated rule fitting."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     observations = raw.get("observations", raw) if isinstance(raw, dict) else raw
-    combat = fit_combat_rules(observations)
+    combat = fit_combat_rules(observations, raw_bundle=raw if isinstance(raw, dict) else None)
     mp_and_skills = fit_mp_and_skill_rules(observations)
     combat_serializable = {k: v for k, v in combat.items() if k != "best_candidate_obj"}
     return {
         "total_observations": len(observations),
+        "stage_name": raw.get("stage_name") if isinstance(raw, dict) else None,
         "combat_fit": combat_serializable,
         "mp_and_skills": mp_and_skills,
     }
@@ -279,14 +375,23 @@ def analyze_observation_file(path: str | Path) -> dict[str, Any]:
 class FittedCombatRuleSet(RuleSet):
     """Pluggable RuleSet wrapping a holdout-verified CombatCandidate."""
 
-    def __init__(self, candidate: CombatCandidate, *, verified: bool = True):
+    def __init__(
+        self,
+        candidate: CombatCandidate,
+        *,
+        preemptive_hits: int = 0,
+        crimson_phys_bonus: float = 0.0,
+        verified: bool = True,
+    ):
         self.candidate = candidate
+        self.preemptive_hits = preemptive_hits
+        self.crimson_phys_bonus = crimson_phys_bonus
         self.ruleset_id = f"fitted:{candidate.model_id}"
         self.verified = verified
         self.model_scope = f"holdout-verified combat formula ({candidate.description})"
         self.proof_assumptions = (
-            "combat formula matched 100% of train and holdout observations",
-            "unobserved map/skill mechanics still return UNKNOWN",
+            "combat formula matched 100% of train and holdout vanilla observations",
+            "unobserved monster traits and map/skill mechanics still return UNKNOWN",
         )
 
     def enumerate_actions(self, world: WorldSpec, state: ScarletState) -> list[ScarletAction]:
@@ -298,15 +403,29 @@ class FittedCombatRuleSet(RuleSet):
         enemy: dict[str, Any],
         options: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
+        if enemy.get("traits"):
+            return {
+                "status": "UNKNOWN",
+                "reason": f"unverified monster traits: {enemy['traits']}",
+                "ruleset_id": self.ruleset_id,
+            }
         if state.attack.effective is None or state.defense.effective is None:
             return {"status": "UNKNOWN", "reason": "missing hero effective attack/defense"}
+        opts = options or {}
+        is_crimson = bool(opts.get("crimson", dict(state.flags).get("crimson", False)))
+        phys_mult = 1.0 + (self.crimson_phys_bonus if is_crimson else 0.0)
         hero = {
             "attack": state.attack.effective,
             "defense": state.defense.effective,
             "shield": state.shield.effective or 0,
             "speed": state.speed.effective or 1,
         }
-        loss = self.candidate.predict_hp_loss(hero, enemy)
+        loss = self.candidate.predict_hp_loss(
+            hero,
+            enemy,
+            preemptive_hits=int(opts.get("preemptive_hits", self.preemptive_hits)),
+            phys_mult=phys_mult,
+        )
         if loss is None:
             return {"status": "BLOCKED", "hp_loss": None, "reason": "cannot damage enemy"}
         return {
@@ -317,7 +436,6 @@ class FittedCombatRuleSet(RuleSet):
         }
 
     def step(self, world: WorldSpec, state: ScarletState, action: ScarletAction) -> TransitionResult:
-        # Non-combat/map transitions remain UNKNOWN until map-level rules are also fitted.
         return TransitionResult(
             status="UNKNOWN",
             next_state=state,

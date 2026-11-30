@@ -442,7 +442,7 @@ def test_rule_learner_holdout_verification_and_rejection(tmp_path):
     report = analyze_observation_file(obs_file)
     assert report["combat_fit"]["status"] == "VERIFIED"
     assert report["combat_fit"]["verified"] is True
-    assert "combat_shd-per_enemy_hit_spd-speed_initiative_min-0" in report["combat_fit"]["verified_model_ids"]
+    assert "combat_shd-per_enemy_hit_spd-speed_initiative_min-0_floor" in report["combat_fit"]["verified_model_ids"]
     assert report["mp_and_skills"]["post_battle_mp_recovery"]["constant_verified"] is True
     assert report["mp_and_skills"]["post_battle_mp_recovery"]["value"] == 1
     assert report["mp_and_skills"]["map_skills"]["W"]["observed_mp_costs"] == [1]
@@ -496,4 +496,106 @@ def test_vision_hud_surface_classifier_and_crops():
         for row in rows[::9]:
             pred = classify_hud_surface(saves_root / row["source_ref"])
             assert pred["hud_visual_variant"] == row["hud_visual_variant"], row["source_ref"]
+
+
+def test_verified_crimson_catastrophe_combat_and_blood_pool():
+    from scarlet.domain import AuxGauge, EventSpec, EventState, Location, ResourceBar, ScarletState, WorldSpec
+    from scarlet.scarlet_rules import (
+        ScarletCalamityRuleSet,
+        apply_blood_pool_heal,
+        apply_potion_with_overflow,
+        build_crimson_catastrophe_loadout,
+        compute_scarlet_battle_loss,
+    )
+
+    # Exact 0-error parity against all 5 empirical vanilla Stone Slime observations (build 21255699)
+    assert compute_scarlet_battle_loss(hero_atk=113, hero_def=72, hero_shield=192, hero_speed=33, enemy_hp=1150, enemy_atk=148, enemy_def=79, enemy_speed=25, enemy_phys_res=0.01) == 1632
+    assert compute_scarlet_battle_loss(hero_atk=115, hero_def=72, hero_shield=204, hero_speed=33, enemy_hp=1150, enemy_atk=148, enemy_def=79, enemy_speed=25, enemy_phys_res=0.01) == 1544
+    assert compute_scarlet_battle_loss(hero_atk=120, hero_def=72, hero_shield=192, hero_speed=33, enemy_hp=round(1150 * 0.54), enemy_atk=148, enemy_def=79, enemy_speed=25, enemy_phys_res=0.01, crimson=True) == 492
+    assert compute_scarlet_battle_loss(hero_atk=123, hero_def=72, hero_shield=204, hero_speed=33, enemy_hp=round(1150 * 0.73), enemy_atk=148, enemy_def=79, enemy_speed=25, enemy_phys_res=0.01, crimson=True) == 708
+    assert compute_scarlet_battle_loss(hero_atk=120, hero_def=72, hero_shield=192, hero_speed=33, enemy_hp=round(1150 * 0.13), enemy_atk=148, enemy_def=79, enemy_speed=25, enemy_phys_res=0.01, crimson=True) == 0
+
+    # End-to-end exact solver test with ScarletCalamityRuleSet: pick up +2 ATK/+12 SHD gems before Stone Slime saves 88 HP
+    loadout = build_crimson_catastrophe_loadout()
+    assert loadout.fixed_for_run is True
+    assert loadout.weapon_id == "暴君"
+
+    rules = ScarletCalamityRuleSet(ether_drain_aura=True)
+    slime = {"name": "石蕊蒂姆", "hp": 1150, "attack": 148, "defense": 79, "speed": 25, "resistances": {"physical": 0.01}, "traits": []}
+    s0 = ScarletState(
+        ruleset_id=rules.ruleset_id,
+        location=Location("tower_2f", "S"),
+        hp=ResourceBar(9700, 9700, "health"),
+        second_bar=ResourceBar(9, 13, "mp"),
+        aux_gauge=AuxGauge(0, 0.0, "blood_pool"),
+        attack=StatTriple(113),
+        defense=StatTriple(72),
+        shield=StatTriple(192),
+        speed=StatTriple(33),
+        key_a=1,
+        key_b=0,
+        key_c=0,
+        loadout=loadout,
+        events=(
+            EventState("gem_cache", True, False, "available", "G"),
+            EventState("slime_1", True, False, "available", "M"),
+        ),
+        completeness="fully_known_for_ruleset",
+    )
+    world = WorldSpec(
+        world_id="calamity_2f_micro",
+        ruleset_id=rules.ruleset_id,
+        region_id="tower_2f",
+        vertices=("S", "G", "M", "X"),
+        edges=(("S", "G"), ("G", "S"), ("S", "M"), ("M", "X")),
+        goal_vertex="X",
+        event_specs=(
+            EventSpec("gem_cache", "tower_2f", "G", "pickup", priority=10, once=True, effect=(("atk_delta", 2), ("shield_delta", 12))),
+            EventSpec("slime_1", "tower_2f", "M", "battle", priority=10, once=True, effect=tuple(sorted(slime.items()))),
+        ),
+        initial_state=s0,
+    )
+    plan = solve_exact(world, rules, objective="min_hp_then_steps")
+    assert plan.status == "OPTIMAL"
+    assert plan.path == ("S", "G", "S", "M", "X")
+    assert plan.cumulative_cost == (1544, 4)
+    assert plan.final_state.second_bar.current == 9  # ether_drain_aura cancels MP recovery
+
+    # Trait enemy must return UNKNOWN, never guessed
+    unk = rules.preview_battle(s0, {"name": "高塔魔蝠", "hp": 990, "attack": 185, "defense": 91, "speed": 41, "traits": ["迅翼追击"]})
+    assert unk["status"] == "UNKNOWN"
+
+    # Blood pool overflow & 1:1 R-key heal
+    s_near = apply_potion_with_overflow(
+        ScarletState(ruleset_id=rules.ruleset_id, location=Location("r", "S"), hp=ResourceBar(9675, 9700, "health")),
+        3150,
+    )
+    assert s_near.hp.current == 9700
+    assert s_near.aux_gauge.value == 3125
+    s_hurt = ScarletState(
+        ruleset_id=rules.ruleset_id,
+        location=Location("r", "S"),
+        hp=ResourceBar(9426, 9700, "health"),
+        aux_gauge=AuxGauge(3125, 32.22, "blood_pool"),
+    )
+    s_healed = apply_blood_pool_heal(s_hurt)
+    assert s_healed.hp.current == 9700
+    assert s_healed.aux_gauge.value == 3125 - 274
+
+
+def test_optional_external_local_handoff_verification():
+    """If local_handoff observations exist outside the repo, verify automated rule_learner achieves 100% holdout accuracy."""
+    from scarlet.rule_learner import analyze_observation_file
+
+    obs_path = Path("/home/antigravity/scarlet_game/local_handoff/handoff_out/transition_observations.json")
+    if not obs_path.is_file():
+        pytest.skip("External local_handoff bundle not mounted")
+    report = analyze_observation_file(obs_path)
+    assert report["stage_name"] == "绯染灾变"
+    assert report["combat_fit"]["status"] == "VERIFIED"
+    assert report["combat_fit"]["verified"] is True
+    assert report["combat_fit"]["best_candidate"]["train"]["max_abs_error"] == 0
+    assert report["combat_fit"]["best_candidate"]["holdout"]["max_abs_error"] == 0
+    assert report["mp_and_skills"]["post_battle_mp_recovery"]["value"] == 0
+
 
