@@ -599,3 +599,75 @@ def test_optional_external_local_handoff_verification():
     assert report["mp_and_skills"]["post_battle_mp_recovery"]["value"] == 0
 
 
+def test_cradle_ruleset_verified_formulas():
+    from scarlet.cradle_rules import (
+        CradleRuleSet,
+        build_cradle_loadout,
+        compute_blood_slash,
+        compute_swift_wing_battle_loss,
+    )
+    from scarlet.domain import Location, ResourceBar, ScarletState
+
+    loadout = build_cradle_loadout()
+    assert loadout.weapon_id == "腐朽树枝"
+    assert loadout.skill_for_slot("Q").name == "血嗜斩"
+
+    # Verified 【迅翼追击】 20% formula across 3 distinct DEF/SHD configs (build 21255699)
+    assert compute_swift_wing_battle_loss(hero_atk=7, hero_def=6, hero_shield=3, hero_speed=5, enemy_hp=50, enemy_atk=25, enemy_def=4, enemy_speed=7, extra_ratio=0.20) == 521
+    assert compute_swift_wing_battle_loss(hero_atk=7, hero_def=6, hero_shield=6, hero_speed=5, enemy_hp=50, enemy_atk=25, enemy_def=4, enemy_speed=7, extra_ratio=0.20) == 518
+    assert compute_swift_wing_battle_loss(hero_atk=7, hero_def=7, hero_shield=9, hero_speed=5, enemy_hp=50, enemy_atk=25, enemy_def=4, enemy_speed=7, extra_ratio=0.20) == 488
+
+    # Verified Q 【血嗜斩】 dual-state (【威压】 > 50% HP vs <= 50% HP)
+    rules = CradleRuleSet()
+    s0 = ScarletState(
+        ruleset_id=rules.ruleset_id,
+        location=Location("ruin_upper", "S"),
+        hp=ResourceBar(1100, 1100, "health"),
+        second_bar=ResourceBar(10, 10, "mp"),
+        attack=StatTriple(7),
+        defense=StatTriple(6),
+        shield=StatTriple(3),
+        speed=StatTriple(5),
+    )
+    s_low = ScarletState(
+        ruleset_id=rules.ruleset_id,
+        location=Location("ruin_upper", "S"),
+        hp=ResourceBar(550, 1100, "health"),
+        second_bar=ResourceBar(10, 10, "mp"),
+        attack=StatTriple(7),
+        defense=StatTriple(6),
+        shield=StatTriple(3),
+        speed=StatTriple(5),
+    )
+    assert compute_blood_slash(s0) == (17, 5)
+    assert compute_blood_slash(s_low) == (8, 24)
+    assert rules.preview_battle(s0, {"name": "遗迹守卫", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["盾牌格挡"]})["status"] == "UNKNOWN"
+
+
+def test_optional_external_cradle_handoff_end_to_end():
+    """If cradle_handoff bundle is present outside the repo, re-verify rule_learner and solve_exact end-to-end."""
+    from scarlet.cradle_rules import CradleRuleSet, load_cradle_world
+    from scarlet.rule_learner import analyze_observation_file
+
+    cradle_dir = Path("/home/antigravity/scarlet_game/cradle_handoff/cradle_out")
+    if not cradle_dir.is_dir():
+        pytest.skip("External cradle_handoff bundle not mounted")
+
+    obs_report = analyze_observation_file(cradle_dir / "cradle_observations.json")
+    assert obs_report["combat_fit"]["status"] == "VERIFIED"
+    assert obs_report["combat_fit"]["best_candidate"]["train"]["max_abs_error"] == 0
+    assert obs_report["combat_fit"]["best_candidate"]["holdout"]["max_abs_error"] == 0
+
+    world, s0 = load_cradle_world(cradle_dir / "cradle_world.json")
+    rules = CradleRuleSet()
+    plan = solve_exact(world, rules, initial_state=s0, objective="min_hp_then_steps")
+    assert plan.status == "OPTIMAL"
+    assert plan.optimal_proven is True
+    assert plan.replay_valid is True
+    assert plan.cumulative_cost == (243, 19)
+    assert plan.final_state.hp.current == 982
+    assert plan.final_state.second_bar.current == 0
+    assert plan.final_state.key_a == 1
+
+
+
