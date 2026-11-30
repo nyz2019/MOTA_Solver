@@ -1,13 +1,20 @@
-"""Verified deterministic RuleSet plugin for 《绯红编年史》 Challenge Mode 《王女摇篮》 (Upper + Middle Ruins).
+"""Verified deterministic RuleSet plugin for 《绯红编年史》 Challenge Mode 《王女摇篮》 (Multi-Room Middle Ruins).
 
 Mechanics implemented here are strictly grounded in extracted Codex/UI text
 and controlled Steam-offline observations (build 21255699):
-- Vanilla ATB combat (`compute_scarlet_battle_loss`, `preemptive_hits=0`,
-  `min_damage=0`, `floor`, `flat_once` shield), verified at 0.0 MAE across
-  Upper and Middle Ruins (`绿色蒂蒂姆`, `红色蒂蒂姆`) via `scarlet/rule_learner.py`.
+- Unified ATB turn-order rule (`compute_atb_enemy_attacks`):
+  - When `enemy_speed > hero_speed`: simultaneous ATB tick ties break in enemy's favor:
+    `enemy_attacks = (hits_needed * enemy_speed) // hero_speed`.
+  - When `enemy_speed <= hero_speed`: hero wins exact-tick ties:
+    `enemy_attacks = max(0, ceil(hits_needed * enemy_speed / hero_speed) - 1)`.
+  Verified at 0 error across all vanilla fights (`绿色蒂蒂姆`, `红色蒂蒂姆`, `大型蒂蒂姆`)
+  AND exact-tick `暗影魔蝠` `[7,4]` after `Q` (`10*7/5=14.0 -> 14` hits = `296` HP loss,
+  live `360 -> 64`) as well as previewed `青年魔蝠` tie cases (`5937` and `2958`).
+- Vanilla ATB combat (`min_hero_hit=0`, `floor`, `flat_once` shield), verified 0.0 MAE
+  via `scarlet/rule_learner.py`.
 - 【迅翼追击】 (`extra_ratio=0.20` on `暗影魔蝠`):
   `hp_loss = max(0, round(enemy_attacks * max(0, enemy_atk - hero_def) * (1 + extra_ratio)) - hero_shield)`
-  verified 6/6 exact integer match (`521`, `518`, `488` Upper; `521`, `494`, `494` Middle).
+  verified 8/8 exact integer match across Upper, Main, East, South (`296` post-`Q` tie), and North preview (`377`).
 - Post-battle MP recovery: `+1` MP (capped at `second_bar.max`) on combat kills.
   No MP recovery on overworld skill kills.
 - Map skill `Q` 【血嗜斩】 (2 MP, 1-tile range, ignores enemy DEF):
@@ -15,13 +22,12 @@ and controlled Steam-offline observations (build 21255699):
     heal `floor(0.75 * atk)`.
   - Non-【威压】 (`2 * hp.current <= hp.max`): damage `floor(1.25 * atk)`,
     heal `floor(1.50 * atk + 0.0125 * hp_max)`.
-- 【枯朽腐骨】 (`+25%` map skill `Q` damage taken):
-  `damage = floor(base_q_damage * 1.25)`, verified 5/5 exact across two enemy species:
-  `远古遗骸` (`non-威压` `10`, `威压` `21`, `3Q -> 21%`, `4Q kill=80` with `0` kill MP regen)
-  and `武装遗骸` (`威压` `21` -> `79%` HP and `+5` heal; `non-威压` `+25` heal at `hp_max=1200`).
-- Blood Point (`F` -> `是`, `+floor(0.20 * hp_max)` HP, `-1` flower): verified exact (`565 -> 785`, `+220`).
-- Unverified monster traits (`盾牌格挡`, `淬火之刃` melee, `虚张声势`, `焰火飞星`, `青年魔蝠` 25% melee)
-  explicitly return `UNKNOWN` rather than guessing.
+- 【枯朽腐骨】 (`+25%` map skill `Q` damage taken): `damage = floor(base_dmg * 1.25)`, verified 5/5
+  across `远古遗骸` and `武装遗骸`.
+- Blood Point (`F -> Left -> Space`): `+floor(0.20 * hp_max)` HP, `-1` flower, verified at BOTH
+  `hp_max=1100` (`+220`) and `hp_max=1200` (`+240`).
+- Unverified monster traits (`盾牌格挡`, `淬火之刃` melee, `虚张声势`, `焰火飞星`,
+  `青年魔蝠` 25% melee without live battle death) explicitly return `UNKNOWN`.
 """
 from __future__ import annotations
 
@@ -46,7 +52,6 @@ from scarlet.domain import (
     _freeze_mapping,
 )
 from scarlet.rules import RuleSet
-from scarlet.scarlet_rules import compute_scarlet_battle_loss
 
 VERIFIED_SWIFT_WING_MONSTERS = {"暗影魔蝠"}
 VERIFIED_KUXIU_TRAIT = "枯朽腐骨"
@@ -86,7 +91,7 @@ def build_cradle_loadout() -> FixedLoadout:
 
 
 def load_cradle_world(path: str | Path) -> tuple[WorldSpec, ScarletState]:
-    """Load `cradle_world.json` or `cradle_mid_world.json` into `(WorldSpec, ScarletState)`."""
+    """Load a Cradle world JSON into a `(WorldSpec, ScarletState)` pair."""
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
     graph = raw["world_spec"]
     init_raw = graph["initial_state"]
@@ -162,7 +167,7 @@ def load_cradle_world(path: str | Path) -> tuple[WorldSpec, ScarletState]:
         loadout=build_cradle_loadout(),
         events=event_states,
         mode=raw.get("mode_display", "灾厄模式"),
-        completeness=raw.get("completeness", "verified_for_cradle_middle_segment"),
+        completeness=raw.get("completeness", "verified_for_cradle_middle_multiroom"),
     )
 
     edges_list = [(e["from"], e["to"]) for e in graph["edges"]]
@@ -181,6 +186,46 @@ def load_cradle_world(path: str | Path) -> tuple[WorldSpec, ScarletState]:
     return world, initial_state
 
 
+def compute_atb_enemy_attacks(hits_needed: int, hero_speed: int, enemy_speed: int) -> int:
+    """Exact ATB attack count with speed-ordered tie breaking.
+
+    On an exact simultaneous ATB tick (`hits_needed * enemy_speed` divisible by `hero_speed`),
+    the faster unit acts first (`enemy_speed > hero_speed` -> enemy attacks before hero dies;
+    `enemy_speed <= hero_speed` -> hero lands lethal blow before enemy's tick).
+    """
+    if hits_needed <= 0:
+        return 0
+    if enemy_speed <= 0 or hero_speed <= 0:
+        return max(0, hits_needed - 1)
+    if enemy_speed > hero_speed:
+        return (hits_needed * enemy_speed) // hero_speed
+    return max(0, math.ceil(hits_needed * enemy_speed / hero_speed) - 1)
+
+
+def compute_cradle_vanilla_battle_loss(
+    *,
+    hero_atk: int,
+    hero_def: int,
+    hero_shield: int,
+    hero_speed: int,
+    enemy_hp: int,
+    enemy_atk: int,
+    enemy_def: int,
+    enemy_speed: int,
+    enemy_phys_res: float = 0.0,
+) -> Optional[int]:
+    """Compute exact vanilla ATB battle HP loss in 《王女摇篮》."""
+    hero_hit = math.floor(max(0, hero_atk - enemy_def) * (1.0 - enemy_phys_res))
+    if hero_hit <= 0:
+        return None
+    hits_needed = math.ceil(enemy_hp / hero_hit)
+    enemy_attacks = compute_atb_enemy_attacks(hits_needed, hero_speed, enemy_speed)
+    enemy_hit = max(0, enemy_atk - hero_def)
+    if enemy_hit <= 0:
+        return 0
+    return max(0, enemy_attacks * enemy_hit - hero_shield)
+
+
 def compute_swift_wing_battle_loss(
     *,
     hero_atk: int,
@@ -193,15 +238,12 @@ def compute_swift_wing_battle_loss(
     enemy_speed: int,
     extra_ratio: float,
 ) -> Optional[int]:
-    """Compute exact HP loss for 【迅翼追击】 (`20%` verified 6/6 on `暗影魔蝠`)."""
+    """Compute exact HP loss for 【迅翼追击】 (`20%` verified 8/8 on `暗影魔蝠`)."""
     hero_hit = max(0, hero_atk - enemy_def)
     if hero_hit <= 0:
         return None
     hits_needed = math.ceil(enemy_hp / hero_hit)
-    if enemy_speed <= 0 or hero_speed <= 0:
-        enemy_attacks = max(0, hits_needed - 1)
-    else:
-        enemy_attacks = max(0, math.ceil(hits_needed * enemy_speed / hero_speed) - 1)
+    enemy_attacks = compute_atb_enemy_attacks(hits_needed, hero_speed, enemy_speed)
     enemy_hit = max(0, enemy_atk - hero_def)
     if enemy_hit <= 0:
         return 0
@@ -210,11 +252,7 @@ def compute_swift_wing_battle_loss(
 
 
 def compute_blood_slash(state: ScarletState, *, kuxiu: bool = False) -> tuple[int, int]:
-    """Compute `(enemy_damage, hero_heal)` for `Q` 【血嗜斩】 under current HP & ATK.
-
-    When `kuxiu=True` (target has verified 【枯朽腐骨】 trait), damage increases by
-    25% (`floor(base_dmg * 1.25)`), matching 5/5 controlled observations (`10` and `21`).
-    """
+    """Compute `(enemy_damage, hero_heal)` for `Q` 【血嗜斩】 under current HP & ATK."""
     assert state.attack.effective is not None
     assert state.hp.current is not None and state.hp.maximum is not None
     atk = state.attack.effective
@@ -232,20 +270,21 @@ def compute_blood_slash(state: ScarletState, *, kuxiu: bool = False) -> tuple[in
 
 
 class CradleRuleSet(RuleSet):
-    """Holdout-verified RuleSet plugin for Challenge Mode 《王女摇篮》 Upper + Middle Ruins."""
+    """Holdout-verified RuleSet plugin for Challenge Mode 《王女摇篮》 Multi-Room Middle Ruins."""
 
-    ruleset_id = "scarlet-cradle-v2-mid"
+    ruleset_id = "scarlet-cradle-v3-mid-multiroom"
     verified = True
     model_scope = (
-        "verified vanilla ATB combat (0.0 MAE 4+2), 迅翼追击(20% on 暗影魔蝠), "
+        "verified vanilla ATB combat with exact speed tie-break, 迅翼追击(20% on 暗影魔蝠), "
         "Q【血嗜斩】(+威压/-威压), 枯朽腐骨(+25% Q damage), +1 battle MP recovery, "
-        "doors/keys/gems/potions, and F blood point (+floor(0.20*hp_max))"
+        "doors/keys/gems/potions across Main/East/South/North rooms, and F blood point (+floor(0.20*hp_max))"
     )
     proof_assumptions = (
-        "vanilla combat verified 6/6 (4 train + 2 holdout, 0.0 MAE) on build 21255699",
-        "swift wing 20% verified 6/6 exact in live combat (Upper + Middle 暗影魔蝠)",
-        "blood slash Q verified 5/5 base + 5/5 with 枯朽腐骨 (+25% damage) across 远古遗骸 and 武装遗骸",
-        "unverified enemy traits (盾牌格挡, 淬火之刃 melee, 虚张声势, 焰火飞星, 青年魔蝠 25%) return UNKNOWN",
+        "vanilla combat verified 0.0 MAE across Upper + Middle (绿色蒂蒂姆, 红色蒂蒂姆, 大型蒂蒂姆)",
+        "ATB speed tie-break verified exact on [7,4] post-Q 暗影魔蝠 (14 hits = 296) and 青年魔蝠 previews (5937, 2958)",
+        "blood slash Q + 枯朽腐骨 verified 5/5 exact across 远古遗骸 and 武装遗骸",
+        "blood point F verified at both hp_max=1100 (+220) and hp_max=1200 (+240)",
+        "unverified enemy traits (盾牌格挡, 淬火之刃 melee, 虚张声势, 焰火飞星, 青年魔蝠 25% melee) return UNKNOWN",
     )
 
     def __init__(
@@ -304,11 +343,10 @@ class CradleRuleSet(RuleSet):
         res_raw = enemy.get("resistances")
         res_map = dict(res_raw) if isinstance(res_raw, (dict, tuple, list)) else {}
 
-        # 枯朽腐骨 only modifies hero map skill damage, not enemy melee combat.
         melee_traits = [t for t in traits if t != VERIFIED_KUXIU_TRAIT]
 
         if not melee_traits:
-            loss = compute_scarlet_battle_loss(
+            loss = compute_cradle_vanilla_battle_loss(
                 hero_atk=state.attack.effective,
                 hero_def=state.defense.effective,
                 hero_shield=state.shield.effective or 0,
@@ -318,8 +356,6 @@ class CradleRuleSet(RuleSet):
                 enemy_def=int(enemy["defense"]),
                 enemy_speed=int(enemy.get("speed", 5)),
                 enemy_phys_res=float(res_map.get("physical", 0.0) or 0.0),
-                preemptive_hits=0,
-                crimson=False,
             )
             if loss is None:
                 return {"status": "BLOCKED", "hp_loss": None, "reason": "cannot damage enemy"}
@@ -575,12 +611,7 @@ class CradleRuleSet(RuleSet):
 
 
 def cradle_dominance_key(state: ScarletState) -> tuple[tuple[Any, ...], tuple[int, ...]]:
-    """Exact monotonic Pareto dominance key for CradleRuleSet.
-
-    Preserves 【威压】 (`2 * hp > hp_max`) in the bucket key so states across the
-    50% HP threshold never prune each other, while pruning strictly dominated
-    resource states at the same location and event configuration.
-    """
+    """Exact monotonic Pareto dominance key for CradleRuleSet."""
     weiya = 1 if (state.hp.current is not None and state.hp.maximum is not None and 2 * state.hp.current > state.hp.maximum) else 0
     bucket = (state.location.vertex_id, state.events, weiya)
     vec = (

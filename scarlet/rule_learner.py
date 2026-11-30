@@ -75,6 +75,8 @@ class CombatCandidate:
             hero_hits_needed = math.ceil(rem_hp / hero_hit)
             if e_spd <= 0 or h_spd <= 0:
                 enemy_attacks = max(0, hero_hits_needed - 1)
+            elif e_spd > h_spd:
+                enemy_attacks = (hero_hits_needed * e_spd) // h_spd
             else:
                 enemy_attacks = max(0, math.ceil(hero_hits_needed * e_spd / h_spd) - 1)
         elif self.speed_mode == "speed_ratio_extra_hits" and e_spd > 0:

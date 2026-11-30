@@ -124,6 +124,8 @@ def compute_scarlet_battle_loss(
     hero_hits_needed = math.ceil(rem_hp / hero_hit)
     if enemy_speed <= 0 or hero_speed <= 0:
         enemy_attacks = max(0, hero_hits_needed - 1)
+    elif enemy_speed > hero_speed:
+        enemy_attacks = (hero_hits_needed * enemy_speed) // hero_speed
     else:
         enemy_attacks = max(0, math.ceil(hero_hits_needed * enemy_speed / hero_speed) - 1)
     enemy_hit = max(0, enemy_atk - hero_def)

@@ -36,7 +36,9 @@ from .rule_learner import (
 from .cradle_rules import (
     CradleRuleSet,
     build_cradle_loadout,
+    compute_atb_enemy_attacks,
     compute_blood_slash,
+    compute_cradle_vanilla_battle_loss,
     compute_swift_wing_battle_loss,
     cradle_dominance_key,
     load_cradle_world,

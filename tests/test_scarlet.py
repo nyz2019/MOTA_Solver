@@ -736,6 +736,48 @@ def test_optional_external_fast_cradle_mid_end_to_end():
     assert plan.expanded_count < 20_000  # 2.53x speedup vs unpruned 47,988
 
 
+def test_atb_speed_tie_break_verified_cases():
+    from scarlet.cradle_rules import compute_atb_enemy_attacks, compute_swift_wing_battle_loss
+
+    # Simultaneous tick (10 * 7 / 5 = 14.0): enemy_speed > hero_speed -> enemy acts 14 times
+    assert compute_atb_enemy_attacks(hits_needed=10, hero_speed=5, enemy_speed=7) == 14
+    # Simultaneous tick with equal speed -> hero lands lethal hit first
+    assert compute_atb_enemy_attacks(hits_needed=10, hero_speed=5, enemy_speed=5) == 9
+
+    # Empirical 0-error tie-break cases (South room [7,4] Shadow Bat & Young Bat previews)
+    assert compute_swift_wing_battle_loss(hero_atk=8, hero_def=7, hero_shield=6, hero_speed=5, enemy_hp=40, enemy_atk=25, enemy_def=4, enemy_speed=7, extra_ratio=0.20) == 296
+    assert compute_swift_wing_battle_loss(hero_atk=8, hero_def=7, hero_shield=9, hero_speed=5, enemy_hp=40, enemy_atk=25, enemy_def=4, enemy_speed=7, extra_ratio=0.20) == 293
+    assert compute_swift_wing_battle_loss(hero_atk=7, hero_def=7, hero_shield=3, hero_speed=5, enemy_hp=80, enemy_atk=40, enemy_def=6, enemy_speed=9, extra_ratio=0.25) == 5937
+    assert compute_swift_wing_battle_loss(hero_atk=8, hero_def=7, hero_shield=12, hero_speed=5, enemy_hp=80, enemy_atk=40, enemy_def=6, enemy_speed=9, extra_ratio=0.25) == 2958
+
+
+def test_optional_external_multiroom_cradle_end_to_end():
+    """If v2 multi-room fast_cradle_handoff bundle is present outside the repo, verify Pareto optimal plan."""
+    from scarlet.cradle_rules import CradleRuleSet, cradle_dominance_key, load_cradle_world
+
+    v2_dir = Path("/home/antigravity/scarlet_game/fast_cradle_handoff_v2/fast_out")
+    if not v2_dir.is_dir():
+        pytest.skip("External v2 multi-room bundle not mounted")
+
+    world, s0 = load_cradle_world(v2_dir / "cradle_mid_world.json")
+    plan = solve_exact(
+        world,
+        CradleRuleSet(),
+        initial_state=s0,
+        objective="min_hp_then_steps",
+        max_expansions=200_000,
+        dominance_fn=cradle_dominance_key,
+    )
+    assert plan.status == "OPTIMAL"
+    assert plan.optimal_proven is True
+    assert plan.replay_valid is True
+    assert plan.cumulative_cost == (1848, 29)
+    assert plan.final_state.hp.current == 66
+    assert plan.final_state.second_bar.current == 1
+    assert plan.final_state.key_a == 0
+
+
+
 
 
 
