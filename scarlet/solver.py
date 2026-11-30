@@ -91,6 +91,14 @@ def _objective_rank(cost: tuple[int, int], objective: str) -> tuple[int, int]:
     raise ValueError(f"Unsupported objective: {objective}")
 
 
+def _is_dominated(vec: tuple[int, ...], existing: list[tuple[int, ...]]) -> bool:
+    """Return True if any already-settled vector weakly dominates `vec` on all monotonic resources."""
+    for prev in existing:
+        if all(p >= v for p, v in zip(prev, vec)):
+            return True
+    return False
+
+
 def solve_exact(
     world: WorldSpec,
     ruleset: RuleSet,
@@ -98,14 +106,23 @@ def solve_exact(
     initial_state: Optional[ScarletState] = None,
     objective: str = "min_hp_then_steps",
     max_expansions: int = 100_000,
+    dominance_fn: Optional[Any] = None,
 ) -> PlanResult:
-    """Exact Dijkstra search over full canonical states with UNKNOWN-branch accounting."""
+    """Exact Dijkstra search over full canonical states with UNKNOWN-branch accounting.
+
+    Optional `dominance_fn(state) -> (bucket_key, monotonic_resource_vec)`:
+    When supplied by a verified monotonic ruleset, prunes any popped state whose
+    `monotonic_resource_vec` is weakly dominated by an earlier settled state in the
+    same `bucket_key` (which already had <= objective rank). Disabled (`None`) by
+    default so non-monotonic rules are never pruned without proof.
+    """
     s0 = initial_state or world.initial_state
     fp0 = s0.fingerprint()
     tie = itertools.count()
 
     start_key = s0.canonical_key()
     best_cost: dict[tuple[Any, ...], tuple[int, int]] = {start_key: (0, 0)}
+    settled_pareto: dict[Any, list[tuple[int, ...]]] = {}
     frontier: list[tuple[tuple[int, int], int, ScarletState, tuple[str, ...], tuple[ScarletAction, ...]]] = [
         (_objective_rank((0, 0), objective), next(tie), s0, (s0.location.vertex_id,), ())
     ]
@@ -137,6 +154,13 @@ def solve_exact(
         key = state.canonical_key()
         if _objective_rank(best_cost[key], objective) != priority:
             continue
+
+        if dominance_fn is not None:
+            bucket, vec = dominance_fn(state)
+            prev_vecs = settled_pareto.setdefault(bucket, [])
+            if _is_dominated(vec, prev_vecs):
+                continue
+            prev_vecs.append(vec)
 
         if state.location.vertex_id == world.goal_vertex:
             ok, replayed_state, replayed_cost, _ = replay_actions(world, s0, actions, ruleset)

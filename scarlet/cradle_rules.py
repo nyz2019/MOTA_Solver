@@ -553,3 +553,28 @@ class CradleRuleSet(RuleSet):
             effects=tuple(effects),
             evidence_ids=(self.ruleset_id,),
         )
+
+
+def cradle_dominance_key(state: ScarletState) -> tuple[tuple[Any, ...], tuple[int, ...]]:
+    """Exact monotonic Pareto dominance key for CradleRuleSet.
+
+    Preserves 【威压】 (`2 * hp > hp_max`) in the bucket key so states across the
+    50% HP threshold never prune each other, while pruning strictly dominated
+    resource states at the same location and event configuration.
+    """
+    weiya = 1 if (state.hp.current is not None and state.hp.maximum is not None and 2 * state.hp.current > state.hp.maximum) else 0
+    bucket = (state.location.vertex_id, state.events, weiya)
+    vec = (
+        state.hp.current or 0,
+        state.hp.maximum or 0,
+        state.second_bar.current or 0,
+        state.attack.effective or 0,
+        state.defense.effective or 0,
+        state.shield.effective or 0,
+        state.speed.effective or 0,
+        state.key_a or 0,
+        state.key_b or 0,
+        state.key_c or 0,
+        state.flower_icon or 0,
+    )
+    return bucket, vec

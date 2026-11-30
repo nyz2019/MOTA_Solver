@@ -271,6 +271,41 @@ def make_scarlet_server(
                 )
                 return
 
+            if self.path == "/api/scarlet/auto_step":
+                from .vision import classify_hud_surface
+
+                image_path = body.get("image_path")
+                hud_info = None
+                exploration_hud = body.get("exploration_hud")
+                base_cap_panel = body.get("base_cap_panel")
+                if image_path:
+                    hud_info = classify_hud_surface(image_path)
+                    exploration_hud = hud_info["exploration_hud"]
+                    base_cap_panel = hud_info["base_cap_panel"]
+
+                cues = FrameCues(
+                    observed_at_ms=now_ms,
+                    source_ref=str(body.get("source_ref", image_path or "auto_step")),
+                    base_cap_panel=base_cap_panel,
+                    exploration_hud=exploration_hud,
+                    verification_source=body.get("verification_source"),
+                    verified_activity=body.get("verified_activity"),
+                    verified_region_id=body.get("verified_region_id"),
+                )
+                tracker.observe_frame(cues)
+                result = plan_with_context_gate(
+                    tracker,
+                    active_world,
+                    active_ruleset,
+                    now_ms=now_ms,
+                    world_state_complete=(active_world.initial_state.completeness == "fully_known_for_ruleset"),
+                    objective=str(body.get("objective", "min_hp_then_steps")),
+                )
+                if hud_info is not None:
+                    result["hud_surface"] = hud_info
+                self._send_json(200, result)
+                return
+
             self._send_json(404, {"error": "not_found"})
 
         def log_message(self, format, *args) -> None:

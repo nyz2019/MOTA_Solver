@@ -38,7 +38,15 @@ from .cradle_rules import (
     build_cradle_loadout,
     compute_blood_slash,
     compute_swift_wing_battle_loss,
+    cradle_dominance_key,
     load_cradle_world,
+)
+from .fast_hud import (
+    DEFAULT_MAP_VIEWPORT,
+    EXPLORATION_DIGIT_ROIS,
+    FastHudDecoder,
+    GridTileScanner,
+    extract_glyph_bitmaps,
 )
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
 from .scarlet_rules import (

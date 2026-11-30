@@ -660,7 +660,15 @@ def test_optional_external_cradle_handoff_end_to_end():
 
     world, s0 = load_cradle_world(cradle_dir / "cradle_world.json")
     rules = CradleRuleSet()
-    plan = solve_exact(world, rules, initial_state=s0, objective="min_hp_then_steps")
+    from scarlet.cradle_rules import cradle_dominance_key
+
+    plan = solve_exact(
+        world,
+        rules,
+        initial_state=s0,
+        objective="min_hp_then_steps",
+        dominance_fn=cradle_dominance_key,
+    )
     assert plan.status == "OPTIMAL"
     assert plan.optimal_proven is True
     assert plan.replay_valid is True
@@ -668,6 +676,31 @@ def test_optional_external_cradle_handoff_end_to_end():
     assert plan.final_state.hp.current == 982
     assert plan.final_state.second_bar.current == 0
     assert plan.final_state.key_a == 1
+    assert plan.expanded_count < 25_000  # >2x reduction vs unpruned 44,864
+
+
+def test_fast_hud_decoder_and_grid_scanner(tmp_path):
+    pil_image = pytest.importorskip("PIL.Image")
+    from scarlet.fast_hud import FastHudDecoder, GridTileScanner
+
+    # Synthetic template save/load + GridTileScanner clustering smoke test
+    dec = FastHudDecoder(templates={"0": (0.0,) * 192, "1": (1.0,) * 192})
+    tmpl_file = tmp_path / "font_templates.json"
+    dec.save_templates(tmpl_file)
+    dec2 = FastHudDecoder.load_templates(tmpl_file)
+    assert set(dec2.templates.keys()) == {"0", "1"}
+
+    img = pil_image.new("RGB", (1004, 753), (20, 20, 20))
+    scanner = GridTileScanner()
+    res = scanner.scan_room(img, cols=5, rows=5)
+    assert res["cols"] == 5 and res["rows"] == 5
+    assert res["unique_tile_clusters"] == 1
+    tile_h = res["unknown_tile_hashes"][0]
+    scanner.register_tile(tile_h, "floor", kind="walkable")
+    res2 = scanner.scan_room(img, cols=5, rows=5)
+    assert len(res2["known_entities"]) == 25
+    assert res2["unknown_tile_hashes"] == []
+
 
 
 
