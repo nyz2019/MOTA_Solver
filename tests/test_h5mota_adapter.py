@@ -1040,3 +1040,50 @@ class H5motaAdapterTests(unittest.TestCase):
             fin, counts, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
             self.assertEqual(counts["shop"], 1)
             self.assertEqual(fin.hp, 10)
+
+    def test_special_22_fixed_damage_bypasses_ward_and_verifies(self):
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '固伤怪', hp: 10, atk: 5, def: 0, money: 0, exp: 0, special: [22], damage: 7},
+            boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0, exp: 0},
+        };""")
+        self.edit("data.js", "atk: 3, def: 2, mdef: 1,", "atk: 10, def: 0, mdef: 50,")
+        tower = load_h5mota(self.root)
+        slime = next(e for e in tower.events if e.kind == "monster" and e.display_name == "固伤怪")
+        self.assertEqual(slime.value[9], (0.0, 0.0, 0, 0.0, 7))
+        # Physical dmg 0 after 50 mdef; fixed 7 bypasses mdef.
+        self.assertEqual(tower.battle_loss(slime.value, 10, 0, 50), 7)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+
+    def test_level_choose_set_enemy_and_lava_damage_zero(self):
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '守卫', hp: 4, atk: 99, def: 0, money: 9, exp: 4, special: [2, 22], damage: 3},
+            boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},
+        };""")
+        self.edit("maps.js", "31: {cls: 'items', id: 'redGem'},",
+                  "31: {cls: 'items', id: 'redGem'},\n11: {cls: 'animates', id: 'lavaNet', canPass: true, trigger: 'null'},")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,11,81,31,27,201,87], [21,1,1,1,1,101,1]],")
+        self.edit(
+            "data.js",
+            "main: {floorIds: ['F1', 'F2']},",
+            "main: {floorIds: ['F1', 'F2'], levelChoose: ["
+            "{title: '简单', name: 'Easy', action: ['提示', "
+            "{type: 'setEnemy', id: 'slime', name: 'atk', value: '5'}, "
+            "{type: 'setEnemy', id: 'slime', name: 'special', value: '[22]'}, "
+            "{type: 'setGlobalValue', name: 'lavaDamage', value: 0}]},"
+            "{title: '普通', name: 'Normal', action: []}"
+            "]},",
+        )
+        # Default/Normal keeps lavaNet hazardous -> rejected.
+        with self.assertRaisesRegex(UnsupportedTowerError, "lavaNet"):
+            load_h5mota(self.root)
+        # Easy disables lavaNet and applies slime overrides cleanly.
+        tower = load_h5mota(self.root, difficulty="Easy")
+        self.assertIn((1, 1, 0), tower.cells)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)

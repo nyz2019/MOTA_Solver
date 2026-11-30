@@ -85,10 +85,63 @@ def collect_free(tower, analysis, node, vis, raw_contacts, blocked, allowed_mask
     boss_at = tower.boss_at
     step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
     free_item_mask = getattr(analysis, "_free_item_mask", 0)
+    other_free_mask = getattr(analysis, "_other_free_mask", 0)
     battle_loss = getattr(tower, "battle_loss", None)
+    zero_loss_fn = getattr(analysis, "zero_loss_mask", None) if battle_loss is not None else None
     resolve = tower.resolve
     pick_origin = analysis.pick_origin
     reset_mask = getattr(analysis, "item_mask", 0) | getattr(analysis, "prereq_sources", 0)
+
+    if zero_loss_fn is not None:
+        last_stats = None
+        zmask = 0
+        while True:
+            s = node.state
+            rem = (raw_contacts & ~s.done) & ~skip_mask
+            if allowed_mask is not None:
+                rem &= allowed_mask
+            taken = False
+            sub = rem & free_item_mask
+            while sub:
+                ebit = sub & -sub
+                sub ^= ebit
+                index = ebit.bit_length() - 1
+                origin = pick_origin(vis, index)
+                if origin is None:
+                    continue
+                successor = resolve(s, index, origin)
+                if successor is not None and successor.hp >= s.hp:
+                    node = Node(successor, node, index)
+                    vis, raw_contacts, blocked = step_reach_fn(
+                        successor.done, successor.at, vis, raw_contacts, blocked, index
+                    )
+                    taken = True
+                    break
+            if taken:
+                continue
+            cur_stats = (s.attack, s.defense, s.ward)
+            if cur_stats != last_stats:
+                last_stats = cur_stats
+                zmask = zero_loss_fn(s.attack, s.defense, s.ward)
+            sub = rem & (zmask | other_free_mask)
+            while sub:
+                ebit = sub & -sub
+                sub ^= ebit
+                index = ebit.bit_length() - 1
+                origin = pick_origin(vis, index)
+                if origin is None:
+                    continue
+                successor = resolve(s, index, origin)
+                if successor is not None and successor.hp >= s.hp:
+                    node = Node(successor, node, index)
+                    vis, raw_contacts, blocked = step_reach_fn(
+                        successor.done, successor.at, vis, raw_contacts, blocked, index
+                    )
+                    taken = True
+                    break
+            if not taken:
+                return node, vis, raw_contacts, blocked
+
     nonzero_m = 0
     while True:
         s = node.state
@@ -206,6 +259,9 @@ class TowerAnalysis:
         self._free_item_mask = (
             self.gem_mask | self.hp_mask | self.key_mask | self.gold_mask | self.lp_mask | self.item_mask
         )
+        self._other_free_mask = self.all_events_mask & ~(
+            self.monster_mask | self._collect_skip_mask | self._free_item_mask
+        )
         self.work_mask = (self.monster_mask | self.door_mask | self.toll_mask) & ~self.boss_mask
         self.total_work = self.work_mask.bit_count()
 
@@ -245,6 +301,10 @@ class TowerAnalysis:
                 all_groups if sh.remote else sum(gbit for gbit, _ in opts)
                 for sh, opts in zip(self.shops, self.shop_adj_origins)
             )
+            all_shop_vis = 0
+            for sm in self.shop_vis_mask:
+                all_shop_vis |= sm
+            self._all_shop_vis_mask = all_shop_vis
             buyable_keys = set()
             best_hp_g = 0.0
             for sh in self.shops:
@@ -266,6 +326,7 @@ class TowerAnalysis:
             self.group_shop_mask = ()
             self.shop_adj_origins = ()
             self.shop_vis_mask = ()
+            self._all_shop_vis_mask = 0
             self.buyable_key_colors = frozenset()
             self.best_hp_per_gold = 0.0
 
@@ -393,8 +454,9 @@ class TowerAnalysis:
         self.is_symmetric = sym
         self._asym_src_mask = -1 if has_complex_blocked else asym_src_mask
         self._asym_reqs = () if has_complex_blocked else tuple(asym_reqs)
+        self._reach_by_blocked = lru_cache(maxsize=16384)(self._fill_from_blocked)
         if not sym:
-            # Directed steps can share a full fill across branches with the same done mask and start.
+            # Directed steps share full fill cached by (blocked_mask, start_group).
             self._cached_directed_reach = lru_cache(maxsize=16384)(self.init_reach)
 
         self.neighborhood = lru_cache(maxsize=131072)(self._compute_neighborhood)
@@ -402,6 +464,8 @@ class TowerAnalysis:
 
         self.final_stats = self._compute_final_stats()
         self.monster_types = self._build_monster_types()
+        self._monster_value_masks = tuple((mt.value, mt.mask) for mt in self.monster_types)
+        self._zero_loss_cache = {}
         self.mandatory_monsters = self._compute_mandatory_monsters()
         self.goal_guard_mask = self._compute_goal_guard_mask()
         self.has_nonmonotone_traits = any(
@@ -411,16 +475,28 @@ class TowerAnalysis:
         self._build_rank_caps()
         self._analyze_cuts()
 
-    def init_reach(self, done, start):
-        """Full bitmask flood-fill returning (visited_groups, raw_contacts, blocked)."""
-        blocked = _remaining_or(self._block_all, self._block_tables, done)
-        for gbit, req in self._extra_blocked:
-            if (done & req) != req:
-                blocked |= gbit
+    def zero_loss_mask(self, attack, defense, ward):
+        """Cached bitmask of all non-boss monsters taking 0 HP loss at given stats."""
+        eff_ward = ward if self.use_ward else 0
+        key = (attack, defense, eff_ward)
+        cached = self._zero_loss_cache.get(key)
+        if cached is not None:
+            return cached
+        battle_loss = self.tower.battle_loss
+        zmask = 0
+        for val, mask in self._monster_value_masks:
+            if battle_loss(val, attack, defense, eff_ward) == 0:
+                zmask |= mask
+        if len(self._zero_loss_cache) >= 32768:
+            self._zero_loss_cache.clear()
+        self._zero_loss_cache[key] = zmask
+        return zmask
+
+    def _fill_from_blocked(self, blocked, start_grp):
         edges = self._edges
         g_contacts = self._g_contacts
         visited = 0
-        frontier = 1 << self._parts[start]
+        frontier = 1 << start_grp
         raw_contacts = 0
         while frontier:
             bit = frontier & -frontier
@@ -429,23 +505,29 @@ class TowerAnalysis:
             grp = bit.bit_length() - 1
             frontier |= edges[grp] & ~(blocked | visited)
             raw_contacts |= g_contacts[grp]
+        return visited, raw_contacts
+
+    def init_reach(self, done, start):
+        """Full bitmask flood-fill returning (visited_groups, raw_contacts, blocked)."""
+        blocked = _remaining_or(self._block_all, self._block_tables, done)
+        for gbit, req in self._extra_blocked:
+            if (done & req) != req:
+                blocked |= gbit
+        visited, raw_contacts = self._reach_by_blocked(blocked, self._parts[start])
         return visited, raw_contacts, blocked
 
     def step_reach(self, done_next, start_next, vis, raw_contacts, blocked, idx):
         """Incremental flood-fill on symmetric graphs; cached full fill on directed graphs."""
         if not self.is_symmetric:
-            cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
-            return cached_reach(done_next, start_next)
+            reach_fn = getattr(self, "_cached_directed_reach", self.init_reach)
+            return reach_fn(done_next, start_next)
         return self._step_reach_inc(done_next, start_next, vis, raw_contacts, blocked, idx)
 
     def _step_reach_inc(self, done_next, start_next, vis, raw_contacts, blocked, idx):
         """Incremental flood-fill while inside reversible components, falling back when directed."""
-        asym_mask = 0
-        if not self.is_symmetric:
-            asym_mask = getattr(self, "_asym_src_mask", -1)
-            if asym_mask < 0:
-                cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
-                return cached_reach(done_next, start_next)
+        asym_mask = 0 if self.is_symmetric else self._asym_src_mask
+        if asym_mask < 0:
+            return self.init_reach(done_next, start_next)
 
         blocked_next = blocked & ~self.event_block_bit[idx]
         g = self.event_group[idx]
@@ -464,14 +546,15 @@ class TowerAnalysis:
             frontier |= edges[grp] & ~(blocked_next | vis)
             raw_contacts |= g_contacts[grp]
 
+        gate_bit = self.gate_group_bit
         if (
-            self.gate_group_bit
-            and (blocked_next & self.gate_group_bit)
+            gate_bit
+            and (blocked_next & gate_bit)
             and (done_next & self.tower.sentries) == self.tower.sentries
         ):
-            blocked_next &= ~self.gate_group_bit
+            blocked_next &= ~gate_bit
             if edges[self.gate_grp] & vis:
-                frontier = self.gate_group_bit
+                frontier = gate_bit
                 while frontier:
                     bit = frontier & -frontier
                     frontier ^= bit
@@ -481,13 +564,10 @@ class TowerAnalysis:
                     raw_contacts |= g_contacts[grp]
 
         if asym_mask and (vis & asym_mask):
-            asym_reqs = getattr(self, "_asym_reqs", None)
-            if asym_reqs is None or any(
-                (vis & ubit) and (req < 0 or (blocked_next & req))
-                for ubit, req in asym_reqs
-            ):
-                cached_reach = getattr(self, "_cached_directed_reach", self.init_reach)
-                return cached_reach(done_next, start_next)
+            for ubit, req in self._asym_reqs:
+                if (vis & ubit) and (req < 0 or (blocked_next & req)):
+                    vis_full, rc_full = self._reach_by_blocked(blocked_next, self._parts[start_next])
+                    return vis_full, rc_full, blocked_next
 
         return vis, raw_contacts, blocked_next
 
@@ -866,9 +946,13 @@ class TowerAnalysis:
         # Without gate dependencies or portal/event overlaps, the packed graph
         # can open every permitted event in one flood. Raw contacts include the
         # events that are reachable for resolution, including the closed boss.
-        packed = tower.gate_at is None and all(
-            src not in tower.event_at and dst not in tower.event_at
-            for src, dst in tower.portals.items()
+        packed = (
+            tower.gate_at is None
+            and not getattr(tower, "event_prereqs", None)
+            and all(
+                src not in tower.event_at and dst not in tower.event_at
+                for src, dst in tower.portals.items()
+            )
         )
 
         def reachable_without(door_bit):
@@ -877,9 +961,14 @@ class TowerAnalysis:
                 _, contacts, _ = self.init_reach(self.all_events_mask & ~excluded, start)
                 return contacts & ~door_bit
             done = 0
+            prereqs = getattr(tower, "event_prereqs", None) or {}
             while True:
                 contacts, _ = tower.reach(done, start)
-                add = sum(1 << idx for idx in contacts) & ~excluded
+                add = sum(
+                    1 << idx
+                    for idx in contacts
+                    if not (prereqs.get(idx, 0) & ~done)
+                ) & ~excluded
                 if not add:
                     return done | (self.boss_mask if self.boss_index in contacts else 0)
                 done |= add
@@ -993,6 +1082,10 @@ class TowerAnalysis:
             if c not in self.buyable_key_colors
             and (self.mandatory_by_color[c] or self.disjoint_cuts[c])
         )
+        self._check_key_specs = tuple(
+            (c, self.mandatory_by_color[c], self.disjoint_cuts[c], self._key_totals[c], self._key_tables[c])
+            for c in self._check_key_colors
+        )
         self.unbuyable_scarce_keys = tuple(
             c
             for c in range(self.num_keys)
@@ -1003,23 +1096,19 @@ class TowerAnalysis:
 
     def keys_feasible(self, state):
         """Fast exact key-feasibility check (equivalent to keys_spare(state) is not None)."""
-        if self.relaxed_keys or not self._check_key_colors:
+        if self.relaxed_keys or not self._check_key_specs:
             return True
         done = state.done
         keys = state.keys
-        key_totals = self._key_totals
-        key_tables = self._key_tables
-        mand = self.mandatory_by_color
-        cuts = self.disjoint_cuts
-        for c in self._check_key_colors:
-            need = (mand[c] & ~done).bit_count()
-            for cut_mask in cuts[c]:
-                if not (done & cut_mask):
-                    need += 1
+        for c, mand_c, cuts_c, total_c, tables_c in self._check_key_specs:
+            need = (mand_c & ~done).bit_count()
+            if cuts_c:
+                for cut_mask in cuts_c:
+                    if not (done & cut_mask):
+                        need += 1
             if keys[c] >= need:
                 continue
-            total_c = key_totals[c]
-            avail = keys[c] + (_remaining_sum(total_c, key_tables[c], done) if total_c else 0)
+            avail = keys[c] + (_remaining_sum(total_c, tables_c, done) if total_c else 0)
             if avail < need:
                 return False
         return True
@@ -2751,6 +2840,11 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
 
     step_reach_fn = getattr(analysis, "_step_reach_inc", analysis.step_reach)
     keys_feasible_fn = getattr(analysis, "keys_feasible", None)
+    shop_vis_mask = getattr(analysis, "shop_vis_mask", ())
+    all_shop_vis_mask = getattr(analysis, "_all_shop_vis_mask", 0)
+    if has_shops and not all_shop_vis_mask and shop_vis_mask:
+        for sm in shop_vis_mask:
+            all_shop_vis_mask |= sm
 
     def _classify_reach(idx, nxt, loss, ebit, xp_val):
         nonlocal max_unlocking_loss
@@ -2765,9 +2859,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
 
         imm_new = (nc & ~nxt.done) & ~contact_mask
         opened_gate = bool(gate_bit and (nv & gate_bit) and not (vis & gate_bit))
-        opened_shop = bool(
-            has_shops and any((nv & sm) and not (vis & sm) for sm in analysis.shop_vis_mask)
-        )
+        opened_shop = False
+        if has_shops and ((nv ^ vis) & all_shop_vis_mask):
+            for sm in shop_vis_mask:
+                if (nv & sm) and not (vis & sm):
+                    opened_shop = True
+                    break
         if imm_new == 0 and not opened_gate and not opened_shop:
             if xp_val >= 0:
                 non_unlocking_monsters.append((loss / max(xp_val, 1), loss, idx))
@@ -2780,9 +2877,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             gained = (cand.state.done & ~s.done) & ~ebit
             after_new = (crc & ~cand.state.done) & ~contact_mask
             after_gate = bool(gate_bit and (cv & gate_bit) and not (vis & gate_bit))
-            after_shop = bool(
-                has_shops and any((cv & sm) and not (vis & sm) for sm in analysis.shop_vis_mask)
-            )
+            after_shop = False
+            if has_shops and ((cv ^ vis) & all_shop_vis_mask):
+                for sm in shop_vis_mask:
+                    if (cv & sm) and not (vis & sm):
+                        after_shop = True
+                        break
             if (gained & ~hp_mask) == 0 and after_new == 0 and not after_gate and not after_shop:
                 if gained == 0:
                     if xp_val >= 0:

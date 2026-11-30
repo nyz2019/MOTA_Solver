@@ -788,8 +788,16 @@ class CorpusTriageTests(unittest.TestCase):
                     raw = load(CORPUS_ROOT / rel / "Data" / f"Map{mid:03d}.rxdata")
                     for eid in eids:
                         event = raw.events[eid]
+                        pos = (mid, event.x, event.y)
                         with self.subTest(map=mid, event=eid):
-                            self.assertEqual((mid, event.x, event.y) in ir.cells, walkable)
+                            if walkable:
+                                self.assertIn(pos, ir.cells)
+                                self.assertNotIn(pos, ir.event_at)
+                            elif rel == DEMON and mid == 4:
+                                self.assertIn(pos, ir.event_at)
+                                self.assertIn(ir.event_at[pos], ir.event_prereqs)
+                            else:
+                                self.assertNotIn(pos, ir.cells)
         rel = KNOWN / "0819XBW - 极简塔v1.1"
         self.assertGreater(screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")["dark_wall_count"], 0)
 
@@ -829,6 +837,95 @@ class CorpusTriageTests(unittest.TestCase):
         self.assertIn("1/7", shop_report)
         self.assertIn("2/11", shop_report)
         self.assertIn("0 / 0", shop_report)
+
+    def test_evaluate_marks_stateful_dynamic_named_traits_unsupported(self):
+        fake_ir = _tower([EventIR(1, _at(1), "goal", False, "终点")], {_at(0), _at(1)})
+        fake_audit = {"unmodeled_named_traits": {9960: 2}}
+        with patch("mota.batch_bench.load_rmxp_7630", return_value=(fake_ir, fake_audit)):
+            entry, ir = _evaluate_rmxp_tower(CORPUS_ROOT, "fake_tower", "7630", "small", 1, 10)
+        self.assertIs(ir, fake_ir)
+        self.assertEqual(entry["status"], "unsupported")
+        self.assertIn("9960", entry["note"])
+
+    def test_ce4_zero_key_dark_wall_opens_only_when_unguarded(self):
+        def _p2_event(x, *cmds, name="", ss="A"):
+            ev = _event(x, *cmds, name=name)
+            ev.pages.append(SimpleNamespace(
+                list=[_cmd(0)], move_type=0, trigger=0, through=False,
+                graphic=SimpleNamespace(tile_id=0, character_name=""),
+                condition=SimpleNamespace(switch1_valid=False, switch2_valid=False,
+                                          variable_valid=False, self_switch_valid=True,
+                                          self_switch_ch=ss),
+            ))
+            return ev
+
+        ce4 = [
+            _cmd(355, "$game_variables[5]=0"),
+            _cmd(655, '$game_variables[5]=1 if @a=="黄门"'),
+            _cmd(111, 12, '@a=="网"'),
+            _cmd(117, 15, indent=1),
+            _cmd(412),
+            _cmd(111, 1, 5, 0, 0, 0),
+            _cmd(117, 13, indent=1),
+            _cmd(412),
+        ]
+        free_wall = _p2_event(1, _cmd(117, 4), name="暗墙")
+        guarded_wall = _p2_event(2, _cmd(117, 4), _cmd(102, ["打开", "放弃"], 0), name="暗墙")
+        door_wall = _p2_event(3, _cmd(122, 5, 5, 0, 0, 1), _cmd(117, 4), name="机构门")
+        named_door = _p2_event(4, _cmd(117, 4), name="网")
+        boss = _event(5, _cmd(117, 1), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[free_wall, guarded_wall, door_wall, named_door, boss], common={4: ce4})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["pure_dark_walls_opened"], 1)
+        self.assertIn((4, 1, 0), ir.cells)
+        self.assertNotIn((4, 2, 0), ir.cells)
+        self.assertEqual([e.kind for e in ir.events if e.at == (4, 3, 0)], ["door"])
+        self.assertNotIn((4, 4, 0), ir.cells)
+
+    def test_monster_kill_counter_gate_uses_event_prereqs_and_verifies(self):
+        def _var_gate(eid, vid, kval, name="暗墙?"):
+            p0 = SimpleNamespace(
+                condition=SimpleNamespace(switch1_valid=False, switch2_valid=False, variable_valid=False,
+                                          self_switch_valid=False, variable_id=0, variable_value=0, self_switch_ch="A"),
+                graphic=SimpleNamespace(tile_id=0, character_name="wall"),
+                trigger=0, through=False, list=[_cmd(0)],
+            )
+            p1 = SimpleNamespace(
+                condition=SimpleNamespace(switch1_valid=False, switch2_valid=False, variable_valid=True,
+                                          self_switch_valid=False, variable_id=vid, variable_value=kval, self_switch_ch="A"),
+                graphic=SimpleNamespace(tile_id=0, character_name="wall"),
+                trigger=4, through=False, list=[_cmd(117, 13), _cmd(122, vid, vid, 0, 0, 0), _cmd(0)],
+            )
+            p2 = SimpleNamespace(
+                condition=SimpleNamespace(switch1_valid=False, switch2_valid=False, variable_valid=False,
+                                          self_switch_valid=True, variable_id=0, variable_value=0, self_switch_ch="A"),
+                graphic=SimpleNamespace(tile_id=0, character_name=""),
+                trigger=0, through=False, list=[_cmd(0)],
+            )
+            return SimpleNamespace(id=eid, name=name, x=eid, y=0, pages=[p0, p1, p2])
+
+        g1 = _event(1, _cmd(117, 1), _cmd(122, 115, 115, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        g2 = _event(2, _cmd(117, 1), _cmd(122, 115, 115, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        gate = _var_gate(3, 115, 2)
+        goal = _event(4, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        # Separate impure counter touched by an NPC should stay blocked.
+        g3 = _event(5, _cmd(117, 1), _cmd(122, 116, 116, 1, 0, 1), _cmd(117, 13), name="怪物001")
+        npc = _event(6, _cmd(122, 116, 116, 0, 0, 1), name="npc")
+        bad_gate = _var_gate(7, 116, 1, name="假暗墙")
+        db = _rmxp_fixture(floor=[g1, g2, gate, goal, g3, npc, bad_gate], common={1: [_cmd(0)]})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["var_gates_parsed"], 1)
+        gate_idx = ir.event_at[(4, 3, 0)]
+        self.assertEqual(ir.events[gate_idx].kind, "talk")
+        self.assertEqual(ir.event_prereqs[gate_idx], (1 << ir.event_at[(4, 1, 0)]) | (1 << ir.event_at[(4, 2, 0)]))
+        self.assertNotIn((4, 7, 0), ir.cells)
+        sol, meta = static_solver.solve_tower(ir, seconds=2, width=50)
+        self.assertIsNotNone(sol, meta)
+        records = ir.unpack_route(sol)
+        final, _, _ = ir.verify_records(records, require_economy=True)
+        self.assertGreaterEqual(final.hp, 1)
 
 
 if __name__ == "__main__":

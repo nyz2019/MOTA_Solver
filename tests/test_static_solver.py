@@ -431,5 +431,36 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         self.assertTrue(any(d & (1 << 5) for d in opened_sets))
         self.assertFalse(any(d & (1 << 3) for d in opened_sets))
 
+    def test_collect_free_zero_loss_mask_handles_talk_and_prereqs(self):
+        from mota.ir import EventIR, StaticTowerIR
+        from mota.static_solver import collect_free
+
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "talk", None, "npc"),
+            EventIR(2, (1, 2, 0), "monster", (10, 1, 0, 0, 0, False, 1, 0, 0), "0损怪"),
+            EventIR(3, (1, 3, 0), "item", "cross", "十字架"),
+            EventIR(4, (1, 4, 0), "goal", False, "终点"),
+        ]
+        ir = StaticTowerIR(
+            "talk_prereq",
+            cells,
+            {},
+            events,
+            State((1, 0, 0), 100, 15, 0, 0, 0, 0, (0, 0, 0, 0), 0),
+            (1, 4, 0),
+            (1, 5, 0),
+            event_prereqs={(1, 2, 0): [(1, 3, 0)]},
+        )
+        analysis = TowerAnalysis(ir)
+        vis, rc, blk = analysis.init_reach(ir.initial.done, ir.initial.at)
+        node, nvis, nrc, _ = collect_free(ir, analysis, Node(ir.initial), vis, rc, blk)
+        # talk (idx 0) must be collected, revealing monster 1 (still blocked until item 2 is picked up),
+        # so monster 1 cannot pass resolve yet while item 2 wouldn't be revealed before monster 1.
+        self.assertTrue(node.state.done & (1 << 0))
+        self.assertFalse(node.state.done & (1 << 1))
+        self.assertTrue(nrc & (1 << 1))
+
+
 if __name__ == "__main__":
     unittest.main()

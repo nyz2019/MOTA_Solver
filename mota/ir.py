@@ -88,6 +88,9 @@ def _verify_economy_field(record, field, expected, step, *, required):
 class StaticTowerIR:
     """Engine-agnostic static Magic Tower representation with bitmask walk graph and Oracle."""
 
+    _loss_cache = None
+    event_prereqs = None
+
     def __init__(
         self,
         name,
@@ -271,15 +274,20 @@ class StaticTowerIR:
     def battle_loss(self, enemy, attack, defense, ward):
         """Compute HP loss for 7-, 8-, 9-, or 10-tuple static enemy templates."""
         eff_ward = ward if self.use_ward else 0
-        cache = getattr(self, "_loss_cache", None)
+        cache = self._loss_cache
         cache_key = None
-        if cache is not None and isinstance(enemy, tuple):
+        is_tuple = type(enemy) is tuple or isinstance(enemy, tuple)
+        if cache is not None and is_tuple:
             cache_key = (enemy, attack, defense, eff_ward, self.difficulty)
             cached = cache.get(cache_key, _MISS)
             if cached is not _MISS:
                 return cached
 
-        if _FAST_BATTLE_LOSS is not None and isinstance(enemy, tuple):
+        if (
+            _FAST_BATTLE_LOSS is not None
+            and is_tuple
+            and (len(enemy) <= 9 or not enemy[9] or len(enemy[9]) <= 4)
+        ):
             loss = _FAST_BATTLE_LOSS(enemy, attack, defense, eff_ward, self.difficulty)
             if cache_key is not None:
                 if len(cache) >= 65536:
@@ -314,10 +322,13 @@ class StaticTowerIR:
         else:
             def_eff = defense - int(defense * float(magic))
 
-        break_dmg = counter_flat = counter_atk = purge_dmg = 0
+        break_dmg = counter_flat = counter_atk = purge_dmg = fixed_dmg = 0
         counter_mode = 0
         if extra:
-            break_armor, counter_ratio, counter_mode, purge_ratio = extra
+            if len(extra) >= 5:
+                break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg = extra[:5]
+            else:
+                break_armor, counter_ratio, counter_mode, purge_ratio = extra
             if break_armor:
                 break_dmg = int(defense * break_armor)
             if counter_ratio and counter_mode == 2:
@@ -332,7 +343,7 @@ class StaticTowerIR:
         hits_taken = hero_turns - 1 + first
         counter_turns = hero_turns if counter_mode == 3 else (hits_taken + 1)
         extra_dmg = break_dmg + purge_dmg + (counter_flat * counter_turns if counter_flat else 0)
-        loss = max(0, hits_taken * hits * retaliation + extra_dmg - eff_ward)
+        loss = max(0, hits_taken * hits * retaliation + extra_dmg - eff_ward) + fixed_dmg
         if self.difficulty == "normal":
             loss = int(loss * 0.96)
         elif self.difficulty == "easy":
@@ -389,27 +400,29 @@ class StaticTowerIR:
 
     def resolve(self, state, index, origin):
         """Apply single interaction event at index from contact origin; return new State or None."""
-        if self.event_prereqs:
-            prereq = self.event_prereqs.get(index)
+        event_prereqs = self.event_prereqs
+        if event_prereqs:
+            prereq = event_prereqs.get(index)
             if prereq and (state.done & prereq) != prereq:
                 return None
         event = self.events[index]
         value = event.value
+        kind = event.kind
         at, hp, keys = origin, state.hp, state.keys
         attack, defense, ward, xp, rank = state.attack, state.defense, state.ward, state.xp, state.rank
         gold_gain = 0
-        is_ir = isinstance(state, IRState)
+        is_ir = type(state) is IRState or isinstance(state, IRState)
         lp = state.lp if is_ir else getattr(state, "lp", 0)
         is_boss = event.at == self.boss_at
 
-        if event.kind == "goal":
+        if kind == "goal":
             if is_boss:
                 if (state.done & self.required) != self.required:
                     return None
                 at = self.exit_at
                 if self._zero_keys_on_exit:
                     keys = (0, 0, 0) + keys[3:]
-        elif event.kind == "monster":
+        elif kind == "monster":
             if is_boss and (state.done & self.required) != self.required:
                 return None
             loss = self.battle_loss(value, attack, defense, ward)
@@ -419,21 +432,24 @@ class StaticTowerIR:
             xp += value[3]
             if len(value) > 8:
                 gold_gain = value[8]
-            while rank < len(self.growth):
-                threshold, a, d, m = self.growth[rank]
-                if xp < threshold:
-                    break
-                xp -= threshold
-                rank += 1
-                attack += a
-                defense += d
-                ward += m
+            growth = self.growth
+            if growth:
+                n_growth = len(growth)
+                while rank < n_growth:
+                    threshold, a, d, m = growth[rank]
+                    if xp < threshold:
+                        break
+                    xp -= threshold
+                    rank += 1
+                    attack += a
+                    defense += d
+                    ward += m
             if is_boss:
                 at = self.exit_at
                 if self._zero_keys_on_exit:
                     keys = (0, 0, 0) + keys[3:]
-        elif event.kind == "stat":
-            pairs = (value,) if isinstance(value[0], int) else value
+        elif kind == "stat":
+            pairs = (value,) if type(value[0]) is int or isinstance(value[0], int) else value
             for stat, gain in pairs:
                 if stat == 2:
                     attack += gain
@@ -443,29 +459,31 @@ class StaticTowerIR:
                     ward += gain
                 else:
                     raise ValueError(f"Unsupported stat {stat}")
-        elif event.kind == "hp":
+        elif kind == "hp":
             hp += value
-        elif event.kind == "gold":
+        elif kind == "gold":
             gold_gain = int(value)
-        elif event.kind == "lp":
+        elif kind == "lp":
             if state.done & (1 << index):
                 return None
             lp += value
-        elif event.kind == "toll":
-            if state.done & (1 << index) or getattr(state, "gold", 0) < value:
+        elif kind == "toll":
+            cur_gold = state.gold if is_ir else getattr(state, "gold", 0)
+            if state.done & (1 << index) or cur_gold < value:
                 return None
             gold_gain = -value
-        elif event.kind == "key":
-            color_idx, qty = (value, 1) if isinstance(value, int) else value
+        elif kind == "key":
+            color_idx, qty = (value, 1) if (type(value) is int or isinstance(value, int)) else value
             count = keys[color_idx] + qty
             keys = keys[:color_idx] + (count,) + keys[color_idx + 1:]
-        elif event.kind == "door":
+        elif kind == "door":
             if not keys[value]:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
-        elif event.kind == "item":
+        elif kind == "item":
             pass
 
+        done_next = state.done | (1 << index)
         if self.uses_gold_state or self.uses_lp_state or is_ir:
             return IRState(
                 at,
@@ -476,12 +494,12 @@ class StaticTowerIR:
                 xp,
                 rank,
                 keys,
-                state.done | (1 << index),
+                done_next,
                 gold=(state.gold if is_ir else getattr(state, "gold", 0)) + gold_gain,
                 shop_counts=state.shop_counts if is_ir else getattr(state, "shop_counts", ()),
                 lp=lp,
             )
-        return State(at, hp, attack, defense, ward, xp, rank, keys, state.done | (1 << index))
+        return State(at, hp, attack, defense, ward, xp, rank, keys, done_next)
 
     def resolve_shop(self, state, shop_idx, option_idx, origin):
         """Apply single shop purchase from contact origin; return new IRState or None."""

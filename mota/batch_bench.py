@@ -27,6 +27,8 @@ CURATED_S1_SHOP_RELS = (
     "未知作者的魔塔/寻死之路",
     "已知作者的魔塔/herbsmog - 魔塔——恶魔刀锋10层测试版",
 )
+# Named traits whose damage mutates global battle-history variables (e.g. 9960 仇恨 V[111]).
+_STATEFUL_DYNAMIC_NAMED_TRAITS = frozenset({9960})
 
 
 def _tower_fingerprint(ir):
@@ -234,11 +236,20 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
     entry["use_ward"] = ir.use_ward
     entry["monsters_map"] = sum(1 for e in ir.events if e.kind == "monster")
     entry["shops_parsed"] = audit.get("shops_parsed", len(ir.shops))
-    for counter in ("exp_shops_parsed", "tolls_parsed", "pure_dark_walls_opened"):
+    for counter in (
+        "exp_shops_parsed",
+        "tolls_parsed",
+        "pure_dark_walls_opened",
+        "ignored_equip_items",
+        "ignored_npcs",
+        "ignored_passive_items",
+        "unhandled_events",
+    ):
         entry[counter] = audit.get(counter, 0)
     entry["shops_ignored"] = audit.get("ignored_shops", 0)
     entry["pricing"] = _summarize_pricing(ir)
     entry["ignored_level_items"] = audit.get("ignored_level_items", 0)
+    entry["unmodeled_named_traits"] = dict(audit.get("unmodeled_named_traits") or {})
 
     if seen_fp is not None:
         fp = _tower_fingerprint(ir)
@@ -248,6 +259,15 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
             entry["note"] = f"同构镜像于 `{seen_fp[fp]}`"
             return entry, ir
         seen_fp[fp] = rel
+
+    dyn_traits = {
+        code: count for code, count in entry["unmodeled_named_traits"].items()
+        if code in _STATEFUL_DYNAMIC_NAMED_TRAITS
+    }
+    if dyn_traits:
+        entry["status"] = "unsupported"
+        entry["note"] = f"unmodeled_dynamic_traits:{dyn_traits}"
+        return entry, ir
 
     healthy, reason = validate_tower_health(ir)
     if not healthy:
@@ -286,7 +306,9 @@ def _evaluate_rmxp_tower(root, rel, family, scale, seconds, width, seen_fp=None,
 
     try:
         records = ir.unpack_route(sol)
-        final, counts, minimum = ir.verify_records(records)
+        final, counts, minimum = ir.verify_records(records, require_economy=True)
+        if minimum < 1:
+            raise ValueError(f"min_hp {minimum} < 1")
         entry["verified"] = True
         entry["status"] = "solved"
         entry["solved_hp"] = final.hp
@@ -459,6 +481,181 @@ def run_shop_benchmark(
     return lightq_rows, s0_shop_rows, s1_shop_rows
 
 
+def _cluster_s1_blockers(rows):
+    """Aggregate S1 statuses, health reasons, unmodeled traits, and audit gaps."""
+    status_counts = Counter(r["status"] for r in rows)
+    invalid_reasons = Counter()
+    unsup_reasons = Counter()
+    trait_counts = Counter()
+    unsolved_reasons = Counter()
+    for r in rows:
+        if r["status"] == "invalid_static":
+            invalid_reasons[r["note"]] += 1
+        elif r["status"] == "unsupported":
+            reason = r["note"].split(":", 1)[0]
+            unsup_reasons[reason] += 1
+        elif r["status"] == "unsolved":
+            if r.get("shops_ignored"):
+                unsolved_reasons["shops_ignored"] += 1
+            elif r.get("ignored_level_items"):
+                unsolved_reasons["ignored_level_items"] += 1
+            elif r.get("ignored_equip_items"):
+                unsolved_reasons["ignored_equip_items"] += 1
+            elif r.get("dark_wall_count", 0) > r.get("pure_dark_walls_opened", 0):
+                unsolved_reasons["unparsed_dark_walls"] += 1
+            else:
+                unsolved_reasons["search_or_budget"] += 1
+        for code in (r.get("unmodeled_named_traits") or {}):
+            trait_counts[int(code)] += 1
+    return {
+        "statuses": dict(status_counts),
+        "invalid_reasons": dict(invalid_reasons),
+        "unsupported_reasons": dict(unsup_reasons),
+        "unmodeled_trait_towers": dict(trait_counts),
+        "unsolved_clusters": dict(unsolved_reasons),
+    }
+
+
+def run_s1_full_benchmark(
+    corpus_root,
+    catalog_path=None,
+    report_path=None,
+    seconds_per_tower=15.0,
+    width=300,
+    baseline_rows=None,
+    save_json_path=None,
+):
+    """Run batch conversion, solving, and replay verification across all cataloged S1 towers."""
+    root = validate_corpus_root(corpus_root)
+    records = _screening_records(root, catalog_path)
+    s1_list = [record for record in records if record["tier"] == "S1_classic_static"]
+    s1_list.sort(key=lambda r: (r["monsters_total"], r["rel_path"]))
+
+    seen_fp = {}
+    rows = []
+    for idx, r in enumerate(s1_list, 1):
+        entry, _ = _evaluate_rmxp_tower(
+            root,
+            r["rel_path"],
+            r["template_family"],
+            r["scale"],
+            seconds=seconds_per_tower,
+            width=width,
+            seen_fp=seen_fp,
+            extra_meta={
+                "dark_wall_count": r.get("dark_wall_count", 0),
+                "ext_traits": list(r.get("extended_static_traits", ())),
+            },
+        )
+        rows.append(entry)
+        if idx % 10 == 0 or idx == len(s1_list):
+            solved_so_far = sum(1 for row in rows if row["status"] == "solved" and row["verified"])
+            print(f"[S1 {idx}/{len(s1_list)}] solved={solved_so_far} last={r['rel_path']} -> {entry['status']} ({entry['seconds']}s)", flush=True)
+
+    if save_json_path is not None:
+        json_path = Path(save_json_path)
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        json_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    md = _render_s1_full_report(
+        rows, seconds=seconds_per_tower, width=width, baseline_rows=baseline_rows,
+    )
+    if report_path is not None:
+        out_path = Path(report_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(md, encoding="utf-8")
+    return rows
+
+
+def _render_s1_full_report(rows, *, seconds, width, baseline_rows=None):
+    unique = [r for r in rows if r["status"] != "duplicate"]
+    supported = [r for r in unique if r["status"] not in ("unsupported", "parse_error")]
+    valid = _valid_static_rows(supported)
+    solved = [r for r in valid if r["status"] == "solved" and r["verified"]]
+    invalid = [r for r in supported if r["status"] == "invalid_static"]
+    unsup = [r for r in unique if r["status"] == "unsupported"]
+    parse_errs = [r for r in unique if r["status"] == "parse_error"]
+    clusters = _cluster_s1_blockers(unique)
+
+    lines = [
+        "# RMXP S1 全量静态塔批量实测与阻塞归因报告",
+        "",
+        "## 一、 总览",
+        "",
+        f"- 每塔搜索预算：`seconds={seconds:g}`、`width={width}`，全量通过路线均经 `verify_records(..., require_economy=True)` 校验。",
+        f"- S1 候选条目：**{len(rows)}**（去重后独立作品：**{len(unique)}**，同构重复：{len(rows) - len(unique)}）",
+        f"- 不支持 / 解析失败：**{len(unsup)}** `unsupported` + **{len(parse_errs)}** `parse_error`",
+        f"- 成功转入 `StaticTowerIR` 独立塔：**{len(supported)}**（有效静态塔 **{len(valid)}**，`invalid_static` **{len(invalid)}**）",
+        f"- **完整通关且独立回放验算通过／有效静态塔：`{len(solved)} / {len(valid)}`**（占比 **{100.0 * len(solved) / max(len(valid), 1):.1f}%**）",
+        f"- EXP 店／收费门／开放纯装饰暗墙累计解析：**{_audit_counts(supported)}**",
+    ]
+    if baseline_rows is not None:
+        base_unique = [r for r in baseline_rows if r["status"] != "duplicate"]
+        base_valid = _valid_static_rows(base_unique)
+        base_solved = [r for r in base_valid if r["status"] == "solved" and r["verified"]]
+        base_map = {r["rel_path"]: r for r in baseline_rows}
+        newly_solved = [
+            r["rel_path"] for r in solved
+            if base_map.get(r["rel_path"], {}).get("status") != "solved"
+        ]
+        lines.append(
+            f"- 与 Phase 2A 基线对比：**{len(base_solved)} / {len(base_valid)} -> {len(solved)} / {len(valid)}**"
+            f"（净增通关 **{len(newly_solved)}** 座）"
+        )
+    else:
+        newly_solved = []
+
+    lines.extend([
+        "",
+        "## 二、 按规模分层汇总",
+        "",
+        "| 规模 | 候选数 | 独立塔 | `unsupported` | `invalid_static` | 有效静态塔 | 通关且验算 PASS | 有效通过率 |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ])
+    for scale in ("micro", "small", "medium", "large"):
+        s_all = [r for r in rows if r["scale"] == scale]
+        s_uniq = [r for r in unique if r["scale"] == scale]
+        s_unsup = [r for r in s_uniq if r["status"] in ("unsupported", "parse_error")]
+        s_inv = [r for r in s_uniq if r["status"] == "invalid_static"]
+        s_val = _valid_static_rows(s_uniq)
+        s_sol = [r for r in s_val if r["status"] == "solved" and r["verified"]]
+        pct = f"{100.0 * len(s_sol) / max(len(s_val), 1):.1f}%" if s_val else "-"
+        lines.append(
+            f"| `{scale}` | {len(s_all)} | {len(s_uniq)} | {len(s_unsup)} | {len(s_inv)} | "
+            f"{len(s_val)} | **{len(s_sol)}** | {pct} |"
+        )
+
+    lines.extend(["", "## 三、 未解与阻塞原因聚类", ""])
+    if newly_solved:
+        lines.append("- **本轮新增通关作品**：" + "、".join(f"`{rel}`" for rel in newly_solved))
+    lines.append(f"- 状态分布：`{clusters['statuses']}`")
+    if clusters["invalid_reasons"]:
+        lines.append(f"- `invalid_static` 分布：`{clusters['invalid_reasons']}`")
+    if clusters["unsupported_reasons"]:
+        lines.append(f"- `unsupported` 分布：`{clusters['unsupported_reasons']}`")
+    if clusters["unsolved_clusters"]:
+        lines.append(f"- `unsolved` 主因聚类：`{clusters['unsolved_clusters']}`")
+    if clusters["unmodeled_trait_towers"]:
+        lines.append(f"- 含未建模 Named Traits 的独立塔统计：`{clusters['unmodeled_trait_towers']}`")
+
+    lines.extend([
+        "",
+        "## 四、 逐塔明细",
+        "",
+        "| 相对路径 | 规模 | 地图怪 | 商店 | 初始(HP/攻/防/魔) | 状态 | 出塔HP (最低) | 耗时(s) | 说明 / 阻塞摘要 |",
+        "| :--- | :--- | ---: | ---: | :--- | :---: | :---: | ---: | :--- |",
+    ])
+    for r in rows:
+        hp_col = f"{r['solved_hp']} ({r['min_hp']})" if r["solved_hp"] is not None else "-"
+        lines.append(
+            f"| `{r['rel_path']}` | `{r['scale']}` | {r['monsters_map']} | {r['shops_parsed']} | "
+            f"`{r['init_stats']}` | **{r['status']}**{' (PASS)' if r['verified'] else ''} | "
+            f"{hp_col} | {r['seconds']} | {r['note']} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _render_lightq_section(lines, lightq_rows):
     lines.extend(["## 一、 LightQ 基准回归（经 Unified IR 重算与验算）", ""])
     if not lightq_rows:
@@ -613,6 +810,9 @@ def main():
     parser.add_argument("--catalog", type=Path, help="Use an existing screening catalog")
     parser.add_argument("--report", type=Path, help="Write the S0 Markdown report")
     parser.add_argument("--shop-report", type=Path, help="Run the shop benchmark and write its report")
+    parser.add_argument("--s1-full-report", type=Path, help="Run the full 86-tower S1 benchmark and write its report")
+    parser.add_argument("--save-json", type=Path, help="Save raw S1 full benchmark rows to JSON")
+    parser.add_argument("--baseline-json", type=Path, help="Optional baseline JSON for S1 comparison")
     parser.add_argument("--all-s1", action="store_true", help="Use all cataloged S1 shop towers for the shop report")
     parser.add_argument("--seconds", type=float, default=15.0)
     parser.add_argument("--width", type=int, default=400)
@@ -626,16 +826,25 @@ def main():
         parser.error("Pass --root or set MOTA_LEGACY_CORPUS to the game or collection directory")
     if args.all_s1 and args.shop_report is None:
         parser.error("--all-s1 requires --shop-report")
+    s1_only = (
+        args.s1_full_report is not None
+        and args.report is None
+        and args.shop_report is None
+        and not args.lightq
+    )
     try:
-        lightq_rows, s0_results = run_benchmark(
-            corpus_root=root,
-            catalog_path=args.catalog,
-            report_path=args.report,
-            seconds_per_s0=args.seconds,
-            width_s0=args.width,
-            solve_necro=not args.skip_necro_solve,
-            include_lightq=args.lightq,
-        )
+        lightq_rows = []
+        s0_results = []
+        if not s1_only:
+            lightq_rows, s0_results = run_benchmark(
+                corpus_root=root,
+                catalog_path=args.catalog,
+                report_path=args.report,
+                seconds_per_s0=args.seconds,
+                width_s0=args.width,
+                solve_necro=not args.skip_necro_solve,
+                include_lightq=args.lightq,
+            )
         shop_results = None
         if args.shop_report is not None:
             shop_results = run_shop_benchmark(
@@ -647,14 +856,31 @@ def main():
                 lightq_rows=lightq_rows,
                 all_s1=args.all_s1,
             )
+        s1_full_rows = None
+        if args.s1_full_report is not None:
+            baseline_rows = (
+                json.loads(args.baseline_json.read_text(encoding="utf-8"))
+                if args.baseline_json is not None
+                else None
+            )
+            s1_full_rows = run_s1_full_benchmark(
+                corpus_root=root,
+                catalog_path=args.catalog,
+                report_path=args.s1_full_report,
+                seconds_per_tower=args.seconds,
+                width=args.shop_width,
+                baseline_rows=baseline_rows,
+                save_json_path=args.save_json,
+            )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
     if args.lightq:
         print("LightQ Unified-IR results:", json.dumps(lightq_rows, ensure_ascii=False))
-    solved = sum(1 for r in s0_results if r["status"] == "solved")
-    supported = len(_valid_static_rows(s0_results))
-    print(f"S0 unique solved & verified: {solved}/{supported} (total rows={len(s0_results)})")
+    if s0_results:
+        solved = sum(1 for r in s0_results if r["status"] == "solved")
+        supported = len(_valid_static_rows(s0_results))
+        print(f"S0 unique solved & verified: {solved}/{supported} (total rows={len(s0_results)})")
     if args.report is not None:
         print(f"Report written to {args.report}")
     if shop_results is not None:
@@ -664,6 +890,11 @@ def main():
             f"S1 solved={sum(1 for r in s1_shop_rows if r['status'] == 'solved')}/{len(_valid_static_rows(s1_shop_rows))}"
         )
         print(f"Shop report written to {args.shop_report}")
+    if s1_full_rows is not None:
+        s1_val = _valid_static_rows([r for r in s1_full_rows if r["status"] != "duplicate"])
+        s1_sol = sum(1 for r in s1_val if r["status"] == "solved" and r["verified"])
+        print(f"S1 full benchmark: solved={s1_sol}/{len(s1_val)} (total rows={len(s1_full_rows)})")
+        print(f"S1 report written to {args.s1_full_report}")
 
 
 if __name__ == "__main__":

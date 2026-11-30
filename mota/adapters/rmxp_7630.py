@@ -1,5 +1,5 @@
 """General Adapter for 7630-family unpacked RMXP Magic Towers into StaticTowerIR."""
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import re
 import zlib
@@ -872,6 +872,184 @@ def _is_cosmetic_dark_wall(pages):
     return bool(active_paths) and all(any(_clears_final_page(c, pages) for c in branch) for branch in active_paths)
 
 
+CE4_VAR5_NAME_RE = re.compile(r"\$game_variables\[5\]\s*=\s*(-?\d+)\s+if\s+@a\s*==\s*[\"']([^\"']+)[\"']")
+CE4_VAR5_DEFAULT_RE = re.compile(r"\$game_variables\[5\]\s*=\s*0(?:\s|$|#)")
+CE4_NAME_COND_RE = re.compile(r"@a\s*==\s*[\"']([^\"']+)[\"']")
+
+
+def _ce4_free_zero_info(ce_list):
+    """Detect whether CE 4 defines an uncosted V[5]==0 clear branch and track name overrides."""
+    if len(ce_list) <= 4 or not ce_list[4]:
+        return False, False, frozenset()
+    cmds = [c for c in (getattr(ce_list[4], "list", ()) or ()) if c.code]
+    resets_v5_zero = False
+    nonzero_names = set()
+    for block in _join_scripts(cmds):
+        for line in block.splitlines():
+            if CE4_VAR5_DEFAULT_RE.search(line):
+                resets_v5_zero = True
+            for m in CE4_VAR5_NAME_RE.finditer(line):
+                if int(m.group(1)) != 0:
+                    nonzero_names.add(m.group(2))
+    for c in cmds:
+        if c.code == 111 and len(c.parameters) >= 2 and c.parameters[0] == 12:
+            cond_s = string(c.parameters[1])
+            for nm in CE4_NAME_COND_RE.findall(cond_s):
+                nonzero_names.add(nm)
+        elif c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [5, 5, 0, 0, 0]:
+            resets_v5_zero = True
+    for idx, c in enumerate(cmds):
+        if c.code == 111 and len(c.parameters) >= 5 and c.parameters[:5] == [1, 5, 0, 0, 0]:
+            base_indent = c.indent
+            branch = []
+            j = idx + 1
+            while j < len(cmds):
+                cj = cmds[j]
+                if cj.indent == base_indent and cj.code in (411, 412):
+                    break
+                if cj.indent > base_indent:
+                    branch.append(cj)
+                j += 1
+            clears = any(
+                (bc.code == 117 and bc.parameters == [13])
+                or bc.code == 214
+                or (bc.code == 123 and len(bc.parameters) >= 2 and bc.parameters[1] == 0)
+                for bc in branch
+            )
+            consumes_item = any(
+                bc.code == 126 and len(bc.parameters) >= 2 and bc.parameters[1] == 1
+                for bc in branch
+            )
+            has_inner_cond = any(bc.code == 111 for bc in branch)
+            if clears and not consumes_item and not has_inner_cond:
+                return True, resets_v5_zero, frozenset(nonzero_names)
+    return False, resets_v5_zero, frozenset(nonzero_names)
+
+
+def _is_ce4_free_dark_wall(
+    pages, ename, v5_vals, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init
+):
+    if not ce4_has_free_zero or ename in ce4_nonzero_names or ename in DOOR_COLOR_MAP:
+        return False
+    if not v5_vals:
+        if not (ce4_resets_v5_zero or int(vars_init.get(5, 0)) == 0):
+            return False
+    elif any(v != 0 for v in v5_vals):
+        return False
+    if any(_has_page_gate(page) for page in pages) or pages[0].condition.self_switch_valid:
+        return False
+    if not _blank_final_page(pages) or len(pages) != 2:
+        return False
+    last_cond = pages[-1].condition
+    if not (last_cond.self_switch_valid and string(last_cond.self_switch_ch) == "A"):
+        return False
+    cmds = [c for c in pages[0].list if c.code]
+    if not any(c.code == 117 and c.parameters == [4] for c in cmds):
+        return False
+    for c in cmds:
+        if (
+            (c.code == 117 and c.parameters in ([4], [5], [13]))
+            or (c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [5, 5, 0, 0, 0])
+            or _presentation_command(c)
+            or _clears_final_page(c, pages)
+            or (c.code == 111 and c.parameters == [0, 9, 0])
+            or c.code in (115, 411, 412)
+        ):
+            continue
+        return False
+    return True
+
+
+def _var_gate_spec(
+    pages, ename, ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names, vars_init
+):
+    """Return (var_id, threshold) for a 3-page variable-counter barrier, else None."""
+    if len(pages) != 3 or not _blank_final_page(pages):
+        return None
+    pg0, pg1, pg2 = pages
+    if _has_page_gate(pg0) or pg0.condition.self_switch_valid:
+        return None
+    cmds0 = [c for c in (getattr(pg0, "list", ()) or ()) if c.code]
+    for c in cmds0:
+        if (
+            c.code in (101, 401, 108, 408, 115, 250, 411, 412)
+            or (c.code == 111 and c.parameters == [0, 9, 0])
+            or (c.code == 121 and _standard_switch_command(c))
+        ):
+            continue
+        return None
+    cond1 = pg1.condition
+    if (
+        not cond1.variable_valid
+        or cond1.switch1_valid
+        or cond1.switch2_valid
+        or cond1.self_switch_valid
+    ):
+        return None
+    vid = int(cond1.variable_id)
+    kval = int(cond1.variable_value)
+    if vid <= 20 or kval <= 0:
+        return None
+    can_ce4_clear = (
+        ce4_has_free_zero
+        and ename not in ce4_nonzero_names
+        and ename not in DOOR_COLOR_MAP
+        and (ce4_resets_v5_zero or int(vars_init.get(5, 0)) == 0)
+        and pg2.condition.self_switch_valid
+        and string(pg2.condition.self_switch_ch) == "A"
+    )
+    has_clear = False
+    cmds1 = [c for c in (getattr(pg1, "list", ()) or ()) if c.code]
+    for c in cmds1:
+        if _clears_final_page(c, pages) or c.code == 214 or (c.code == 117 and c.parameters == [13]):
+            has_clear = True
+            continue
+        if c.code == 117 and c.parameters == [4]:
+            if not can_ce4_clear:
+                return None
+            has_clear = True
+            continue
+        if c.code == 117 and c.parameters == [5]:
+            continue
+        if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [vid, vid, 0, 0, 0]:
+            continue
+        if _presentation_command(c) or (c.code == 111 and c.parameters == [0, 9, 0]) or c.code in (115, 411, 412):
+            continue
+        return None
+    if not has_clear:
+        return None
+    return vid, kval
+
+
+def _record_non_monster_var_writes(pages, impure_vars):
+    """Record variables (> 20) written by non-monster events, ignoring a var-gate's self-reset."""
+    for idx, pg in enumerate(pages):
+        self_reset_vid = None
+        if (
+            len(pages) == 3
+            and idx == 1
+            and pg.condition.variable_valid
+            and not pg.condition.switch1_valid
+            and not pg.condition.switch2_valid
+            and not pg.condition.self_switch_valid
+        ):
+            self_reset_vid = int(pg.condition.variable_id)
+        for c in getattr(pg, "list", ()) or ():
+            if c.code == 122 and len(c.parameters) >= 5:
+                v0, v1, op, src, val = (
+                    int(c.parameters[0]),
+                    int(c.parameters[1]),
+                    int(c.parameters[2]),
+                    int(c.parameters[3]),
+                    int(c.parameters[4]),
+                )
+                for vid in range(v0, v1 + 1):
+                    if vid > 20:
+                        if vid == self_reset_vid and v0 == v1 and op == 0 and src == 0 and val == 0:
+                            continue
+                        impure_vars.add(vid)
+
+
 def _is_explicit_ending(pages, ename, is_monster):
     for page in pages:
         cmds = page.list
@@ -1269,6 +1447,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
         return cid
 
     ce14_spec = _parse_ce14_shop_spec(ce_list, vars_init)
+    ce4_has_free_zero, ce4_resets_v5_zero, ce4_nonzero_names = _ce4_free_zero_info(ce_list)
     party_members = getattr(sys_obj, "party_members", [])
     flat_levels = _flat_actor_levels(scripts, actors, party_members)
     actor_selectors = (0, 1) if party_members == [1] else (1,)
@@ -1285,6 +1464,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
         "exp_shops_parsed": 0,
         "tolls_parsed": 0,
         "pure_dark_walls_opened": 0,
+        "var_gates_parsed": 0,
         "gold_pickups": 0,
         "ignored_npcs": 0,
         "ignored_passive_items": 0,
@@ -1294,6 +1474,9 @@ def load_rmxp_7630(game_dir, objective="auto"):
         "goal_source": None,
         "resolved_objective": objective,
     }
+    monster_var_incs = defaultdict(list)
+    impure_vars = set()
+    candidate_var_gates = []
 
     use_alt_stair_global = sw_state.get(34, False)
 
@@ -1338,13 +1521,17 @@ def load_rmxp_7630(game_dir, objective="auto"):
 
             ce_calls = {c.parameters[0] for c in all_cmds if c.code == 117 and c.parameters}
             codes_present = {c.code for c in all_cmds}
+            mm = MONSTER_NAME_RE.match(ename)
+            is_monster = (1 in ce_calls) or (301 in codes_present) or (bool(mm) and 101 not in codes_present)
+            if not is_monster:
+                _record_non_monster_var_writes(pages, impure_vars)
 
             # 1. Direct transfer / CE 7 stair portals
             direct_201 = [
                 c.parameters for c in all_cmds
                 if c.code == 201 and c.parameters and c.parameters[0] == 0 and c.parameters[1] in playable_set
             ]
-            if direct_201 and not (1 in ce_calls or MONSTER_NAME_RE.match(ename)):
+            if direct_201 and not (1 in ce_calls or mm):
                 _, dst_mid, dst_x, dst_y = direct_201[0][:4]
                 dst_pos = (dst_mid, dst_x, dst_y)
                 portals[pos] = dst_pos
@@ -1386,9 +1573,6 @@ def load_rmxp_7630(game_dir, objective="auto"):
 
             if pos in occupied_coords:
                 continue
-
-            mm = MONSTER_NAME_RE.match(ename)
-            is_monster = (1 in ce_calls) or (301 in codes_present) or (bool(mm) and 101 not in codes_present)
 
             if not is_monster and 125 in codes_present and 111 in codes_present:
                 cost = _parse_paid_toll(pages)
@@ -1469,6 +1653,24 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 all_monsters.append((floor_order, ev_idx, ev_ir))
                 if is_explicit_end:
                     explicit_boss_monsters.append((floor_order, ev_idx, ev_ir))
+                inc_by_var = {}
+                for c in cmds0:
+                    if c.code == 122 and len(c.parameters) >= 5:
+                        v0, v1, op, src, val_c = (
+                            int(c.parameters[0]),
+                            int(c.parameters[1]),
+                            int(c.parameters[2]),
+                            int(c.parameters[3]),
+                            int(c.parameters[4]),
+                        )
+                        for vid in range(v0, v1 + 1):
+                            if vid > 20:
+                                if v0 == v1 and op == 1 and src == 0 and val_c > 0:
+                                    inc_by_var[vid] = inc_by_var.get(vid, 0) + val_c
+                                else:
+                                    impure_vars.add(vid)
+                for vid, amt in inc_by_var.items():
+                    monster_var_incs[vid].append((pos, amt))
                 continue
 
             # 3. Non-monster explicit ending / goal
@@ -1657,6 +1859,19 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     occupied_coords.add(pos)
                     cells.add(pos)
                     continue
+                if _is_ce4_free_dark_wall(
+                    pages,
+                    ename,
+                    v5_vals,
+                    ce4_has_free_zero,
+                    ce4_resets_v5_zero,
+                    ce4_nonzero_names,
+                    vars_init,
+                ):
+                    occupied_coords.add(pos)
+                    cells.add(pos)
+                    audit["pure_dark_walls_opened"] += 1
+                    continue
 
             # 7.5 Loose map gold pickups
             if (125 in codes_present) and (14 not in ce_calls) and (302 not in codes_present) and (102 not in codes_present):
@@ -1678,6 +1893,17 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 cells.add(pos)
                 audit["pure_dark_walls_opened"] += 1
                 continue
+
+            vg_spec = _var_gate_spec(
+                pages,
+                ename,
+                ce4_has_free_zero,
+                ce4_resets_v5_zero,
+                ce4_nonzero_names,
+                vars_init,
+            )
+            if vg_spec is not None:
+                candidate_var_gates.append((eid, pos, ename, vg_spec[0], vg_spec[1]))
 
             # 8. Remaining ignored shops/NPCs/decorations: remove permanently blocking tiles from cells
             is_shop = is_shop_like or ("商店" in ename)
@@ -1725,6 +1951,24 @@ def load_rmxp_7630(game_dir, objective="auto"):
             )
             if not is_vanishing and any(_has_graphic(page) and not page.through for page in pages):
                 blocked_npc_cells.add(pos)
+
+    event_prereqs = {}
+    for eid, pos, ename, vid, kval in candidate_var_gates:
+        if pos in occupied_coords or vid in impure_vars:
+            continue
+        incs = monster_var_incs.get(vid, ())
+        init_v = int(vars_init.get(vid, 0))
+        if not incs or init_v >= kval or init_v + sum(d for _, d in incs) != kval:
+            continue
+        req_positions = tuple(dict.fromkeys(mpos for mpos, _ in incs))
+        if not all(mpos in occupied_coords for mpos in req_positions):
+            continue
+        events.append(EventIR(eid, pos, "talk", None, ename))
+        occupied_coords.add(pos)
+        blocked_npc_cells.discard(pos)
+        cells.add(pos)
+        event_prereqs[pos] = req_positions
+        audit["var_gates_parsed"] += 1
 
     start_at = init_info["start_at"]
     cells -= (blocked_npc_cells - {start_at})
@@ -1845,5 +2089,6 @@ def load_rmxp_7630(game_dir, objective="auto"):
         key_names=("黄", "蓝", "红", "绿"),
         shops=shops,
         metadata={"source": str(game_dir), "audit": audit},
+        event_prereqs=event_prereqs,
     )
     return ir, audit

@@ -1,4 +1,5 @@
 """Import the declarative, static subset of mota-js projects without running JavaScript."""
+import json
 import math
 import re
 from collections import Counter
@@ -481,10 +482,34 @@ def _ratio(value, where):
     return float(value)
 
 
+_LEVEL_CHOOSE_ENEMY_NUM_FIELDS = frozenset({"hp", "atk", "def", "money", "exp", "n", "damage"})
+_LEVEL_CHOOSE_ENEMY_RATIO_FIELDS = frozenset({"defValue", "atkValue", "breakArmor", "counterAttack", "purify"})
+
+
+def _parse_enemy_override_value(field, raw, where):
+    if field == "special":
+        parsed = raw
+        if isinstance(parsed, str):
+            try:
+                parsed = json.loads(parsed)
+            except json.JSONDecodeError as exc:
+                _reject("dynamic_event", where, f"invalid special override {raw!r}: {exc}")
+        if type(parsed) is int:
+            return parsed
+        if isinstance(parsed, list) and all(type(x) is int for x in parsed):
+            return list(parsed)
+        _reject("dynamic_event", where, f"unsupported special override {raw!r}")
+    if field in _LEVEL_CHOOSE_ENEMY_NUM_FIELDS:
+        return _number(raw, where)
+    if field in _LEVEL_CHOOSE_ENEMY_RATIO_FIELDS:
+        return _ratio(raw, where)
+    _reject("dynamic_event", where, f"unsupported enemy override field {field!r}")
+
+
 def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
-    if any(type(entry) is not int or (entry not in range(10) and entry != 20) for entry in special):
+    if any(type(entry) is not int or (entry not in range(10) and entry not in (20, 22)) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
     if flags.get("enableAddPoint") and enemy.get("point", 0):
         _reject("unsupported_enemy", where, "battle triggers an attribute point event")
@@ -507,6 +532,7 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
                f"{where} purify")
         if 9 in special else 0.0
     )
+    fixed_damage = _number(enemy.get("damage", 0), f"{where} damage") if 22 in special else 0
     base = (
         _number(enemy.get("hp"), where, 1),
         _number(enemy.get("atk"), where),
@@ -515,6 +541,8 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
         int(1 in special), 2 in special, hits, int(3 in special),
         _number(enemy.get("money", 0), where),
     )
+    if fixed_damage:
+        return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage),)
     if any((break_armor, counter_ratio, purge_ratio)):
         return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio),)
     return base
@@ -724,23 +752,49 @@ class _Project:
             label = str(name_val or title_val or f"choice_{len(self.level_choices) + 1}")
             if not actions:
                 empty_choices += 1
-                self.level_choices.append((label, name_val, title_val, ()))
+                self.level_choices.append((label, name_val, title_val, (), (), ()))
                 continue
             overrides = []
+            enemy_overrides = []
+            value_overrides = []
             for act in actions:
                 kind = act.get("type")
                 name = act.get("name")
                 op = "+=" if kind == "addValue" else act.get("operator")
-                if kind not in ("setValue", "addValue") or op not in (None, "=", "+=") or name not in static_stats:
+                if kind == "setEnemy" and isinstance(act.get("id"), str) and isinstance(name, str):
+                    enemy_id = act["id"]
+                    if enemy_id not in self.enemies or not isinstance(self.enemies[enemy_id], dict):
+                        _reject("dynamic_event", "data.js main.levelChoose", f"unknown enemy {enemy_id!r}")
+                    enemy_overrides.append((enemy_id, name, _parse_enemy_override_value(name, act.get("value"), "data.js main.levelChoose")))
+                elif kind == "setGlobalValue" and isinstance(name, str) and op in (None, "="):
+                    value_overrides.append((name, _number(act.get("value"), "data.js main.levelChoose")))
+                elif kind in ("setValue", "addValue") and op in (None, "=", "+=") and name in static_stats:
+                    overrides.append((name.removeprefix("status:"), op, _number(act.get("value"), "data.js main.levelChoose")))
+                else:
                     _reject("dynamic_event", "data.js main.levelChoose",
                             f"unsupported actions {[a.get('type') for a in actions]!r}")
-                overrides.append((name.removeprefix("status:"), op, _number(act.get("value"), "data.js main.levelChoose")))
-            self.level_choices.append((label, name_val, title_val, tuple(overrides)))
+            self.level_choices.append(
+                (label, name_val, title_val, tuple(overrides), tuple(enemy_overrides), tuple(value_overrides))
+            )
             has_static_bonus = True
         if has_static_bonus and empty_choices != 1:
             _reject("dynamic_event", "data.js main.levelChoose", "ambiguous default difficulty in levelChoose")
         if self.level_choices:
             self.report["difficulties"] = [entry[0] for entry in self.level_choices]
+        if self.difficulty is not None:
+            matched_choice = next(
+                (entry for entry in self.level_choices if self.difficulty in (entry[0], entry[1], entry[2])),
+                None,
+            )
+            if matched_choice is None:
+                _reject("unsupported_value", "data.js main.levelChoose", f"unknown difficulty {self.difficulty!r}")
+            _, _, _, _, enemy_ovs, value_ovs = matched_choice
+            if enemy_ovs:
+                self.enemies = dict(self.enemies)
+                for enemy_id, field, val in enemy_ovs:
+                    self.enemies[enemy_id] = {**self.enemies[enemy_id], field: val}
+            if value_ovs:
+                self.values = {**self.values, **{k: v for k, v in value_ovs}}
         status_bar = _array(self.flags.get("statusBarItems", []), "data.js flags.statusBarItems")
         for flag in ("enableNegativeDamage", "enableHPMax"):
             if self.flags.get(flag) or flag in status_bar:
@@ -784,7 +838,7 @@ class _Project:
         }
         if self.difficulty is not None:
             matched = next(
-                (overrides for label, name_val, title_val, overrides in self.level_choices
+                (overrides for label, name_val, title_val, overrides, _, _ in self.level_choices
                  if self.difficulty in (label, name_val, title_val)),
                 None,
             )
@@ -1076,6 +1130,8 @@ class _Project:
             self._scan_item(at, tile_id, ratio, where)
         elif trigger not in (None, "null", "action", "changeFloor"):
             _reject("unsupported_tile", where, f"{tile_id!r} uses trigger {trigger!r}")
+        elif tile_id == "lavaNet" and _number(self.values.get("lavaDamage", 100), where) == 0:
+            walkable = True
         elif tile_id in ("lavaNet", "poisonNet", "weakNet", "curseNet", "ice"):
             _reject("unsupported_tile", where, f"hazard {tile_id!r}")
 
@@ -1272,7 +1328,7 @@ class _Project:
         diff_xp = 0
         if self.difficulty is not None:
             matched = next(
-                (overrides for label, name_val, title_val, overrides in self.level_choices
+                (overrides for label, name_val, title_val, overrides, _, _ in self.level_choices
                  if self.difficulty in (label, name_val, title_val)),
                 (),
             )
