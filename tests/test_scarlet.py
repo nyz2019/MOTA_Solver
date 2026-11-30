@@ -641,6 +641,8 @@ def test_cradle_ruleset_verified_formulas():
     )
     assert compute_blood_slash(s0) == (17, 5)
     assert compute_blood_slash(s_low) == (8, 24)
+    assert compute_blood_slash(s0, kuxiu=True) == (21, 5)
+    assert compute_blood_slash(s_low, kuxiu=True) == (10, 24)
     assert rules.preview_battle(s0, {"name": "遗迹守卫", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["盾牌格挡"]})["status"] == "UNKNOWN"
 
 
@@ -700,6 +702,39 @@ def test_fast_hud_decoder_and_grid_scanner(tmp_path):
     res2 = scanner.scan_room(img, cols=5, rows=5)
     assert len(res2["known_entities"]) == 25
     assert res2["unknown_tile_hashes"] == []
+
+
+def test_optional_external_fast_cradle_mid_end_to_end():
+    """If fast_cradle_handoff bundle is present outside the repo, verify Middle Ruins Pareto optimal plan."""
+    from scarlet.cradle_rules import CradleRuleSet, cradle_dominance_key, load_cradle_world
+    from scarlet.rule_learner import analyze_observation_file
+
+    fast_dir = Path("/home/antigravity/scarlet_game/fast_cradle_handoff/fast_out")
+    if not fast_dir.is_dir():
+        pytest.skip("External fast_cradle_handoff bundle not mounted")
+
+    obs_report = analyze_observation_file(fast_dir / "cradle_mid_observations.json")
+    assert obs_report["combat_fit"]["status"] == "VERIFIED"
+    assert obs_report["combat_fit"]["best_candidate"]["train"]["max_abs_error"] == 0
+    assert obs_report["combat_fit"]["best_candidate"]["holdout"]["max_abs_error"] == 0
+
+    world, s0 = load_cradle_world(fast_dir / "cradle_mid_world.json")
+    plan = solve_exact(
+        world,
+        CradleRuleSet(),
+        initial_state=s0,
+        objective="min_hp_then_steps",
+        dominance_fn=cradle_dominance_key,
+    )
+    assert plan.status == "OPTIMAL"
+    assert plan.optimal_proven is True
+    assert plan.replay_valid is True
+    assert plan.cumulative_cost == (938, 13)
+    assert plan.final_state.hp.current == 249
+    assert plan.final_state.second_bar.current == 1
+    assert plan.final_state.key_a == 0
+    assert plan.expanded_count < 20_000  # 2.53x speedup vs unpruned 47,988
+
 
 
 
