@@ -1361,6 +1361,80 @@ def _uses_named_magic_trait(scripts):
     return 64 in _detect_named_enemy_traits(scripts)
 
 
+def _extract_actor_equip_sets(actors, classes):
+    """Return (weapon_set, armor_set, init_slot_ids) for actor 1, or (None, None, {})."""
+    if len(actors) <= 1 or actors[1] is None:
+        return None, None, {}
+    a1 = actors[1]
+    init_ids = {}
+    wid = int(getattr(a1, "weapon_id", 0) or 0)
+    if wid > 0:
+        init_ids[0] = ("weapon", wid)
+    for idx in range(1, 5):
+        aid = int(getattr(a1, f"armor{idx}_id", 0) or 0)
+        if aid > 0:
+            init_ids[idx] = ("armor", aid)
+    cid = int(getattr(a1, "class_id", 0) or 0)
+    if not classes or cid <= 0 or cid >= len(classes) or classes[cid] is None:
+        return None, None, init_ids
+    cls = classes[cid]
+    wset = set(getattr(cls, "weapon_set", ()) or ())
+    aset = set(getattr(cls, "armor_set", ()) or ())
+    return wset, aset, init_ids
+
+
+def _parse_equip_item(kind, iid, weapons, armors, weapon_set, armor_set):
+    """Parse a pure str/dex/int RMXP equip into (raw_slot, atk, def, ward, name), or None."""
+    if kind == "weapon":
+        if not weapons or iid <= 0 or iid >= len(weapons) or weapons[iid] is None:
+            return None
+        if weapon_set is not None and iid not in weapon_set:
+            return None
+        eq = weapons[iid]
+        if (
+            int(getattr(eq, "atk", 0) or 0) != 0
+            or int(getattr(eq, "pdef", 0) or 0) != 0
+            or int(getattr(eq, "mdef", 0) or 0) != 0
+            or int(getattr(eq, "agi_plus", 0) or 0) != 0
+            or bool(getattr(eq, "plus_state_set", ()) or ())
+        ):
+            return None
+        ea = int(getattr(eq, "str_plus", 0) or 0)
+        ed = int(getattr(eq, "dex_plus", 0) or 0)
+        ew = int(getattr(eq, "int_plus", 0) or 0)
+        if ea < 0 or ed < 0 or ew < 0:
+            return None
+        return 0, ea, ed, ew, string(getattr(eq, "name", "")).strip() or f"Weapon{iid}"
+    if kind == "armor":
+        if not armors or iid <= 0 or iid >= len(armors) or armors[iid] is None:
+            return None
+        if armor_set is not None and iid not in armor_set:
+            return None
+        eq = armors[iid]
+        if (
+            int(getattr(eq, "pdef", 0) or 0) != 0
+            or int(getattr(eq, "mdef", 0) or 0) != 0
+            or int(getattr(eq, "agi_plus", 0) or 0) != 0
+            or int(getattr(eq, "auto_state_id", 0) or 0) != 0
+        ):
+            return None
+        fields = getattr(eq, "fields", None)
+        if isinstance(fields, dict) and "kind" in fields:
+            akind = int(fields["kind"])
+        else:
+            raw_k = getattr(eq, "kind", 0)
+            akind = int(raw_k) if isinstance(raw_k, int) else int(getattr(eq, "armor_kind", 0))
+        if akind < 0 or akind > 3:
+            return None
+        ea = int(getattr(eq, "str_plus", 0) or 0)
+        ed = int(getattr(eq, "dex_plus", 0) or 0)
+        ew = int(getattr(eq, "int_plus", 0) or 0)
+        if ea < 0 or ed < 0 or ew < 0:
+            return None
+        return 1 + akind, ea, ed, ew, string(getattr(eq, "name", "")).strip() or f"Armor{iid}"
+    return None
+
+
 def load_rmxp_7630(game_dir, objective="auto"):
     """Load an unpacked 7630-family RMXP static Magic Tower into StaticTowerIR."""
     root_path = Path(game_dir)
@@ -1377,6 +1451,9 @@ def load_rmxp_7630(game_dir, objective="auto"):
     enemies = load(fmap.get("enemies.rxdata") or fmap.get("enemy.rxdata")) or []
     items = load(fmap["items.rxdata"]) if "items.rxdata" in fmap else []
     actors = load(fmap["actors.rxdata"]) if "actors.rxdata" in fmap else []
+    weapons = load(fmap["weapons.rxdata"]) if "weapons.rxdata" in fmap else []
+    armors = load(fmap["armors.rxdata"]) if "armors.rxdata" in fmap else []
+    classes = load(fmap["classes.rxdata"]) if "classes.rxdata" in fmap else []
 
     scripts_path = fmap.get("scripts.rxdata") or fmap.get("script.rxdata")
     scripts = (load(scripts_path) or []) if scripts_path else []
@@ -1468,12 +1545,15 @@ def load_rmxp_7630(game_dir, objective="auto"):
         "gold_pickups": 0,
         "ignored_npcs": 0,
         "ignored_passive_items": 0,
+        "equip_items_parsed": 0,
         "ignored_equip_items": init_info["ignored_equip_items"],
         "ignored_level_items": 0,
         "unhandled_events": 0,
         "goal_source": None,
         "resolved_objective": objective,
     }
+    weapon_set, armor_set, init_equip_ids = _extract_actor_equip_sets(actors, classes)
+    candidate_equips = []
     monster_var_incs = defaultdict(list)
     impure_vars = set()
     candidate_var_gates = []
@@ -1691,9 +1771,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 grant for page in pages for grant in _item_grants(page.list, init_info["ce11_mode"])
             ]
             equip_grants = sum(kind in ("weapon", "armor") for kind, _, _ in item_grants)
-            audit["ignored_equip_items"] += equip_grants
-
-            # EXP purchases must be claimed before the pickup parsers inspect their rewards.
+            is_shop_like = (14 in ce_calls) or (302 in codes_present) or (125 in codes_present and 102 in codes_present)
             exp_purchase = any(
                 (c.code == 315 and len(c.parameters) >= 2 and c.parameters[1] == 1)
                 or (c.code in (355, 655) and c.parameters and re.search(r"\.exp\s*-=", string(c.parameters[0])))
@@ -1701,6 +1779,38 @@ def load_rmxp_7630(game_dir, objective="auto"):
                     and EXP_MIN_RE.fullmatch(string(c.parameters[1]).strip()))
                 for c in all_cmds
             )
+            if (
+                equip_grants
+                and not is_shop_like
+                and not exp_purchase
+                and ename not in DOOR_COLOR_MAP
+                and not any(kw in ename for kw in OBSTACLE_KEYWORDS)
+                and not any(
+                    iid in PASSIVE_ITEM_IDS or any(kw in init_info["item_names"].get(iid, "") for kw in PASSIVE_ITEM_KEYWORDS)
+                    for kind, iid, _ in item_grants if kind == "item"
+                )
+                and all(
+                    _is_template_arg_var(c) or _presentation_command(c)
+                    or c.code == 214 or (c.code == 117 and c.parameters in ([11], [13]))
+                    for c in all_cmds
+                )
+            ):
+                parsed_eqs = [
+                    _parse_equip_item(kind, iid, weapons, armors, weapon_set, armor_set)
+                    for kind, iid, _ in item_grants
+                    if kind in ("weapon", "armor")
+                ]
+                nonzero_eqs = [pe for pe in parsed_eqs if pe is not None and (pe[1] or pe[2] or pe[3])]
+                if all(pe is not None for pe in parsed_eqs) and len(nonzero_eqs) == 1:
+                    raw_slot, ea, ed, ew, disp = nonzero_eqs[0]
+                    candidate_equips.append((eid, pos, ename, disp, raw_slot, ea, ed, ew))
+                else:
+                    audit["ignored_equip_items"] += equip_grants
+                cells.add(pos)
+                continue
+            audit["ignored_equip_items"] += equip_grants
+
+            # EXP purchases must be claimed before the pickup parsers inspect their rewards.
             if exp_purchase:
                 shop = _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename)
                 occupied_coords.add(pos)
@@ -1907,13 +2017,6 @@ def load_rmxp_7630(game_dir, objective="auto"):
 
             # 8. Remaining ignored shops/NPCs/decorations: remove permanently blocking tiles from cells
             is_shop = is_shop_like or ("商店" in ename)
-            if equip_grants and not is_shop and all(
-                _is_template_arg_var(c) or _presentation_command(c)
-                or c.code == 214 or (c.code == 117 and c.parameters in ([11], [13]))
-                for c in all_cmds
-            ):
-                cells.add(pos)
-                continue
             if is_shop:
                 audit["ignored_shops"] += 1
             elif ename == "npc" or (101 in codes_present and not codes_present - {101, 401, 108, 408, 121, 111, 115, 411, 412, 250, 106, 123, 117}):
@@ -1969,6 +2072,47 @@ def load_rmxp_7630(game_dir, objective="auto"):
         cells.add(pos)
         event_prereqs[pos] = req_positions
         audit["var_gates_parsed"] += 1
+
+    init_slot_stats = {}
+    for raw_slot, (kind, iid) in init_equip_ids.items():
+        parsed_init = _parse_equip_item(kind, iid, weapons, armors, weapon_set, armor_set)
+        if parsed_init is not None:
+            init_slot_stats[parsed_init[0]] = parsed_init[1:4]
+
+    equips_by_slot = defaultdict(list)
+    for item in candidate_equips:
+        equips_by_slot[item[4]].append(item)
+
+    init_equip_list = []
+    init_eq_atk = init_eq_def = init_eq_ward = 0
+    for raw_slot in sorted(equips_by_slot):
+        slot_items = equips_by_slot[raw_slot]
+        stats_seq = [it[5:8] for it in slot_items]
+        init_st = init_slot_stats.get(raw_slot, (0, 0, 0))
+        if any(init_st):
+            stats_seq.append(init_st)
+        uniq_stats = list(dict.fromkeys(stats_seq))
+        is_monotone = all(
+            all(x <= y for x, y in zip(a, b)) or all(x >= y for x, y in zip(a, b))
+            for i, a in enumerate(uniq_stats)
+            for b in uniq_stats[i + 1:]
+        )
+        if not is_monotone:
+            audit["ignored_equip_items"] += len(slot_items)
+            continue
+        slot_idx = len(init_equip_list)
+        init_equip_list.append(init_st)
+        init_eq_atk += init_st[0]
+        init_eq_def += init_st[1]
+        init_eq_ward += init_st[2]
+        for eid, pos, ename, disp, _, ea, ed, ew in slot_items:
+            events.append(EventIR(eid, pos, "equip", (slot_idx, ea, ed, ew), ename, display_name=disp))
+            occupied_coords.add(pos)
+            cells.add(pos)
+            if ew > 0:
+                has_mdef_gem = True
+            audit["equip_items_parsed"] += 1
+    init_equips_tuple = tuple(init_equip_list)
 
     start_at = init_info["start_at"]
     cells -= (blocked_npc_cells - {start_at})
@@ -2031,7 +2175,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
     if 19 in sw_state:
         use_ward = sw_state[19]
     else:
-        use_ward = init_info["actor_stats"].get("int", 0) > 0 or has_mdef_gem
+        use_ward = (init_info["actor_stats"].get("int", 0) + init_eq_ward) > 0 or has_mdef_gem
 
     init_lp = _initial_level_points(vars_init, sw_state, flat_levels, lp_options)
     if has_lp_pickup or init_lp > 0:
@@ -2040,10 +2184,10 @@ def load_rmxp_7630(game_dir, objective="auto"):
 
     a_stats = init_info["actor_stats"]
     init_hp = max(a_stats.get("hp", 100), 1)
-    init_atk = a_stats.get("str", 10)
-    init_def = a_stats.get("dex", 10)
-    init_ward = a_stats.get("int", 0) if use_ward else 0
-    if shops or audit["tolls_parsed"]:
+    init_atk = a_stats.get("str", 10) + init_eq_atk
+    init_def = a_stats.get("dex", 10) + init_eq_def
+    init_ward = (a_stats.get("int", 0) + init_eq_ward) if use_ward else 0
+    if shops or audit["tolls_parsed"] or audit["equip_items_parsed"]:
         initial = IRState(
             at=start_at,
             hp=init_hp,
@@ -2057,6 +2201,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
             gold=init_info["start_gold"],
             shop_counts=tuple(init_shop_counts),
             lp=init_lp,
+            equips=tuple((eq[0], eq[1], eq[2] if use_ward else 0) for eq in init_equips_tuple),
         )
     else:
         initial = State(

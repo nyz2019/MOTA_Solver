@@ -230,7 +230,7 @@ class TowerAnalysis:
             bit = 1 << i
             if e.kind == "monster":
                 self.monster_mask |= bit
-            elif e.kind == "stat":
+            elif e.kind in ("stat", "equip"):
                 self.gem_mask |= bit
             elif e.kind == "hp":
                 self.hp_mask |= bit
@@ -625,6 +625,10 @@ class TowerAnalysis:
                     stats[stat] += gain
             elif e.kind == "lp":
                 lp += e.value
+        eq_da, eq_dd, eq_dw = _max_equip_gain(tower)
+        stats[2] += eq_da
+        stats[3] += eq_dd
+        stats[5] += eq_dw
         total_xp = xp
         for threshold, da, dd, dw in tower.growth[init.rank:]:
             if xp < threshold:
@@ -821,6 +825,10 @@ class TowerAnalysis:
                 pairs = (e.value,) if isinstance(e.value[0], int) else e.value
                 for stat, gain in pairs:
                     stats[stat] += gain
+        eq_da, eq_dd, eq_dw = _max_equip_gain(tower)
+        stats[2] += eq_da
+        stats[3] += eq_dd
+        stats[5] += eq_dw
         caps = {}
         cur = [stats[2], stats[3], stats[5] if self.use_ward else 0]
         caps[init.rank] = tuple(cur)
@@ -1537,6 +1545,32 @@ def _max_shop_attack(shops, currency, budget, counts):
     return attack
 
 
+def _max_equip_gain(tower, done_mask=0):
+    """Return net (atk, def, ward) attainable across equipment slots via monotone upgrades."""
+    init_equips = getattr(tower.initial, "equips", ())
+    best = {}
+    for idx, event in enumerate(tower.events):
+        if (done_mask & (1 << idx)) or event.kind != "equip":
+            continue
+        slot, ea, ed, ew = event.value
+        ca, cd, cw = init_equips[slot] if slot < len(init_equips) else (0, 0, 0)
+        ba, bd, bw = best.get(slot, (ca, cd, cw))
+        if ea > ba:
+            ba = ea
+        if ed > bd:
+            bd = ed
+        if ew > bw:
+            bw = ew
+        best[slot] = (ba, bd, bw)
+    da = dd = dw = 0
+    for slot, (ba, bd, bw) in best.items():
+        ca, cd, cw = init_equips[slot] if slot < len(init_equips) else (0, 0, 0)
+        da += max(0, ba - ca)
+        dd += max(0, bd - cd)
+        dw += max(0, bw - cw)
+    return da, dd, dw
+
+
 def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
     """Identify a disconnected goal, a dead opening, or insufficient attainable ATK."""
     if analysis is None:
@@ -1589,6 +1623,7 @@ def validate_tower_health(tower, analysis=None) -> tuple[bool, str | None]:
                 gold += max(0, event.value)
             elif event.kind == "lp":
                 lp += max(0, event.value)
+        attack += _max_equip_gain(tower, done_mask=init.done)[0]
         # Allow both rank gains and full XP spending in this optimistic bound.
         rank_xp = xp
         for threshold, gain, _, _ in tower.growth[init.rank:]:
@@ -3880,6 +3915,7 @@ def _splice_shop_window(tower, analysis, chain, start_idx, end_idx, new_end):
         and cur.state.ward >= end_target.ward
         and cur.state.gold >= end_target.gold
         and cur.state.shop_counts == end_target.shop_counts
+        and getattr(cur.state, "equips", ()) == getattr(end_target, "equips", ())
     ):
         return cur
     return None

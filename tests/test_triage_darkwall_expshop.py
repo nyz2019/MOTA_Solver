@@ -766,8 +766,9 @@ class CorpusTriageTests(unittest.TestCase):
                 ir, audit = load_rmxp_7630(CORPUS_ROOT / rel)
                 self.assertFalse(positions & {event.at for event in ir.events if event.kind == "key"})
                 self.assertTrue(positions <= ir.cells)
-                self.assertEqual(audit["ignored_equip_items"], len(positions))
-                self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
+                self.assertEqual({e.at for e in ir.events if e.kind == "equip"}, positions)
+                self.assertEqual(audit["equip_items_parsed"], len(positions))
+                self.assertEqual(audit["ignored_equip_items"], 0)
                 rec = screen_rmxp_tower(CORPUS_ROOT / rel, str(rel), "triage")
                 self.assertEqual(rec["keys_by_name"], keys)
 
@@ -926,6 +927,88 @@ class CorpusTriageTests(unittest.TestCase):
         records = ir.unpack_route(sol)
         final, _, _ = ir.verify_records(records, require_economy=True)
         self.assertGreaterEqual(final.hp, 1)
+
+    def test_monotone_equip_slot_replacement_order_independent_and_shop_safe(self):
+        def _wpn(name, atk_p, def_p=0, ward_p=0):
+            return SimpleNamespace(
+                name=name, atk=0, pdef=0, mdef=0,
+                str_plus=atk_p, dex_plus=def_p, agi_plus=0, int_plus=ward_p,
+                plus_state_set=[],
+            )
+
+        ce11 = [
+            cmd for index, kind in enumerate(("item", "weapon", "armor"), 1)
+            for cmd in (_cmd(111, 1, 78, 0, index, 0),
+                        _cmd(355, f"$game_party.gain_{kind}($game_variables[20],", indent=1),
+                        _cmd(655, " +1)", indent=1), _cmd(412))
+        ]
+        call = lambda cat, iid: (_cmd(122, 78, 78, 0, 0, cat), _cmd(122, 20, 20, 0, 0, iid), _cmd(117, 11))
+        iron = _event(3, *call(2, 1), name="铁剑")
+        silver = _event(4, *call(2, 2), name="银剑")
+        shop = _event(
+            1,
+            _cmd(102, ["买+5攻"], 0), _cmd(402, 0),
+            _cmd(125, 1, 0, 10, indent=1), _cmd(317, 1, 2, 0, 0, 5, indent=1), _cmd(404),
+            name="商店",
+        )
+        goal = _event(5, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物002")
+        db = _rmxp_fixture(
+            start=(_cmd(125, 0, 0, 10),),
+            floor=[shop, iron, silver, goal],
+            common={1: [_cmd(0)], 11: ce11},
+        )
+        db["map002.rxdata"].events[1].pages[0].list[-1].parameters[2] = 2
+        db["weapons.rxdata"] = [None, _wpn("铁剑", 10), _wpn("银剑", 30)]
+        db["enemies.rxdata"].append(SimpleNamespace(name="Boss", maxhp=45, atk=1, pdef=44))
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["equip_items_parsed"], 2)
+        self.assertEqual(audit["ignored_equip_items"], 0)
+        self.assertTrue(ir.uses_equip_state)
+        self.assertEqual(ir.initial.equips, ((0, 0, 0),))
+
+        # Verify order-independence: Iron -> Silver AND Silver -> Iron both yield +30 (not +40).
+        s0 = ir.initial
+        i_idx = ir.event_at[(4, 3, 0)]
+        s_idx = ir.event_at[(4, 4, 0)]
+        s_is = ir.resolve(ir.resolve(s0, i_idx, (4, 2, 0)), s_idx, (4, 3, 0))
+        s_si = ir.resolve(ir.resolve(s0, s_idx, (4, 3, 0)), i_idx, (4, 4, 0))
+        self.assertEqual((s_is.attack, s_is.equips), (s0.attack + 30, ((30, 0, 0),)))
+        self.assertEqual((s_si.attack, s_si.equips), (s0.attack + 30, ((30, 0, 0),)))
+
+        # Boss pdef=44 requires base atk(10?) + silver(+30) + shop(+5) => base atk=10 + 30 + 5 = 45 > 44.
+        sol, meta = static_solver.solve_tower(ir, seconds=2, width=50)
+        self.assertIsNotNone(sol, meta)
+        records = ir.unpack_route(sol)
+        final, _, _ = ir.verify_records(records, require_economy=True)
+        self.assertEqual(final.equips, ((30, 0, 0),))
+
+    def test_non_monotone_equip_slot_falls_back_to_ignored(self):
+        def _wpn(name, atk_p, def_p):
+            return SimpleNamespace(
+                name=name, atk=0, pdef=0, mdef=0,
+                str_plus=atk_p, dex_plus=def_p, agi_plus=0, int_plus=0,
+                plus_state_set=[],
+            )
+
+        ce11 = [
+            cmd for index, kind in enumerate(("item", "weapon", "armor"), 1)
+            for cmd in (_cmd(111, 1, 78, 0, index, 0),
+                        _cmd(355, f"$game_party.gain_{kind}($game_variables[20],", indent=1),
+                        _cmd(655, " +1)", indent=1), _cmd(412))
+        ]
+        call = lambda cat, iid: (_cmd(122, 78, 78, 0, 0, cat), _cmd(122, 20, 20, 0, 0, iid), _cmd(117, 11))
+        w1 = _event(1, *call(2, 1), name="攻剑")
+        w2 = _event(2, *call(2, 2), name="防剑")
+        boss = _event(3, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[w1, w2, boss], common={1: [_cmd(0)], 11: ce11})
+        db["weapons.rxdata"] = [None, _wpn("攻剑", 10, 0), _wpn("防剑", 0, 10)]
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["equip_items_parsed"], 0)
+        self.assertEqual(audit["ignored_equip_items"], 2)
+        self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
+        self.assertFalse(any(e.kind == "equip" for e in ir.events))
 
 
 if __name__ == "__main__":

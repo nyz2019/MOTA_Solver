@@ -21,7 +21,7 @@ class EventIR:
 
     id: int
     at: tuple
-    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "lp" | "toll" | "goal" | "talk"
+    kind: str  # "monster" | "stat" | "hp" | "key" | "door" | "gold" | "lp" | "toll" | "goal" | "talk" | "equip"
     value: object
     name: str
     display_name: str = ""
@@ -29,11 +29,12 @@ class EventIR:
 
 @dataclass(frozen=True)
 class IRState(State):
-    """Extended immutable search state carrying currency and shop purchase counters."""
+    """Extended immutable search state carrying currency, shop counters, and equip slots."""
 
     gold: int = 0
     shop_counts: tuple = ()
     lp: int = 0
+    equips: tuple = ()
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,7 @@ class StaticTowerIR:
         self.uses_lp_state = (bool(getattr(initial, "lp", 0))
                               or any(s.currency == "lp" for s in self.shops)
                               or any(e.kind == "lp" for e in self.events))
+        self.uses_equip_state = any(e.kind == "equip" for e in self.events) or bool(getattr(initial, "equips", ()))
         self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
         map_shop_at = {s.at: i for i, s in enumerate(self.shops) if not s.remote}
         self._shop_refs = {(s.at, s.id): i for i, s in enumerate(self.shops)}
@@ -144,7 +146,13 @@ class StaticTowerIR:
         if len(default_counts) <= max_counter:
             default_counts = default_counts + (0,) * (max_counter + 1 - len(default_counts))
 
-        if (self.uses_gold_state or self.uses_lp_state) and not isinstance(initial, IRState):
+        init_equips = tuple(tuple(x) for x in getattr(initial, "equips", ()))
+        if self.uses_equip_state:
+            num_slots = max([len(init_equips)] + [e.value[0] + 1 for e in self.events if e.kind == "equip"])
+            if len(init_equips) < num_slots:
+                init_equips = init_equips + ((0, 0, 0),) * (num_slots - len(init_equips))
+
+        if (self.uses_gold_state or self.uses_lp_state or self.uses_equip_state) and not isinstance(initial, IRState):
             self.initial = IRState(
                 at=initial.at,
                 hp=initial.hp,
@@ -157,12 +165,16 @@ class StaticTowerIR:
                 done=initial.done,
                 gold=int(self.metadata.get("init_gold", 0)),
                 shop_counts=default_counts,
+                equips=init_equips,
             )
         elif self.shops and len(initial.shop_counts) <= max_counter:
             self.initial = replace(
                 initial,
                 shop_counts=initial.shop_counts + (0,) * (max_counter + 1 - len(initial.shop_counts)),
+                equips=init_equips if self.uses_equip_state else initial.equips,
             )
+        elif self.uses_equip_state and initial.equips != init_equips:
+            self.initial = replace(initial, equips=init_equips)
         else:
             self.initial = initial
 
@@ -413,6 +425,7 @@ class StaticTowerIR:
         gold_gain = 0
         is_ir = type(state) is IRState or isinstance(state, IRState)
         lp = state.lp if is_ir else getattr(state, "lp", 0)
+        equips = state.equips if is_ir else getattr(state, "equips", ())
         is_boss = event.at == self.boss_at
 
         if kind == "goal":
@@ -480,11 +493,25 @@ class StaticTowerIR:
             if not keys[value]:
                 return None
             keys = keys[:value] + (keys[value] - 1,) + keys[value + 1:]
+        elif kind == "equip":
+            slot, ea, ed, ew = value
+            eff_ew = ew if self.use_ward else 0
+            ca, cd, cw = equips[slot] if slot < len(equips) else (0, 0, 0)
+            eff_cw = cw if self.use_ward else 0
+            if ea >= ca and ed >= cd and eff_ew >= eff_cw and (ea > ca or ed > cd or eff_ew > eff_cw):
+                attack += ea - ca
+                defense += ed - cd
+                ward += eff_ew - eff_cw
+                eq_list = list(equips)
+                if len(eq_list) <= slot:
+                    eq_list.extend([(0, 0, 0)] * (slot + 1 - len(eq_list)))
+                eq_list[slot] = (ea, ed, eff_ew)
+                equips = tuple(eq_list)
         elif kind == "item":
             pass
 
         done_next = state.done | (1 << index)
-        if self.uses_gold_state or self.uses_lp_state or is_ir:
+        if self.uses_gold_state or self.uses_lp_state or self.uses_equip_state or is_ir:
             return IRState(
                 at,
                 hp,
@@ -498,6 +525,7 @@ class StaticTowerIR:
                 gold=(state.gold if is_ir else getattr(state, "gold", 0)) + gold_gain,
                 shop_counts=state.shop_counts if is_ir else getattr(state, "shop_counts", ()),
                 lp=lp,
+                equips=equips,
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, done_next)
 
@@ -555,6 +583,7 @@ class StaticTowerIR:
             gold=gold,
             shop_counts=shop_counts,
             lp=lp,
+            equips=getattr(state, "equips", ()),
         )
 
     def _find_shop_contact(self, parents, shop, position, preferred=None):
@@ -637,6 +666,8 @@ class StaticTowerIR:
                     "商店计数": result.shop_counts,
                     "结算落点": result.at,
                 }
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
             else:
                 event = self.events[ev_ref]
                 rec = {
@@ -666,6 +697,8 @@ class StaticTowerIR:
                     rec["货币"] = "gold"
                 if event.kind == "monster" and event.display_name:
                     rec["怪物名"] = event.display_name
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
             if self.uses_lp_state:
                 rec["属性点"] = result.lp
             yield rec
@@ -809,6 +842,9 @@ class StaticTowerIR:
             if self.uses_lp_state or "属性点" in record:
                 if getattr(state, "lp", 0) != record.get("属性点"):
                     raise ValueError((step, "level point state differs", target))
+            if self.uses_equip_state or "装备" in record:
+                if getattr(state, "equips", ()) != tuple(tuple(x) for x in record.get("装备", ())):
+                    raise ValueError((step, "equip state differs", target))
 
             kind = "shop" if record["类别"] == "shop" else self.events[index].kind
             if kind in counts:
