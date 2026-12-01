@@ -62,6 +62,12 @@ SPATIAL_OR_HIGH_TOOLS = (
     "破墙", "镐", "地震", "炸弹", "飞行", "对称飞", "任意门", "随意门",
     "圣水", "冰冻", "万能", "大黄门", "穿墙", "跳跃", "时光", "回溯", "魔杖",
 )
+SPATIAL_DESC_RE = re.compile(
+    r"(?P<wall>摧毁一面墙|摧毁[^。！？]*墙|破墙|炸毁[^。！？]*墙)"
+    r"|(?P<freeze>冰冻[^。！？]*熔岩|消去[^。！？]*熔岩)"
+    r"|(?P<fly>对称飞)"
+)
+ENEMY_MUTATION_RE = re.compile(r"\$data_enemies\s*\[[^\]]+\]\.\w+\s*[+\-*/]?=")
 SCRATCH_MAP_KEYWORDS = ("开始地图", "魔塔样板", "空白地图", "素材", "备用", "复制", "测试", "样板")
 STANDARD_SWITCHES = frozenset({2, 9, 10, 46})
 MONSTER_NAME_RE = re.compile(r"^怪物(\d+)(?:[A-Za-z_][A-Za-z0-9_]*)?$")
@@ -570,6 +576,183 @@ def _unfinished_top_floor(file_map, sys_obj, minfos, playable_mids, maps):
     return True
 
 
+def _page_has_graphic(page):
+    graphic = getattr(page, "graphic", None)
+    return bool(graphic and (getattr(graphic, "tile_id", 0) or string(getattr(graphic, "character_name", ""))))
+
+
+def _page_has_condition(page):
+    cond = getattr(page, "condition", None)
+    return bool(
+        cond and (
+            getattr(cond, "switch1_valid", False)
+            or getattr(cond, "switch2_valid", False)
+            or getattr(cond, "variable_valid", False)
+            or getattr(cond, "self_switch_valid", False)
+        )
+    )
+
+
+def _is_three_page_gate(pages):
+    if len(pages) != 3:
+        return False
+    pg0, pg1, pg2 = pages
+    if any(c.code for c in (getattr(pg2, "list", ()) or ())) or _page_has_graphic(pg2):
+        return False
+    c2 = getattr(pg2, "condition", None)
+    if c2 and (getattr(c2, "switch1_valid", False) or getattr(c2, "switch2_valid", False) or getattr(c2, "variable_valid", False)):
+        return False
+    if _page_has_condition(pg0):
+        return False
+    c1 = getattr(pg1, "condition", None)
+    if c1 and getattr(c1, "self_switch_valid", False):
+        return False
+    for c in (getattr(pg0, "list", ()) or ()):
+        if not c.code:
+            continue
+        if (
+            c.code in (101, 401, 108, 408, 115, 250, 411, 412)
+            or (c.code == 111 and c.parameters == [0, 9, 0])
+            or (c.code == 121 and len(c.parameters) >= 3 and all(sw in STANDARD_SWITCHES for sw in range(c.parameters[0], c.parameters[1] + 1)))
+        ):
+            continue
+        return False
+    return True
+
+
+def _detect_static_gimmicks(playable_mids, maps):
+    """Detect non-classic dynamic, puzzle, and trap mechanics on playable maps."""
+    gate_switches = set()
+    gate_vars = set()
+    sw_on_counts = Counter()
+    sw_off_counts = Counter()
+    var_inc_mon = set()
+    var_set_pos_mon = set()
+
+    for mid in playable_mids:
+        mobj = maps.get(mid)
+        if mobj is None or not hasattr(mobj, "events"):
+            continue
+        mutex_pickups = Counter()
+        for ev in mobj.events.values():
+            pages = getattr(ev, "pages", ()) or ()
+            if not pages:
+                continue
+            ename = string(getattr(ev, "name", "")).strip()
+            pg0 = pages[0]
+            cmds0 = getattr(pg0, "list", ()) or ()
+
+            if (
+                len(pages) >= 2
+                and not any(c.code for c in cmds0)
+                and not _page_has_graphic(pg0)
+                and not _page_has_condition(pg0)
+                and any(
+                    _page_has_graphic(pg)
+                    and (
+                        getattr(getattr(pg, "condition", None), "switch1_valid", False)
+                        or getattr(getattr(pg, "condition", None), "switch2_valid", False)
+                        or getattr(getattr(pg, "condition", None), "variable_valid", False)
+                    )
+                    for pg in pages[1:]
+                )
+            ):
+                return "appearing_wall_trap"
+
+            last = pages[-1]
+            last_cond = getattr(last, "condition", None)
+            if (
+                len(pages) >= 2
+                and not any(c.code for c in (getattr(last, "list", ()) or ()))
+                and not _page_has_graphic(last)
+                and last_cond is not None
+                and getattr(last_cond, "switch1_valid", False)
+                and last_cond.switch1_id not in STANDARD_SWITCHES
+            ):
+                sw = last_cond.switch1_id
+                is_pickup = any(
+                    (c.code == 117 and c.parameters in ([2], [3], [11])) or c.code in (126, 311, 317)
+                    for c in cmds0
+                )
+                sets_sw = any(
+                    c.code == 121 and len(c.parameters) >= 3
+                    and c.parameters[0] <= sw <= c.parameters[1] and c.parameters[2] == 0
+                    for c in cmds0
+                )
+                if is_pickup and sets_sw:
+                    mutex_pickups[sw] += 1
+
+            if _is_three_page_gate(pages):
+                c1 = getattr(pages[1], "condition", None)
+                if c1 is not None:
+                    if getattr(c1, "switch1_valid", False) and c1.switch1_id not in STANDARD_SWITCHES:
+                        gate_switches.add(c1.switch1_id)
+                    if getattr(c1, "switch2_valid", False) and c1.switch2_id not in STANDARD_SWITCHES:
+                        gate_switches.add(c1.switch2_id)
+                    if getattr(c1, "variable_valid", False) and c1.variable_id > 20:
+                        gate_vars.add(c1.variable_id)
+
+            all_cmds = [c for pg in pages for c in (getattr(pg, "list", ()) or ()) if c.code]
+            is_monster = bool(MONSTER_NAME_RE.match(ename)) or any(
+                c.code == 301 or (c.code == 117 and c.parameters == [1]) for c in all_cmds
+            )
+
+            for pg in pages:
+                pg_cmds = getattr(pg, "list", ()) or ()
+                has_facing_check = any(
+                    c.code == 111 and len(c.parameters) >= 2 and c.parameters[0] == 6 and c.parameters[1] == -1
+                    for c in pg_cmds
+                )
+                has_self_step = any(
+                    c.code == 209 and len(c.parameters) >= 2 and c.parameters[0] == 0
+                    and any(
+                        1 <= getattr(mc, "code", 0) <= 14
+                        for mc in (getattr(c.parameters[1], "list", ()) or ())
+                    )
+                    for c in pg_cmds
+                )
+                if has_facing_check and has_self_step:
+                    return "push_block_puzzle"
+
+                has_transfer = any(c.code == 201 for c in pg_cmds)
+                has_stat_strip = any(
+                    c.code == 317 and len(c.parameters) >= 4 and c.parameters[2] == 1 and c.parameters[1] in (2, 3)
+                    for c in pg_cmds
+                )
+                if has_transfer and has_stat_strip:
+                    return "portal_stat_strip_trap"
+
+                for blk in _extract_ruby_blocks(pg_cmds):
+                    if ENEMY_MUTATION_RE.search(blk):
+                        return "dynamic_enemy_mutation"
+
+                for c in pg_cmds:
+                    if c.code == 121 and len(c.parameters) >= 3:
+                        for sw in range(c.parameters[0], c.parameters[1] + 1):
+                            if sw not in STANDARD_SWITCHES:
+                                if c.parameters[2] == 0:
+                                    sw_on_counts[sw] += 1
+                                elif c.parameters[2] == 1:
+                                    sw_off_counts[sw] += 1
+                    elif is_monster and c.code == 122 and len(c.parameters) >= 5:
+                        v0, v1, op, src, val = c.parameters[:5]
+                        for vid in range(v0, v1 + 1):
+                            if vid > 20:
+                                if op == 1:
+                                    var_inc_mon.add(vid)
+                                elif op == 0 and src == 0 and val > 0:
+                                    var_set_pos_mon.add(vid)
+
+        if any(cnt >= 2 for cnt in mutex_pickups.values()):
+            return "mutually_exclusive_pickup_choice"
+
+    if any(sw_on_counts[sw] >= 1 and sw_off_counts[sw] >= 1 for sw in gate_switches):
+        return "nonmonotone_switch_puzzle"
+    if any(v in var_inc_mon and v in var_set_pos_mon for v in gate_vars):
+        return "nonmonotone_var_reset_puzzle"
+    return None
+
+
 def _detect_p1_gimmick(file_map, sys_obj, minfos, common_events, playable_mids, maps):
     if _death_disabled_on_combat(common_events):
         return "death_disabled_on_combat"
@@ -867,6 +1050,8 @@ def classify_tower(rec):
         reasons.append(f"template:{rec['template_family']}")
     if rec.get("has_combat_rng"):
         reasons.append("combat_rng")
+    if rec.get("has_event_rng"):
+        reasons.append("event_rng")
     if rec.get("monster_choice_count", 0) > 0:
         reasons.append(f"monster_choices={rec['monster_choice_count']}")
     if rec.get("monster_ruby_count", 0) > 0:
@@ -877,6 +1062,9 @@ def classify_tower(rec):
         reasons.append(f"custom_ruby={rec['custom_ruby_events']}")
     if reasons:
         return "D_dynamic_or_custom", scale, reasons
+
+    if rec.get("static_gimmick"):
+        return "S2_gimmick_or_unsupported", scale, [f"static_gimmick:{rec['static_gimmick']}"]
 
     dyn_traits = rec.get("dynamic_spatial_traits", ())
     ext_traits = rec.get("extended_static_traits", ())
@@ -938,7 +1126,9 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         "parse_error": None,
         "template_family": "unknown",
         "has_combat_rng": False,
+        "has_event_rng": False,
         "nonstandard_gimmick": None,
+        "static_gimmick": None,
         "custom_combat_formula": None,
         "has_difficulty_choice": False,
         "total_maps": 0,
@@ -1010,13 +1200,16 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
             _detect_p1_gimmick(fmap, sys_obj, minfos, ce_list, playable_mids, loaded_maps)
             or _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
         )
+        rec["static_gimmick"] = _detect_static_gimmicks(playable_mids, loaded_maps)
         if not rec.get("custom_script"):
             rec["custom_combat_formula"] = _detect_custom_combat_formula(scripts)
 
         item_names = {}
+        item_descs = {}
         for idx, it in enumerate(items):
             if it is not None and hasattr(it, "name"):
                 item_names[idx] = string(it.name).strip()
+                item_descs[idx] = string(getattr(it, "description", "")).strip()
 
         elem_names = [string(el).strip() for el in getattr(sys_obj, "elements", ()) or ()]
         placed_enemy_ids = set()
@@ -1112,6 +1305,22 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
                 if (12 in ce_calls) or (354 in codes_present) or any(kw in ename for kw in ENDING_KEYWORDS):
                     rec["has_ending"] = True
 
+                # Event RNG (Control Variables Random)
+                if any(c.code == 122 and len(c.parameters) >= 4 and c.parameters[3] == 2 for c in all_cmds):
+                    rec["has_event_rng"] = True
+
+                # HP multiplier / Holy Water event (copies Actor 1 HP to variable then adds to HP)
+                for pg in pages:
+                    pg_cmds = getattr(pg, "list", ()) or ()
+                    hp_copy_vars = set()
+                    for c in pg_cmds:
+                        p = c.parameters
+                        if c.code == 122 and len(p) >= 6 and p[2] == 0 and p[3] == 4 and p[4] == 1 and p[5] == 2:
+                            hp_copy_vars.update(range(p[0], p[1] + 1))
+                        elif hp_copy_vars and c.code == 311 and len(p) >= 4 and p[1] == 0 and p[2] == 1 and p[3] in hp_copy_vars:
+                            special_tools.add("圣水")
+                            break
+
                 # Direct 126 item grants + 7630 CE 11 V[20] grants
                 items_gained = [
                     (iid, qty) for page in pages
@@ -1138,6 +1347,24 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
                         passive_items.add(label)
                     else:
                         special_tools.add(label)
+                        if m_desc := SPATIAL_DESC_RE.search(item_descs.get(iid, "")):
+                            tag = "破墙" if m_desc.group("wall") else ("冰冻" if m_desc.group("freeze") else "对称飞")
+                            special_tools.add(f"{label}({tag})")
+
+                # Item possession checks (code 111, p[0] == 8) can reference spatial tools placed elsewhere
+                for c in all_cmds:
+                    if c.code == 111 and len(c.parameters) >= 2 and c.parameters[0] == 8:
+                        iid = c.parameters[1]
+                        iname = item_names.get(iid, "")
+                        if not iname:
+                            continue
+                        kind, label = _classify_item_name(iname)
+                        if kind == "special":
+                            if any(kw in label for kw in SPATIAL_OR_HIGH_TOOLS):
+                                special_tools.add(label)
+                            elif m_desc := SPATIAL_DESC_RE.search(item_descs.get(iid, "")):
+                                tag = "破墙" if m_desc.group("wall") else ("冰冻" if m_desc.group("freeze") else "对称飞")
+                                special_tools.add(f"{label}({tag})")
 
                 if not counted_std_key and 11 not in ce_calls and ename in STANDARD_KEY_NAMES and not is_monster and not is_door:
                     keys_by_name[ename] += 1

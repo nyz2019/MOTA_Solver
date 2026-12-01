@@ -20,6 +20,15 @@ from .paths import REPLAY_DIR
 from .rgss import load, string
 
 
+def _event_key_qty(value, color):
+    """Return total quantity of `color` keys granted by a key event value."""
+    if isinstance(value, int):
+        return 1 if value == color else 0
+    if value and isinstance(value[0], tuple):
+        return sum(q for c, q in value if c == color)
+    return value[1] if value[0] == color else 0
+
+
 def _chunk_tables(values):
     """Build lookup tables for nonzero 8-bit chunks, in bit order."""
     total = sum(values)
@@ -802,9 +811,7 @@ class TowerAnalysis:
         key_tables = []
         for c in range(self.num_keys):
             vals = [
-                (1 if e.value == c else 0)
-                if (e.kind == "key" and isinstance(e.value, int))
-                else ((e.value[1] if e.value[0] == c else 0) if e.kind == "key" else 0)
+                _event_key_qty(e.value, c) if e.kind == "key" else 0
                 for e in tower.events
             ]
             tot, tbl = _chunk_tables(vals)
@@ -1018,7 +1025,7 @@ class TowerAnalysis:
                 for c in range(self.num_keys):
                     if tower.initial.keys[c] + self._key_totals[c] == mandatory_by_color[c].bit_count():
                         for i, e in enumerate(tower.events):
-                            if e.kind == "key" and (e.value == c if isinstance(e.value, int) else e.value[0] == c):
+                            if e.kind == "key" and _event_key_qty(e.value, c) > 0:
                                 new_need |= 1 << i
                 if new_need == need_mask:
                     break
@@ -4224,11 +4231,19 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
                 ("shop_balanced", 1.6, 1.4, 0.20, 0.78, 1.00),
             )
             stage1_width = min(width, 160)
+        elif short_large_shop and not analysis.is_full_clear and not has_hp_exchange:
+            regimes = (
+                ("shop_narrow_fast", 2.0, 1.4, 0.25, 0.78, 1.00),
+                ("shop_atk_burst", 2.0, 1.4, 0.35, 0.60, 1.15),
+                ("shop_balanced", 1.6, 1.4, 0.22, 0.78, 1.00),
+                ("shop_def_patient", 1.2, 1.3, 0.18, 0.90, 0.90),
+            )
+            stage1_width = min(width, 160)
         else:
             regimes = (
-                ("shop_atk_burst", 2.0, 1.4, 0.45, 0.60, 1.15),
-                ("shop_balanced", 1.6, 1.4, 0.30, 0.78, 1.00),
-                ("shop_def_patient", 1.2, 1.3, 0.25, 0.90, 0.90),
+                ("shop_atk_burst", 2.0, 1.4, 0.50, 0.60, 1.15),
+                ("shop_balanced", 1.6, 1.4, 0.28, 0.78, 1.00),
+                ("shop_def_patient", 1.2, 1.3, 0.22, 0.90, 0.90),
             )
             if short_large_shop:
                 stage1_width = min(width, 160)
@@ -4293,7 +4308,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             heur = DynamicHeuristic(
                 analysis, gamma=gm, key_scale=ks, dyn_sort=True, gold_discount=gd, atk_pref=ap
             )
-            run_width = min(stage1_width, 60) if rlabel == "free_conv_k0.2" else stage1_width
+            run_width = min(stage1_width, 60) if rlabel in ("free_conv_k0.2", "shop_narrow_fast") else stage1_width
         accept = (
             None if (analysis.has_shops or getattr(analysis, "has_nonmonotone_traits", False))
             else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)

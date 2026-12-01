@@ -79,6 +79,15 @@ class ShopIR:
         raise ValueError(f"Unsupported shop pricing {self.pricing!r}")
 
 
+def _key_pairs(value):
+    """Normalize a key event value into ((color_idx, qty), ...) pairs."""
+    if type(value) is int or isinstance(value, int):
+        return ((value, 1),)
+    if value and isinstance(value[0], tuple):
+        return value
+    return (value,)
+
+
 def _verify_economy_field(record, field, expected, step, *, required):
     if required or field in record:
         actual = record.get(field)
@@ -486,9 +495,10 @@ class StaticTowerIR:
                 return None
             gold_gain = -value
         elif kind == "key":
-            color_idx, qty = (value, 1) if (type(value) is int or isinstance(value, int)) else value
-            count = keys[color_idx] + qty
-            keys = keys[:color_idx] + (count,) + keys[color_idx + 1:]
+            key_list = list(keys)
+            for color_idx, qty in _key_pairs(value):
+                key_list[color_idx] += qty
+            keys = tuple(key_list)
         elif kind == "door":
             if not keys[value]:
                 return None

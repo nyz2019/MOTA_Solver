@@ -935,6 +935,169 @@ class StaticTriageTests(unittest.TestCase):
         sol, meta = static_solver.solve_tower(ir, seconds=2, width=30)
         self.assertIsNotNone(sol, meta)
 
+    def test_multi_key_bundle_and_const_var_potion(self):
+        key_bundle = _event(
+            2,
+            _cmd(126, 1, 0, 0, 1),
+            _cmd(126, 2, 0, 0, 1),
+            _cmd(117, 13),
+        )
+        const_potion = _event(
+            3,
+            _cmd(122, 10, 10, 0, 0, 500),
+            _cmd(311, 0, 0, 1, 10),
+            _cmd(117, 13),
+        )
+        y_door = _event(5, _cmd(126, 1, 1, 0, 1), _cmd(117, 13), name="黄门")
+        b_door = _event(6, _cmd(126, 2, 1, 0, 1), _cmd(117, 13), name="蓝门")
+        goal = _event(7, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        db = _rmxp_fixture(floor=[key_bundle, const_potion, y_door, b_door, goal], common={1: [_cmd(0)]})
+        db["items.rxdata"] = [
+            None,
+            SimpleNamespace(name="黄钥匙"),
+            SimpleNamespace(name="蓝钥匙"),
+            None,
+            SimpleNamespace(name="手册"),
+        ]
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        key_ev = ir.events[ir.event_at[(4, 2, 0)]]
+        self.assertEqual(key_ev.kind, "key")
+        self.assertEqual(tuple(sorted(key_ev.value)), ((0, 1), (1, 1)))
+        pot_ev = ir.events[ir.event_at[(4, 3, 0)]]
+        self.assertEqual(pot_ev.kind, "hp")
+        self.assertEqual(pot_ev.value, 500)
+        self.assertEqual(audit.get("unhandled_events", 0), 0)
+
+    def test_uncond_vanishing_npc_and_switch_npc_prereq(self):
+        def _vanish_page_2():
+            return SimpleNamespace(
+                list=[_cmd(0)], move_type=0, trigger=0, through=False,
+                graphic=SimpleNamespace(tile_id=0, character_name=""),
+                condition=SimpleNamespace(
+                    switch1_valid=False, switch2_valid=False, variable_valid=False,
+                    self_switch_valid=True, self_switch_ch="A",
+                ),
+            )
+
+        vanish_npc = _event(2, _cmd(101, "Hello"), _cmd(123, "A", 0), name="老人")
+        vanish_npc.pages.append(_vanish_page_2())
+        sw_npc = _event(3, _cmd(101, "Open"), _cmd(121, 20, 20, 0), _cmd(123, "A", 0), name="贤者")
+        sw_npc.pages.append(_vanish_page_2())
+        sw_gate = SimpleNamespace(
+            id=50,
+            name="机关",
+            x=5,
+            y=0,
+            pages=[
+                SimpleNamespace(
+                    condition=SimpleNamespace(
+                        switch1_valid=False, switch1_id=1,
+                        switch2_valid=False, switch2_id=1,
+                        variable_valid=False, variable_id=1, variable_value=0,
+                        self_switch_valid=False, self_switch_ch="A",
+                    ),
+                    graphic=SimpleNamespace(character_name="wall", tile_id=0, direction=2, pattern=0),
+                    list=[_cmd(0)],
+                    trigger=0,
+                    through=False,
+                ),
+                SimpleNamespace(
+                    condition=SimpleNamespace(
+                        switch1_valid=True, switch1_id=20,
+                        switch2_valid=False, switch2_id=1,
+                        variable_valid=False, variable_id=1, variable_value=0,
+                        self_switch_valid=False, self_switch_ch="A",
+                    ),
+                    graphic=SimpleNamespace(character_name="wall", tile_id=0, direction=2, pattern=0),
+                    list=[_cmd(123, "A", 0), _cmd(0)],
+                    trigger=0,
+                    through=False,
+                ),
+                SimpleNamespace(
+                    condition=SimpleNamespace(
+                        switch1_valid=False, switch1_id=1,
+                        switch2_valid=False, switch2_id=1,
+                        variable_valid=False, variable_id=1, variable_value=0,
+                        self_switch_valid=True, self_switch_ch="A",
+                    ),
+                    graphic=SimpleNamespace(character_name="", tile_id=0, direction=2, pattern=0),
+                    list=[_cmd(0)],
+                    trigger=0,
+                    through=False,
+                ),
+            ],
+        )
+        goal = _event(6, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        db = _rmxp_fixture(floor=[vanish_npc, sw_npc, sw_gate, goal], common={1: [_cmd(0)]})
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit.get("switch_gates_parsed"), 1)
+        self.assertIn((4, 2, 0), ir.cells)
+        self.assertNotIn((4, 2, 0), ir.event_prereqs)
+        self.assertIn((4, 5, 0), ir.event_at)
+        self.assertIn((4, 3, 0), ir.event_at)
+        self.assertEqual(ir.event_prereqs[ir.event_at[(4, 5, 0)]], 1 << ir.event_at[(4, 3, 0)])
+        sol, meta = static_solver.solve_tower(ir, seconds=2, width=30)
+        self.assertIsNotNone(sol, meta)
+
+    def test_ce14_linear_v28_custom_ce_shop_and_remote_hotkey_dedup(self):
+        ce14_cmds = [
+            _cmd(122, 13, 13, 0, 0, 0),
+            _cmd(122, 13, 13, 1, 1, 28),
+            _cmd(102, ["ATK+2", "DEF+4", "HP+250", "Leave"], 3),
+            _cmd(402, 0, "ATK+2"),
+            _cmd(125, 1, 1, 13, indent=1),
+            _cmd(122, 28, 28, 1, 0, 10, indent=1),
+            _cmd(0, indent=1),
+            _cmd(402, 1, "DEF+4"),
+            _cmd(0, indent=1),
+            _cmd(402, 2, "HP+250"),
+            _cmd(0, indent=1),
+            _cmd(402, 3, "Leave"),
+            _cmd(0, indent=1),
+            _cmd(404),
+            _cmd(0),
+        ]
+        ce20_cmds = [
+            _cmd(102, ["ATK+3(20G)", "Leave"], 1),
+            _cmd(402, 0, "ATK+3(20G)", indent=0),
+            _cmd(111, 7, 20, 0, indent=1),
+            _cmd(125, 1, 0, 20, indent=2),
+            _cmd(317, 0, 2, 0, 0, 3, indent=2),
+            _cmd(0, indent=2),
+            _cmd(412, indent=1),
+            _cmd(0, indent=1),
+            _cmd(402, 1, "Leave", indent=0),
+            _cmd(0, indent=1),
+            _cmd(404, indent=0),
+            _cmd(0),
+        ]
+        shop_ce14 = _event(2, _cmd(117, 14), name="GoldShop")
+        shop_ce20 = _event(3, _cmd(117, 20), name="HandShop")
+        hotkey_a = _event(4, _cmd(111, 11, 14, 0), _cmd(117, 14), _cmd(412), trigger=4, name="Hotkey1")
+        hotkey_b = _event(5, _cmd(111, 11, 14, 0), _cmd(117, 14), _cmd(412), trigger=4, name="Hotkey2")
+        goal = _event(6, _cmd(101, "你赢了！"), _cmd(354), _cmd(117, 13), name="终点")
+        db = _rmxp_fixture(
+            start=[_cmd(122, 28, 28, 0, 0, 20)],
+            floor=[shop_ce14, shop_ce20, hotkey_a, hotkey_b, goal],
+            common={1: [_cmd(0)], 14: ce14_cmds},
+        )
+        db["commonevents.rxdata"].extend([None] * 3)
+        db["commonevents.rxdata"][20] = SimpleNamespace(name="", list=ce20_cmds)
+        with _fixture_loader(db):
+            ir, _ = load_rmxp_7630("synthetic")
+        remote_shops = [s for s in ir.shops if s.remote and s.at != (0, 0, 0)]
+        self.assertEqual(len(remote_shops), 1)
+        self.assertEqual(remote_shops[0].at, (4, 4, 0))
+        local_shops = [s for s in ir.shops if not s.remote]
+        self.assertEqual(len(local_shops), 2)
+        costs = sorted(s.pricing for s in local_shops)
+        self.assertEqual(costs[0], ("fixed",))
+        self.assertEqual(costs[1], ("linear", 20, 10))
+        fixed_shop = next(s for s in local_shops if s.pricing == ("fixed",))
+        self.assertEqual(fixed_shop.options[0].cost, 20)
+
 
 @unittest.skipUnless(CORPUS_ROOT is not None and CORPUS_ROOT.exists(), "Corpus directory not present")
 class CorpusTriageTests(unittest.TestCase):

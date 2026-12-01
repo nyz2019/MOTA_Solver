@@ -2,6 +2,7 @@
 from collections import Counter, defaultdict
 from pathlib import Path
 import re
+from types import SimpleNamespace
 import zlib
 
 from ..corpus_screen import (
@@ -573,6 +574,17 @@ def _parse_ce14_shop_spec(ce_list, vars_init):
         uses_v28 = True
         step_mul = 20
 
+    post_choice = raw_cmds[len(pre_choice):]
+    sets_v28_from_v13 = any(
+        c.code == 122 and len(c.parameters) >= 5 and c.parameters[:5] == [28, 28, 0, 1, 13]
+        for c in post_choice
+    )
+    v28_inc = sum(
+        int(c.parameters[4])
+        for c in post_choice
+        if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:4] == [28, 28, 1, 0]
+    )
+
     return {
         "tiers": tuple(sorted(tiers)),
         "v49_default": v49_const if v49_const is not None else int(vars_init.get(49, 2)),
@@ -583,6 +595,8 @@ def _parse_ce14_shop_spec(ce_list, vars_init):
         "uses_v28": uses_v28,
         "step": max(step_mul, 0),
         "step_add": step_add,
+        "sets_v28_from_v13": sets_v28_from_v13,
+        "v28_inc": max(v28_inc, 0),
     }
 
 
@@ -621,7 +635,11 @@ def _build_ce14_shop(ce14_spec, floor_num, vars_init, get_counter, eid, pos, ena
     init_k = max(int(vars_init.get(29, 0)), 0)
     if ce14_spec["uses_v28"]:
         p0 = max(int(vars_init.get(28, 20)), 1)
-        pricing = ("quadratic", p0, ce14_spec["step"])
+        if ce14_spec["step"] == 0 and not ce14_spec.get("sets_v28_from_v13") and ce14_spec.get("v28_inc", 0) > 0:
+            pricing = ("linear", p0, ce14_spec["v28_inc"])
+            init_k = 0
+        else:
+            pricing = ("quadratic", p0, ce14_spec["step"])
     else:
         base = max(ce14_spec["step_add"] + init_k * ce14_spec["step"], 1)
         pricing = ("linear", base, ce14_spec["step"])
@@ -1905,6 +1923,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
     impure_switches = set()
     raw_switch_on_events = []
     candidate_switch_gates = []
+    switch_npc_candidates = {}
+    seen_remote_shops = set()
 
     use_alt_stair_global = sw_state.get(34, False)
 
@@ -2249,17 +2269,36 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 elif v10_vals and (2 in ce_calls):
                     total_hp += sum(v10_vals)
                 elif 102 not in codes_present and 125 not in codes_present:
+                    local_consts = {}
                     for c in all_cmds:
-                        if c.code == 311 and len(c.parameters) >= 4 and c.parameters[1] == 0 and c.parameters[2] == 0:
-                            total_hp += c.parameters[3]
+                        p = c.parameters
+                        if c.code == 122 and len(p) >= 5:
+                            v0, v1, op, src, val = p[:5]
+                            if v0 == v1 and op == 0 and src == 0:
+                                local_consts[v0] = int(val)
+                            else:
+                                for vid in range(v0, v1 + 1):
+                                    local_consts.pop(vid, None)
+                        elif c.code in (402, 411, 412):
+                            local_consts.clear()
+                        elif c.code == 311 and len(p) >= 4 and p[1] == 0:
+                            if p[2] == 0:
+                                total_hp += p[3]
+                            elif p[2] == 1 and p[3] in local_consts:
+                                total_hp += local_consts[p[3]]
                 if total_hp > 0:
                     events.append(EventIR(eid, pos, "hp", total_hp, ename))
                     occupied_coords.add(pos)
                     cells.add(pos)
                     continue
 
-            # 5.5 Shops (CE 14 quadratic, 102+125 fixed/linear, or RMXP 302 key shop)
-            if (14 in ce_calls) or (302 in codes_present) or (102 in codes_present and 125 in codes_present):
+            # 5.5 Shops (CE 14 quadratic, 102+125 fixed/linear, RMXP 302 key shop, or custom CE gold shop)
+            custom_shop_ces = [
+                cid for cid in sorted(ce_calls)
+                if cid > 17 and cid < len(ce_list) and ce_list[cid] is not None
+                and not (codes_present & {101, 102, 111, 125, 126, 311, 317})
+            ]
+            if (14 in ce_calls) or (302 in codes_present) or (102 in codes_present and 125 in codes_present) or custom_shop_ces:
                 parsed_shop = None
                 if 14 in ce_calls and ce14_spec is not None:
                     fl_num = _extract_floor_number(mname)
@@ -2276,7 +2315,41 @@ def load_rmxp_7630(game_dir, objective="auto"):
                         parsed_shop, shop_has_mdef = res302
                         if shop_has_mdef:
                             has_mdef_gem = True
+                if parsed_shop is None and custom_shop_ces:
+                    for cid in custom_shop_ces:
+                        ce_cmds = getattr(ce_list[cid], "list", ()) or ()
+                        ce_codes = {c.code for c in ce_cmds if c.code}
+                        if 102 in ce_codes and 125 in ce_codes:
+                            res_ce = _parse_hand_gold_shop(
+                                [SimpleNamespace(list=ce_cmds, condition=pg0.condition)],
+                                vars_init, init_info, _get_counter, eid, pos, ename, ce4_key_map=ce4_key_map,
+                            )
+                            if res_ce is not None:
+                                parsed_shop, shop_has_mdef = res_ce
+                                if shop_has_mdef:
+                                    has_mdef_gem = True
+                                break
                 if parsed_shop is not None:
+                    is_remote_hotkey = (
+                        getattr(pg0, "trigger", 0) == 4
+                        and any(c.code == 111 and c.parameters and c.parameters[0] == 11 for c in cmds0)
+                    )
+                    if is_remote_hotkey:
+                        sig = (parsed_shop.currency, parsed_shop.pricing, parsed_shop.counter_id, parsed_shop.options)
+                        if sig not in seen_remote_shops:
+                            seen_remote_shops.add(sig)
+                            shops.append(ShopIR(
+                                id=parsed_shop.id,
+                                at=parsed_shop.at,
+                                name=parsed_shop.name,
+                                currency=parsed_shop.currency,
+                                pricing=parsed_shop.pricing,
+                                counter_id=parsed_shop.counter_id,
+                                options=parsed_shop.options,
+                                remote=True,
+                            ))
+                            audit["shops_parsed"] += 1
+                        continue
                     shops.append(parsed_shop)
                     occupied_coords.add(pos)
                     blocked_npc_cells.add(pos)
@@ -2295,9 +2368,11 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 else:
                     non_key_items.append((iid, init_info["item_names"].get(iid, "")))
             if granted_keys:
-                # Emit first key grant (for standard single-key pickups qty is sum if same color)
-                c0, q0 = granted_keys[0][0], sum(q for c_idx, q in granted_keys if c_idx == granted_keys[0][0])
-                events.append(EventIR(eid, pos, "key", (c0, q0), ename))
+                key_totals = {}
+                for c_idx, qty in granted_keys:
+                    key_totals[c_idx] = key_totals.get(c_idx, 0) + qty
+                key_val = next(iter(key_totals.items())) if len(key_totals) == 1 else tuple(sorted(key_totals.items()))
+                events.append(EventIR(eid, pos, "key", key_val, ename))
                 occupied_coords.add(pos)
                 cells.add(pos)
                 continue
@@ -2403,6 +2478,12 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 audit["unhandled_events"] += 1
 
             sel_cmds0 = _extract_cmds_selected_branch(cmds0)
+            has_real_guard = any(
+                (c.code == 111 and c.parameters and c.parameters[0] in (1, 7, 8, 12))
+                or (c.code == 125 and c.parameters and c.parameters[0] == 1)
+                or c.code == 102
+                for c in all_cmds
+            )
             has_command_gate = any(
                 (c.code == 111 and c.parameters and c.parameters[0] in (1, 7, 8, 12))
                 or (c.code == 121 and not _standard_switch_command(c))
@@ -2416,7 +2497,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 or (c.code == 123 and len(c.parameters) >= 2 and c.parameters[1] == 0)
                 for c in sel_cmds0
             )
-            has_gate = has_command_gate or any(_has_page_gate(page) for page in pages)
+            has_page_gate = any(_has_page_gate(page) for page in pages)
+            has_gate = has_command_gate or has_page_gate
             is_autorun_cutscene = (
                 not (is_shop or is_dark or has_command_gate)
                 and len(pages) >= 2
@@ -2426,10 +2508,30 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 and not _has_page_gate(pages[-1])
                 and any(_clears_final_page(c, pages) for c in sel_cmds0)
             )
-            is_vanishing = is_autorun_cutscene or (
+            is_uncond_vanish_npc = (
+                not (is_shop or is_dark or has_real_guard or has_page_gate)
+                and (
+                    has_vanish_cmd
+                    or (
+                        _blank_final_page(pages)
+                        and all(
+                            any(
+                                c.code == 214
+                                or (c.code == 117 and c.parameters == [13])
+                                or (c.code == 123 and len(c.parameters) >= 2 and c.parameters[1] == 0)
+                                for c in (getattr(pg, "list", ()) or ())
+                            )
+                            for pg in pages[:-1]
+                        )
+                    )
+                )
+            )
+            is_vanishing = is_autorun_cutscene or is_uncond_vanish_npc or (
                 not (is_shop or is_dark or has_gate)
                 and (has_vanish_cmd or _blank_final_page(pages))
             )
+            if uncond_sw_on and not (is_shop or is_dark or has_real_guard or has_page_gate):
+                switch_npc_candidates[pos] = (eid, ename)
             if not is_vanishing and any(_has_graphic(page) and not page.through for page in pages):
                 blocked_npc_cells.add(pos)
 
@@ -2467,7 +2569,12 @@ def load_rmxp_7630(game_dir, objective="auto"):
     switch_setters_on = defaultdict(list)
     for eid, pos, uncond_sw_on in raw_switch_on_events:
         ev_match = ev_kind_by_pos.get(pos)
-        if ev_match is not None and ev_match[0] == eid and ev_match[1] in ("monster", "door"):
+        if ev_match is not None and ev_match[0] == eid and ev_match[1] in (
+            "monster", "door", "stat", "hp", "key", "gold", "lp", "equip",
+        ):
+            for sw in uncond_sw_on:
+                switch_setters_on[sw].append(pos)
+        elif pos not in occupied_coords and pos in switch_npc_candidates:
             for sw in uncond_sw_on:
                 switch_setters_on[sw].append(pos)
         else:
@@ -2484,8 +2591,15 @@ def load_rmxp_7630(game_dir, objective="auto"):
         ):
             continue
         req_positions = tuple(dict.fromkeys(switch_setters_on[sw][0] for sw in req_switches))
-        if not all(mpos in occupied_coords for mpos in req_positions):
+        if not all(mpos in occupied_coords or mpos in switch_npc_candidates for mpos in req_positions):
             continue
+        for mpos in req_positions:
+            if mpos not in occupied_coords:
+                npc_eid, npc_ename = switch_npc_candidates[mpos]
+                events.append(EventIR(npc_eid, mpos, "talk", None, npc_ename))
+                occupied_coords.add(mpos)
+                blocked_npc_cells.discard(mpos)
+                cells.add(mpos)
         events.append(EventIR(eid, pos, "talk", None, ename))
         occupied_coords.add(pos)
         blocked_npc_cells.discard(pos)

@@ -322,6 +322,217 @@ end
                 self.assertEqual(rec["tier"], expected_tier)
                 self.assertTrue(rec[expected_field])
 
+    def test_generic_static_gimmick_and_rng_screening_rules(self):
+        from contextlib import ExitStack
+        from pathlib import Path
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        class _Grid:
+            def __init__(self, w=13, h=13, z=3, ground=1):
+                self.xsize, self.ysize, self.zsize = w, h, z
+                self._g = ground
+
+            def __getitem__(self, idx):
+                return self._g if idx[2] == 0 else 0
+
+        def _c(code, *params, indent=0):
+            return SimpleNamespace(code=code, parameters=list(params), indent=indent)
+
+        def _pg(cmds, *, graphic="", sw1=False, sw1_id=1, var=False, var_id=1, var_val=1, trigger=0, move_type=0, move_list=None):
+            cond = SimpleNamespace(
+                switch1_valid=sw1, switch1_id=sw1_id,
+                switch2_valid=False, switch2_id=1,
+                variable_valid=var, variable_id=var_id, variable_value=var_val,
+                self_switch_valid=False, self_switch_ch="A",
+            )
+            gfx = SimpleNamespace(character_name=graphic, tile_id=0, direction=2, pattern=0)
+            mr = SimpleNamespace(list=move_list or [_c(0)], repeat=False, skippable=False)
+            return SimpleNamespace(
+                condition=cond, graphic=gfx, list=list(cmds), trigger=trigger,
+                move_type=move_type, move_route=mr, through=False,
+            )
+
+        def _ev(eid, x, y, pages, name=""):
+            return SimpleNamespace(id=eid, name=name, x=x, y=y, pages=list(pages))
+
+        def _make_db(floor_events, *, items=None, common=None, sw_names=None):
+            sys_obj = SimpleNamespace(
+                start_map_id=2, start_x=1, start_y=1,
+                switches=[None] + (sw_names or [""] * 30),
+                variables=[None] + [""] * 30,
+                party_members=[1],
+                elements=["", "魔攻", "先攻", "连击", "坚固"],
+            )
+            map_infos = {
+                1: SimpleNamespace(name="Title", parent_id=0, order=1),
+                2: SimpleNamespace(name="1F", parent_id=0, order=2),
+            }
+            evs = {
+                1: _ev(1, 2, 2, [_pg([_c(122, 1, 1, 1, 0, 1), _c(0)], graphic="Enemy01")], name="怪物001"),
+                2: _ev(2, 3, 2, [_pg([_c(122, 1, 1, 1, 0, 1), _c(0)], graphic="Enemy01")], name="怪物001"),
+                3: _ev(3, 4, 2, [_pg([_c(122, 1, 1, 1, 0, 1), _c(0)], graphic="Enemy01")], name="怪物001"),
+                4: _ev(4, 5, 2, [_pg([_c(122, 1, 1, 1, 0, 1), _c(0)], graphic="Enemy01")], name="怪物001"),
+                5: _ev(5, 6, 2, [_pg([_c(122, 1, 1, 1, 0, 1), _c(0)], graphic="Enemy01")], name="怪物001"),
+                6: _ev(6, 7, 2, [_pg([_c(311, 0, 0, 0, 100), _c(123, "A", 0), _c(0)], graphic="Item01")], name="血瓶"),
+                7: _ev(7, 8, 2, [_pg([_c(101, "你赢了！"), _c(354), _c(0)], graphic="Stair")], name="终点"),
+            }
+            evs.update(floor_events)
+            ts = SimpleNamespace(passages=[0] * 400, priorities=[0] * 400, terrain_tags=[0] * 400)
+            ce = [
+                None,
+                SimpleNamespace(name="战斗", list=[_c(0)]),
+                SimpleNamespace(name="血", list=[_c(0)]),
+                SimpleNamespace(name="能力", list=[_c(0)]),
+                SimpleNamespace(name="开门", list=[_c(0)]),
+            ]
+            if common:
+                ce.extend(common)
+            return {
+                "system.rxdata": sys_obj,
+                "mapinfos.rxdata": map_infos,
+                "map001.rxdata": SimpleNamespace(width=13, height=13, tileset_id=1, data=_Grid(ground=384), events={}),
+                "map002.rxdata": SimpleNamespace(width=13, height=13, tileset_id=1, data=_Grid(ground=384), events=evs),
+                "enemies.rxdata": [None, SimpleNamespace(name="Slime", maxhp=50, atk=10, pdef=0, mdef=0, def_=0, gold=1, exp=1, eva=0, element_ranks=[0, 1, 3, 3, 3], state_ranks=[0])],
+                "items.rxdata": [None] + (items or [SimpleNamespace(name="Key", description="")]),
+                "weapons.rxdata": [None],
+                "armors.rxdata": [None],
+                "actors.rxdata": [None, SimpleNamespace(name="Hero", initial_level=1, parameters=_Grid(2, 10, 1, ground=100))],
+                "classes.rxdata": [None],
+                "skills.rxdata": [None],
+                "troops.rxdata": [None],
+                "states.rxdata": [None],
+                "tilesets.rxdata": [None, ts],
+                "commonevents.rxdata": ce,
+                "scripts.rxdata": [],
+            }
+
+        cases = [
+            (
+                "clean_classic",
+                _make_db({}),
+                ("S0_pure_static", "S1_classic_static"),
+                lambda r: r.get("static_gimmick") is None and not r.get("has_event_rng"),
+            ),
+            (
+                "event_rng",
+                _make_db({10: _ev(10, 5, 4, [_pg([_c(122, 5, 5, 0, 2, 1, 3), _c(0)], graphic="NPC")])}),
+                "D_dynamic_or_custom",
+                lambda r: bool(r.get("has_event_rng")),
+            ),
+            (
+                "appearing_wall_trap",
+                _make_db({10: _ev(10, 5, 4, [
+                    _pg([_c(0)], graphic=""),
+                    _pg([_c(101, "Trap"), _c(0)], graphic="Wall", sw1=True, sw1_id=30),
+                ])}),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "appearing_wall_trap",
+            ),
+            (
+                "mutually_exclusive_pickup_choice",
+                _make_db({
+                    10: _ev(10, 5, 4, [
+                        _pg([_c(121, 32, 32, 0), _c(126, 1, 0, 0, 1), _c(0)], graphic="ItemA"),
+                        _pg([_c(0)], graphic="", sw1=True, sw1_id=32),
+                    ]),
+                    11: _ev(11, 6, 4, [
+                        _pg([_c(121, 32, 32, 0), _c(126, 1, 0, 0, 1), _c(0)], graphic="ItemB"),
+                        _pg([_c(0)], graphic="", sw1=True, sw1_id=32),
+                    ]),
+                }),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "mutually_exclusive_pickup_choice",
+            ),
+            (
+                "push_block_puzzle",
+                _make_db({10: _ev(10, 5, 4, [
+                    _pg([_c(111, 6, -1, 2), _c(209, 0, SimpleNamespace(list=[_c(1), _c(0)], repeat=False, skippable=False)), _c(412), _c(0)], graphic="Block")
+                ])}),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "push_block_puzzle",
+            ),
+            (
+                "portal_stat_strip_trap",
+                _make_db({10: _ev(10, 5, 4, [
+                    _pg([_c(317, 0, 2, 1, 0, 5), _c(201, 0, 2, 1, 1, 0), _c(0)], graphic="Portal")
+                ])}),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "portal_stat_strip_trap",
+            ),
+            (
+                "dynamic_enemy_mutation",
+                _make_db({10: _ev(10, 5, 4, [
+                    _pg([_c(355, "$data_enemies[1].atk = 999"), _c(0)], graphic="Boss")
+                ])}),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "dynamic_enemy_mutation",
+            ),
+            (
+                "nonmonotone_switch_puzzle",
+                _make_db({
+                    10: _ev(10, 5, 4, [_pg([_c(121, 35, 35, 0), _c(0)], graphic="LeverA")]),
+                    11: _ev(11, 6, 4, [_pg([_c(121, 35, 35, 1), _c(0)], graphic="LeverB")]),
+                    12: _ev(12, 7, 4, [
+                        _pg([_c(0)], graphic="Gate", sw1=False),
+                        _pg([_c(123, "A", 0), _c(0)], graphic="Gate", sw1=True, sw1_id=35),
+                        _pg([_c(0)], graphic="", sw1=False),
+                    ]),
+                }),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "nonmonotone_switch_puzzle",
+            ),
+            (
+                "nonmonotone_var_reset_puzzle",
+                _make_db({
+                    10: _ev(10, 5, 4, [_pg([_c(122, 26, 26, 1, 0, 1), _c(0)], graphic="Enemy01")], name="怪物001"),
+                    11: _ev(11, 6, 4, [_pg([_c(122, 26, 26, 0, 0, 5), _c(0)], graphic="Enemy01")], name="怪物001"),
+                    12: _ev(12, 7, 4, [
+                        _pg([_c(0)], graphic="Gate", var=False),
+                        _pg([_c(123, "A", 0), _c(0)], graphic="Gate", var=True, var_id=26, var_val=2),
+                        _pg([_c(0)], graphic="", var=False),
+                    ]),
+                }),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "nonmonotone_var_reset_puzzle",
+            ),
+            (
+                "hp_multiplier_event",
+                _make_db({10: _ev(10, 5, 4, [
+                    _pg([_c(122, 8, 8, 0, 4, 1, 2), _c(311, 1, 0, 1, 8), _c(0)], graphic="Water")
+                ])}),
+                "S2_spatial_or_tool_static",
+                lambda r: "圣水" in r.get("special_tools", []),
+            ),
+            (
+                "spatial_desc_item_check",
+                _make_db(
+                    {
+                        10: _ev(10, 5, 4, [_pg([_c(126, 2, 0, 0, 1), _c(0)], graphic="Pick")]),
+                        11: _ev(11, 6, 4, [_pg([_c(111, 8, 2), _c(0)], graphic="Wall")]),
+                    },
+                    items=[
+                        SimpleNamespace(name="Key", description=""),
+                        SimpleNamespace(name="山崩(破墙)", description="使用后破坏前方墙壁"),
+                    ],
+                ),
+                "S2_spatial_or_tool_static",
+                lambda r: "山崩(破墙)" in r.get("special_tools", []),
+            ),
+        ]
+
+        for label, db, expected_tier, pred in cases:
+            with self.subTest(label=label):
+                stack = ExitStack()
+                stack.enter_context(patch("mota.corpus_screen._resolve_case_map",
+                                          lambda d, _db=db: {n: n for n in _db} if Path(d).name == "Data" else {"data": Path("Data")}))
+                stack.enter_context(patch("mota.corpus_screen.load", db.__getitem__))
+                with stack:
+                    rec = screen_rmxp_tower("synthetic", "synthetic", f"syn_{label}")
+                allowed = (expected_tier,) if isinstance(expected_tier, str) else expected_tier
+                self.assertIn(rec["tier"], allowed, rec)
+                self.assertTrue(pred(rec), rec)
+
 
 if __name__ == "__main__":
     unittest.main()

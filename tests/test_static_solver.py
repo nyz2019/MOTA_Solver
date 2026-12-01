@@ -461,6 +461,31 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         self.assertFalse(node.state.done & (1 << 1))
         self.assertTrue(nrc & (1 << 1))
 
+    def test_multi_key_bundle_analysis_and_solver(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import solve_tower
+
+        start = (1, 0, 0)
+        p_bundle = (1, 1, 0)
+        p_ydoor = (1, 2, 0)
+        p_bdoor = (1, 3, 0)
+        p_goal = (1, 4, 0)
+        cells = frozenset({start, p_bundle, p_ydoor, p_bdoor, p_goal})
+        events = [
+            EventIR(1, p_bundle, "key", ((0, 1), (1, 1)), "KeyBundle"),
+            EventIR(2, p_ydoor, "door", 0, "YDoor"),
+            EventIR(3, p_bdoor, "door", 1, "BDoor"),
+            EventIR(4, p_goal, "goal", False, "Goal"),
+        ]
+        init = IRState(start, 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0)
+        ir = StaticTowerIR("syn_multi_key", cells, {}, events, init, p_goal, p_goal)
+        sol, meta = solve_tower(ir, seconds=2, width=30)
+        self.assertIsNotNone(sol, meta)
+        recs = ir.unpack_route(sol)
+        final, _, min_hp = ir.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(final.hp, 100)
+
 
 if __name__ == "__main__":
     unittest.main()
