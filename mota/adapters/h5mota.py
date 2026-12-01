@@ -47,6 +47,8 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
     # v2.9-release (verified identical combat/event semantics).
     "7ea52bf6b0c8eb5735e72b31ca23d2adec6b8d65db3ed921ab58b9d3be338c3a",
+    # v2.10-release with deterministic combat option (verified identical static rules).
+    "20c6edbf18fdd6a80b67399d83c1d80adb7eba6b21b1a3ebcbb6597aa459c1c5",
 })
 _V28_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
@@ -119,6 +121,14 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "hotReload": ((7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),),
     # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
     "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
+    # Audited pure UI/FX/UX convenience plugins (non-combat, deterministic).
+    "函数覆写": ((37036, "32cf0ccf938fbb7263d323568463081e5ce4663ade7c514026e0a463317f79e2"),),
+    "animate": ((23513, "5414e151625663cd39bdd16797aa29e0f8a6d4c9a544fbc8e3c8513bdb641730"),),
+    "自动操作": ((14276, "6c8dc35c5aa3202894e1c0072003b0c7a40ae6784442bf4415f1e6f6c7586ea2"),),
+    "额外功能": ((20435, "f8e4295a93217924a5e0c92f28233a4bc72fc1f75b7b51935634a506c984a7f9"),),
+    "战斗动画": ((18287, "f3545321c87eed43c6b61c8344acb009f0c591cabef1bcf5c28dbb21a7c07670"),),
+    "额外楼传": ((11705, "b1c63599b09c6a7f12b8bfcad336dc0e2aaef738ff14ea3714bda3ae0750a3f4"),),
+    "物品显示信息": ((8154, "d5d4705cc3afb9b17a9cb7903443cfcded0581cbe91c50ae12fde97aeec881a5"),),
 }
 _PLUGIN_COMBAT_KEYS = {"override", "checkBlock", "getDamageInfo", "getDamage", "getEnemyInfo", "battle"}
 
@@ -397,6 +407,8 @@ def _actions(raw, where, common, stack=()):
         kind = action.get("type")
         if kind in _UI_ACTIONS:
             continue
+        if kind == "changePos" and "loc" not in action:
+            continue
         if kind == "insert":
             name = action.get("name")
             if not isinstance(name, str) or name not in common or name in stack or action.get("args"):
@@ -405,6 +417,71 @@ def _actions(raw, where, common, stack=()):
         else:
             result.append(action)
     return result
+
+
+def _strip_parens(text):
+    cond = str(text or "").strip()
+    while len(cond) >= 2 and cond[0] == "(" and cond[-1] == ")":
+        depth = 0
+        matched = True
+        for i, ch in enumerate(cond):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i != len(cond) - 1:
+                    matched = False
+                    break
+        if not matched or depth != 0:
+            break
+        cond = cond[1:-1].strip()
+    return cond
+
+
+def _parse_js_func_stmts(src):
+    """Parse strictly declarative core.addItem / core.setEnemy inline JS function bodies."""
+    if not isinstance(src, str):
+        return None
+    m = re.fullmatch(r"\s*function\s*\(\s*\)\s*\{([\s\S]*)\}\s*", src)
+    if not m:
+        return None
+    body = _code(m.group(1)).strip()
+    if not body:
+        return []
+    stmts = []
+    for raw in re.split(r"[;\n]+", body):
+        s = raw.strip()
+        if not s:
+            continue
+        m_add = re.fullmatch(r"core\s*\.\s*addItem\s*\(\s*(['\"])([\w$]+)\1(?:\s*,\s*(\d+))?\s*\)", s)
+        if m_add:
+            stmts.append(("addItem", m_add.group(2), int(m_add.group(3)) if m_add.group(3) else 1))
+            continue
+        m_set = re.fullmatch(
+            r"core\s*\.\s*setEnemy\s*\(\s*(['\"])([\w$]+)\1\s*,\s*(['\"])([\w$]+)\3\s*,\s*([^)]+)\)",
+            s,
+        )
+        if m_set:
+            val_raw = m_set.group(5).strip()
+            if re.fullmatch(r"-?\d+(?:\.\d+)?", val_raw):
+                val = float(val_raw) if "." in val_raw else int(val_raw)
+                stmts.append(("setEnemy", m_set.group(2), m_set.group(4), val))
+                continue
+        return None
+    return stmts
+
+
+def _normalize_floor_target(target_floor, floor_num, floor_id_by_num):
+    """Resolve ':now', ':before', ':next', or explicit floorId relative to floor_num."""
+    if target_floor is None or target_floor == ":now":
+        return floor_id_by_num.get(floor_num)
+    if target_floor == ":before":
+        return floor_id_by_num.get(floor_num - 1)
+    if target_floor == ":next":
+        return floor_id_by_num.get(floor_num + 1)
+    if isinstance(target_floor, str):
+        return target_floor
+    return None
 
 
 def _price(value, where):
@@ -427,15 +504,70 @@ def _price(value, where):
     _reject("unsupported_shop", where, f"unsupported price {value!r}")
 
 
-def _shop_choice(choice, where, common, *, declared=False):
+def _try_key_sell_choice(choice, actions, where, common):
+    """Parse guarded key-sell choices: need='true' with single `if (item:key >= Q)`."""
+    need_str = re.sub(r"\s+", "", str(choice.get("need", "")))
+    if need_str not in ("true", "") or len(actions) != 1 or actions[0].get("type") != "if":
+        return None
+    branch = actions[0]
+    if _actions(branch.get("false"), where, common):
+        return None
+    cond = _strip_parens(re.sub(r"\s+", "", str(branch.get("condition", ""))))
+    m_cond = re.fullmatch(r"item:([\w$]+)>=(\d+)", cond)
+    if not m_cond or m_cond.group(1) not in _ALL_KEYS:
+        return None
+    req_key = m_cond.group(1)
+    req_qty = int(m_cond.group(2))
+    if req_qty < 1:
+        return None
+    spent = 0
+    currency = None
+    gain = 0
+    telemetry_flags = []
+    true_actions = _actions(branch.get("true"), where, common)
+    for act in true_actions:
+        if not isinstance(act, dict):
+            return None
+        kind = act.get("type")
+        if kind == "break" and act is true_actions[-1]:
+            continue
+        name = act.get("name")
+        op = "+=" if kind == "addValue" else act.get("operator")
+        if kind not in ("setValue", "addValue") or not isinstance(name, str):
+            return None
+        if name == f"item:{req_key}" and op == "-=":
+            spent += _number(act.get("value"), where, 1)
+        elif name in ("status:money", "status:exp") and op == "+=":
+            if currency is not None and currency != name:
+                return None
+            currency = name
+            gain += _number(act.get("value"), where, 1)
+        elif name.startswith("flag:") and op == "+=" and str(act.get("value")) == "1":
+            if telemetry_flags:
+                return None
+            telemetry_flags.append(name[5:])
+        else:
+            return None
+    if spent != req_qty or currency is None or gain < 1:
+        return None
+    k_idx = _ALL_KEYS.index(req_key)
+    option = ShopOption(str(choice.get("text", "")), -gain, 0, 0, 0, 0, ((k_idx, -req_qty),))
+    return currency, None, (-gain, 0), option
+
+
+def _shop_choice(choice, where, common, *, declared=False, enable_level_up=False, price_flags=frozenset()):
     choice = _object(choice, where)
     if choice.get("condition") not in (None, "", "true", True) or choice.get("_disabled"):
         _reject("unsupported_shop", where, "conditional choice")
     gains = Counter()
     price = currency = counter = None
+    telemetry_flags = []
     actions = _actions(choice.get("action"), where, common)
     if "need" not in choice and actions in ([], [{"type": "break"}]):
         return None
+    if sell := _try_key_sell_choice(choice, actions, where, common):
+        return sell
+    saw_lv = False
     for action in actions:
         kind = action.get("type")
         if kind == "break" and action is actions[-1]:
@@ -448,23 +580,41 @@ def _shop_choice(choice, where, common, *, declared=False):
         if name in ("status:money", "status:exp") and operator == "-=" and price is None:
             currency = name
             price = _price(value, where)
-            if counter is not None:
+            if counter is not None or telemetry_flags:
                 _reject("unsupported_shop", where, "counter advances before payment")
-        elif name.startswith("flag:") and operator == "+=" and counter is None and str(value) == "1":
-            counter = name[5:]
+        elif name.startswith("flag:") and operator == "+=" and str(value) == "1":
+            fname = name[5:]
+            if fname in price_flags or price is None or price[2] == fname:
+                if counter is not None or telemetry_flags:
+                    prev = counter or telemetry_flags[0]
+                    _reject("unsupported_shop", where, f"multiple counters 'flag:{prev}', 'flag:{fname}'")
+                counter = fname
+            else:
+                if telemetry_flags or counter is not None:
+                    prev = counter or telemetry_flags[0]
+                    _reject("unsupported_shop", where, f"multiple counters 'flag:{prev}', 'flag:{fname}'")
+                telemetry_flags.append(fname)
+        elif name == "status:lv" and operator == "+=" and not enable_level_up:
+            _number(value, where, 1)
+            saw_lv = True
         elif operator == "+=" and (name in {"status:hp", "status:atk", "status:def", "status:mdef"}
                                    or name in {f"item:{key}" for key in _ALL_KEYS}):
             gains[name] += _number(value, where)
         else:
             _reject("unsupported_shop", where, f"unsupported purchase effect {name!r}")
+    if saw_lv and not gains:
+        _reject("unsupported_shop", where, "unsupported purchase effect 'status:lv'")
     need = re.sub(r"\s+", "", str(choice.get("need", "")))
     if currency is None or not need.startswith(currency + ">=") or not gains:
         _reject("unsupported_shop", where, "expected a guarded currency payment and fixed rewards")
     if _price(need.split(">=", 1)[1], where) != price or (price[2] and price[2] != counter):
         _reject("unsupported_shop", where, "purchase guard, payment, or price counter disagree")
+    if len(telemetry_flags) > 1 or (counter is not None and telemetry_flags) or (not price[2] and counter is not None):
+        _reject("unsupported_shop", where, "unsupported or extra shop counter update")
     base, step, _ = price
     if base <= 0:
         _reject("unsupported_shop", where, "base price must be positive")
+    _ = saw_lv
     option = ShopOption(
         str(choice.get("text", "")), None if step else base, gains["status:hp"],
         gains["status:atk"], gains["status:def"], gains["status:mdef"],
@@ -482,8 +632,8 @@ def _ratio(value, where):
     return float(value)
 
 
-_LEVEL_CHOOSE_ENEMY_NUM_FIELDS = frozenset({"hp", "atk", "def", "money", "exp", "n", "damage"})
-_LEVEL_CHOOSE_ENEMY_RATIO_FIELDS = frozenset({"defValue", "atkValue", "breakArmor", "counterAttack", "purify"})
+_LEVEL_CHOOSE_ENEMY_NUM_FIELDS = frozenset({"hp", "atk", "def", "money", "exp", "n", "damage", "fixedDamage"})
+_LEVEL_CHOOSE_ENEMY_RATIO_FIELDS = frozenset({"defValue", "atkValue", "breakArmor", "counterAttack", "purify", "vampire"})
 
 
 def _parse_enemy_override_value(field, raw, where):
@@ -509,8 +659,10 @@ def _parse_enemy_override_value(field, raw, where):
 def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
-    if any(type(entry) is not int or (entry not in range(10) and entry not in (20, 22)) for entry in special):
+    if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 20, 22)) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
+    if 11 in special and enemy.get("add"):
+        _reject("unsupported_enemy", where, "additive vampire special is not supported")
     if flags.get("enableAddPoint") and enemy.get("point", 0):
         _reject("unsupported_enemy", where, "battle triggers an attribute point event")
     hits = (2 if 4 in special else 1) * (3 if 5 in special else 1)
@@ -532,7 +684,11 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
                f"{where} purify")
         if 9 in special else 0.0
     )
-    fixed_damage = _number(enemy.get("damage", 0), f"{where} damage") if 22 in special else 0
+    fixed_raw = enemy.get("fixedDamage")
+    if fixed_raw is None:
+        fixed_raw = enemy.get("damage", 0)
+    fixed_damage = _number(fixed_raw, f"{where} fixedDamage") if 22 in special else 0
+    vamp_ratio = _ratio(enemy.get("vampire"), f"{where} vampire") if 11 in special else 0.0
     base = (
         _number(enemy.get("hp"), where, 1),
         _number(enemy.get("atk"), where),
@@ -541,6 +697,8 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
         int(1 in special), 2 in special, hits, int(3 in special),
         _number(enemy.get("money", 0), where),
     )
+    if vamp_ratio:
+        return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage, vamp_ratio),)
     if fixed_damage:
         return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage),)
     if any((break_armor, counter_ratio, purge_ratio)):
@@ -548,7 +706,7 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
     return base
 
 
-def _item_effects(item_id, item, ratio, values, where):
+def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False):
     effect = item.get("itemEffect")
     if effect is None:
         stat = _ITEMS.get(item_id)
@@ -556,21 +714,50 @@ def _item_effects(item_id, item, ratio, values, where):
             _reject("unsupported_item", where, "item has no known static effect")
         return [(stat, _number(values.get(item_id), where) * ratio)]
     if isinstance(effect, str):
-        parts = [part.strip() for part in effect.split(";") if part.strip()]
+        parts = [part.strip() for part in re.split(r"[;\n]+", effect) if part.strip()]
         effects = []
+        saw_lv = False
         for part in parts:
             match = re.fullmatch(
                 r"core\.status\.hero\.(hp|atk|def|mdef)\s*\+=\s*"
                 r"(\d+|core\.values\.[\w$]+)(\s*\*\s*core\.status\.thisMap\.ratio)?",
                 part,
             )
-            if not match:
-                _reject("unsupported_item", where, "custom itemEffect")
-            stat, amount, multiply = match.groups()
-            if amount.startswith("core.values."):
-                amount = values.get(amount.removeprefix("core.values."))
-            effects.append((stat, _number(amount, where) * (ratio if multiply else 1)))
+            if match:
+                stat, amount, multiply = match.groups()
+                if amount.startswith("core.values."):
+                    amount = values.get(amount.removeprefix("core.values."))
+                effects.append((stat, _number(amount, where) * (ratio if multiply else 1)))
+                continue
+            m_gold = re.fullmatch(
+                r"core\.status\.hero\.money\s*\+=\s*(\d+)(\s*\*\s*core\.status\.thisMap\.ratio)?",
+                part,
+            )
+            if m_gold:
+                amt = _number(m_gold.group(1), where) * (ratio if m_gold.group(2) else 1)
+                effects.append(("money", amt))
+                continue
+            m_scale = re.fullmatch(r"core\.status\.hero\.hp\s*\*=\s*(\d+)", part)
+            if m_scale:
+                mult = int(m_scale.group(1))
+                if mult >= 1:
+                    effects.append(("hp_scale", mult))
+                    continue
+            m_add = re.fullmatch(
+                r"core\.addItem\s*\(\s*(['\"])([\w$]+)\1(?:\s*,\s*(\d+))?\s*\)",
+                part,
+            )
+            if m_add and m_add.group(2) in _ALL_KEYS:
+                qty = int(m_add.group(3)) if m_add.group(3) else 1
+                effects.append((f"item:{m_add.group(2)}", qty))
+                continue
+            m_lv = re.fullmatch(r"core\.status\.hero\.lv\s*\+=\s*(\d+)", part)
+            if m_lv and not enable_level_up:
+                saw_lv = True
+                continue
+            _reject("unsupported_item", where, "custom itemEffect")
         if effects:
+            _ = saw_lv
             return effects
     _reject("unsupported_item", where, "custom itemEffect")
 
@@ -644,13 +831,32 @@ class _Project:
         self.cross_positions = []
         self.invincible_enemies = set()
         self.event_prereqs = {}
+        self.cell_prereqs = {}
+        self.disabled_cells = set()
+        self.remote_hide_targets = {}
+        self.remote_show_targets = {}
+        self.item_positions = {}
+        self.npc_item_prereqs = {}
+        self.wall_setblock_targets = {}
+        self.lockout_flag_npcs = []
+        self.branch_switch_flags = set()
+        self.ui_flags_set = set()
+        self.flags_read = set()
+        self.enemy_id_at = {}
+        self.enemy_overrides_at = {}
+        self.mutation_sources = {}
+        self.enemy_mutations = {}
+        self.post_win_portals = set()
+        self.pending_blocked_portals = {}
+        self.can_fly_floor = {}
+        self.npc_event_tiles = set()
         self.has_initial_cross = False
         self.uses_steel_key = False
         self.has_fly = False
         self.level_choices = []
         self.functions_sha256 = None
 
-    def scan(self):
+    def scan(self, *, keep_post_win=False):
         self.plugins = self.read("plugins")
         func_path = self.directory / "functions.js"
         if func_path.is_file():
@@ -713,18 +919,35 @@ class _Project:
             if not sdef.get("item") and not sdef.get("commonEvent") and not sdef.get("mustEnable")
         }
         self.previsited_shops = self.explicit_visited_shops | self.auto_quick_shops
+        self.scanned_floors = []
         for floor_id, floor in self.floors.items():
+            if not keep_post_win and self.goals and self.post_win_portals:
+                if floor_id not in self._pre_win_reachable_floors():
+                    continue
+            self.scanned_floors.append(floor_id)
             self._scan_floor(floor_id, floor)
+        self.quick_shop_availability = {
+            self.floors[fid].get("canUseQuickShop") is not False for fid in self.scanned_floors
+        }
+        self.quick_shop_disabled_floors = frozenset(
+            self.floor_numbers[fid]
+            for fid in self.scanned_floors
+            if self.floors[fid].get("canUseQuickShop") is False
+        )
+        self._finalize_remote_effects()
         self._finalize_sentry_gates()
         self._resolve_portals()
+        self._finalize_enemy_mutations()
         self._remote_shops()
 
         self.initial = self._initial_state()
         self._finalize_invincibles()
+        if self.ui_flags_set & self.flags_read:
+            _reject("dynamic_event", "firstArrive", "UI flag referenced by gameplay condition")
         if self.has_fly and (
             self.flags.get("flyRecordPosition")
-            or any(floor.get("flyPoint") for floor in self.floors.values())
-            or not all(self.portals.get(dst) == src for src, dst in self.portals.items())
+            or any(self.floors[fid].get("flyPoint") for fid in self.scanned_floors)
+            or not self._check_fly_portal_symmetry()
         ):
             _reject("unsupported_item", "fly", "fly tool is not reachability-equivalent to symmetric stairs")
         self.report["has_ending"] = bool(self.goals)
@@ -804,7 +1027,60 @@ class _Project:
         for flag in ("poison", "weak", "curse", "skill", "enemyOnPoint", "__extraTurn__"):
             if self.hero_flags.get(flag):
                 _reject("nonstandard_gimmick", "data.js hero.flags", flag)
-        self._effect(first.get("startText"), "data.js firstData.startText")
+        self._scan_start_text(first.get("startText"), "data.js firstData.startText")
+
+    def _scan_start_text(self, raw, where):
+        actions = _actions(raw, where, self.common)
+        if not actions:
+            return
+        ui_only_types = _UI_ACTIONS | {"setVolume", "waitAsync"}
+        intro_skip_re = re.compile(
+            r"core\s*\.\s*(?:addItem|hideBlock|setBlock)\s*\([^;{}()]*\)\s*;?"
+        )
+
+        def _walk(acts):
+            for act in acts:
+                k = act.get("type")
+                if k in ui_only_types:
+                    continue
+                if k in ("setValue", "addValue"):
+                    name = act.get("name")
+                    op = "+=" if k == "addValue" else act.get("operator")
+                    if name in ("item:book", "item:fly") and op in (None, "=", "+="):
+                        val = _number(act.get("value"), where)
+                        if val > 0:
+                            if name == "item:book":
+                                self._validate_book_item(where)
+                            else:
+                                self._validate_fly_item(where)
+                                self.has_fly = True
+                        continue
+                    if isinstance(name, str) and name.startswith("flag:") and op in (None, "="):
+                        v_str = str(act.get("value")).strip().lower()
+                        if v_str in ("true", "false") or v_str.isdecimal():
+                            if name[5:] == "开启暴击" and v_str == "true":
+                                _reject("rng", where, "critical hit RNG enabled")
+                            continue
+                elif k == "confirm":
+                    _walk(_actions(act.get("yes"), where, self.common))
+                    no_acts = _actions(act.get("no"), where, self.common)
+                    for na in no_acts:
+                        if na.get("type") == "function" and isinstance(na.get("function"), str):
+                            body = re.sub(r"^\s*function\s*\(\s*\)\s*\{([\s\S]*)\}\s*$", r"\1", _code(na["function"])).strip()
+                            if body and not intro_skip_re.sub("", body).strip():
+                                continue
+                        _walk([na])
+                    continue
+                elif k == "choices":
+                    for opt in _array(act.get("choices"), where):
+                        opt = _object(opt, where)
+                        if opt.get("_disabled") or str(opt.get("condition", "")).strip() in ("false", "False"):
+                            continue
+                        _walk(_actions(opt.get("action"), where, self.common))
+                    continue
+                _reject("dynamic_event", where, f"unsupported actions {[a.get('type') for a in acts]!r}")
+
+        _walk(actions)
 
     def _position(self, floor_id, coord, where):
         if not isinstance(floor_id, str) or floor_id not in self.floor_numbers:
@@ -889,6 +1165,11 @@ class _Project:
             kind = act.get("type")
             name = act.get("name")
             op = "+=" if kind == "addValue" else act.get("operator")
+            if kind in ("setValue", "addValue") and isinstance(name, str) and name.startswith("flag:") and op in (None, "="):
+                val_str = str(act.get("value")).strip().lower()
+                if val_str in ("true", "false", "0", "1"):
+                    self.ui_flags_set.add(name[5:])
+                    continue
             if kind not in ("setValue", "addValue") or name not in ("item:book", "item:fly") or op not in (None, "=", "+="):
                 _reject("dynamic_event", where, f"unsupported actions {[a.get('type') for a in actions]!r}")
             val = _number(act.get("value"), where)
@@ -1022,6 +1303,7 @@ class _Project:
                   for key in ("events", "changeFloor", "afterBattle", "afterOpenDoor", "afterGetItem")}
         ratio = _number(floor.get("ratio", 1), f"{where} ratio", 1)
         floor_num = self.floor_numbers[floor_id]
+        self.can_fly_floor[floor_num] = (bool(floor.get("canFlyFrom")), floor.get("canFlyTo") is not False)
         for y, row in enumerate(rows):
             for x, tile in enumerate(row):
                 at = (floor_num, x, y)
@@ -1038,17 +1320,27 @@ class _Project:
         if not isinstance(tile_id, str) or not isinstance(cls, str):
             _reject("parse_error", where, "invalid map tile ID or class")
         _executables(tile, where)
-        if tile.get("script") or tile.get("event") or tile.get("cannotMove") or tile.get("cannotMoveIn"):
+        if tile.get("script") or tile.get("cannotMove") or tile.get("cannotMoveIn"):
             _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
+        tile_ev_handled = False
+        if tile.get("event"):
+            if entries["events"] is not None or not self._try_tile_event_pickup(
+                at, tile_id, tile, ratio, tile["event"], where
+            ):
+                _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
+            tile_ev_handled = True
 
         walkable = tile_key == "0" or (not tile["noPass"] if tile.get("noPass") is not None
                                       else tile.get("canPass", cls == "items"))
         trigger = tile.get("trigger")
         raw = entries["events"]
+        cell_disabled = False
         if isinstance(raw, dict):
-            extra = set(raw) - {"data", "trigger", "enable", "noPass", "animate", "opacity", "filter"}
-            if extra or raw.get("enable") is False or raw.get("trigger") not in (None, "action"):
+            extra = set(raw) - {"data", "trigger", "enable", "noPass", "animate", "opacity", "filter", "displayDamage"}
+            if extra or raw.get("trigger") not in (None, "action"):
                 _reject("dynamic_event", where, f"unsupported tile event override {sorted(extra)!r}")
+            if raw.get("enable") is False:
+                cell_disabled = True
             if raw.get("noPass") is not None:
                 walkable = not raw["noPass"]
             trigger = raw.get("trigger") or trigger
@@ -1059,17 +1351,36 @@ class _Project:
         is_item = cls == "items" or trigger == "getItem"
         if sum((is_enemy, is_door, is_item)) > 1:
             _reject("unsupported_tile", where, f"ambiguous tile {tile_id!r}")
+        if is_item and raw is not None and trigger in (None, "action", "getItem"):
+            if self._try_item_action_override(at, tile_id, raw, where):
+                trigger = "getItem"
+                raw = None
 
         passive_hidden = (
             raw is not None
             and not is_enemy
             and not is_door
             and not is_item
-            and not walkable
+            and not cell_disabled
             and entries["changeFloor"] is None
             and self._try_passive_self_hide(raw, where)
         )
-        event = None if passive_hidden else self._effect(raw, where, ("win", "changeFloor", "choices", "openShop"))
+        npc_handled = False
+        if (
+            raw is not None
+            and not is_enemy
+            and not is_door
+            and not is_item
+            and not passive_hidden
+            and not cell_disabled
+            and entries["changeFloor"] is None
+        ):
+            npc_handled = self._try_npc_or_plot_event(at, tile_id, tile, ratio, raw, where)
+        event = (
+            None
+            if (passive_hidden or npc_handled or tile_ev_handled)
+            else self._effect(raw, where, ("win", "changeFloor", "choices", "openShop"))
+        )
 
         if is_enemy:
             if walkable or event or trigger not in (None, "battle"):
@@ -1088,6 +1399,8 @@ class _Project:
             special_list = raw_special if isinstance(raw_special, list) else [raw_special]
             if 20 in special_list:
                 self.invincible_enemies.add(at)
+            self.enemy_id_at[at] = tile_id
+            self.enemy_overrides_at[at] = (enemy, enemy_where)
             self._add_event(
                 at, "monster",
                 _enemy(
@@ -1139,8 +1452,15 @@ class _Project:
             if key != "afterBattle" or not applies:
                 self._effect(entries[key], f"{where} {key}")
 
-        if walkable or is_enemy or is_door or is_item or passive_hidden:
+        is_stair_portal = tile_id in ("upFloor", "downFloor") and (
+            entries["changeFloor"] is not None
+            or trigger == "changeFloor"
+            or (event is not None and event.get("type") == "changeFloor")
+        )
+        if walkable or is_enemy or is_door or is_item or passive_hidden or is_stair_portal or tile_ev_handled:
             self.cells.add(at)
+        if cell_disabled:
+            self.disabled_cells.add(at)
         if passive_hidden:
             self.free_doors.add(at)
         if tile_id in ("upFloor", "downFloor"):
@@ -1158,9 +1478,12 @@ class _Project:
             else:
                 _reject("dynamic_event", where, f"unsupported {kind} placement")
         if portal is not None:
-            if at not in self.cells or at in self.events or at in self.free_doors or at in self.special_doors:
+            if at not in self.cells and at not in self.events and at not in self.free_doors and at not in self.special_doors:
+                self.pending_blocked_portals[at] = _object(portal, where)
+            elif at not in self.cells or at in self.events or at in self.free_doors or at in self.special_doors:
                 _reject("unsupported_portal", where, "portal overlaps a blocker or interaction")
-            self.portals[at] = _object(portal, where)
+            else:
+                self.portals[at] = _object(portal, where)
         elif trigger == "changeFloor":
             _reject("unsupported_portal", where, "missing changeFloor destination")
 
@@ -1175,21 +1498,68 @@ class _Project:
     def _parse_open_door_action(self, act, floor_num, where):
         if act.get("type") != "openDoor":
             return None
-        target_floor = act.get("floorId")
-        if target_floor is None or target_floor == ":now":
-            target_fid = self.floor_id_by_num[floor_num]
-        elif target_floor in (":before", ":next"):
-            idx = floor_num + (-1 if target_floor == ":before" else 1)
-            target_fid = self.floor_id_by_num.get(idx)
-            if target_fid is None:
-                return None
-        elif isinstance(target_floor, str):
-            target_fid = target_floor
-        else:
-            return None
-        if target_fid not in self.floor_numbers:
+        target_fid = _normalize_floor_target(act.get("floorId"), floor_num, self.floor_id_by_num)
+        if target_fid is None or target_fid not in self.floor_numbers:
             return None
         return self._position(target_fid, act.get("loc"), where)
+
+    def _resolve_locs(self, act, floor_num, where):
+        target_fid = _normalize_floor_target(act.get("floorId"), floor_num, self.floor_id_by_num)
+        if target_fid is None or target_fid not in self.floor_numbers:
+            _reject("unsupported_floor", where, f"unknown target floor {act.get('floorId')!r}")
+        raw_locs = act.get("loc")
+        if isinstance(raw_locs, list) and raw_locs and isinstance(raw_locs[0], int):
+            raw_locs = [raw_locs]
+        elif not isinstance(raw_locs, list):
+            _reject("parse_error", where, f"invalid loc list {raw_locs!r}")
+        return [self._position(target_fid, coord, where) for coord in raw_locs]
+
+    def _collect_func_mutations_and_items(self, actions, at, where):
+        added_items = []
+        mutations = []
+        for act in actions:
+            if act.get("type") != "function":
+                continue
+            stmts = _parse_js_func_stmts(act.get("function"))
+            if stmts is None:
+                return None, None
+            for st in stmts:
+                if st[0] == "addItem":
+                    added_items.append((st[1], st[2]))
+                elif st[0] == "setEnemy":
+                    mutations.append((st[1], st[2], _parse_enemy_override_value(st[2], st[3], where)))
+        return added_items, mutations
+
+    def _is_ui_win_sequence(self, acts, where):
+        has_win = False
+        for act in acts:
+            k = act.get("type")
+            if k == "win":
+                has_win = True
+            elif k in ("setCurtain", "hideStatusBar"):
+                continue
+            elif k == "confirm":
+                for branch_key in ("yes", "no"):
+                    if any(a.get("type") not in _UI_ACTIONS and a.get("type") != "setCurtain"
+                           for a in _actions(act.get(branch_key), where, self.common)):
+                        return False
+            elif k == "if":
+                cond = _strip_parens(re.sub(r"\s+", "", str(act.get("condition", ""))))
+                if not re.fullmatch(r"flag:[\w$]+", cond):
+                    return False
+                self.flags_read.add(cond[5:])
+                if not self._is_ui_win_sequence(_actions(act.get("true"), where, self.common), where):
+                    return False
+                if not self._is_ui_win_sequence(_actions(act.get("false"), where, self.common), where):
+                    return False
+                has_win = True
+            elif k == "while":
+                t_acts = _actions(act.get("data"), where, self.common)
+                if not t_acts or len(t_acts) != 1 or t_acts[0].get("type") != "choices":
+                    return False
+            else:
+                return False
+        return has_win
 
     def _effect_combined(self, first, second, where, *, at=None):
         actions = _actions(first, where, self.common) + _actions(second, where, self.common)
@@ -1214,9 +1584,7 @@ class _Project:
                     and str(inc.get("value")).strip() == "1"
                 ):
                     flag_name = inc_name[5:]
-                    cond = str(branch.get("condition", "")).strip()
-                    while len(cond) >= 2 and cond[0] == "(" and cond[-1] == ")":
-                        cond = cond[1:-1].strip()
+                    cond = _strip_parens(str(branch.get("condition", "")))
                     m = re.fullmatch(r"flag:([\w$]+)\s*(?:===|==|>=)\s*(\d+)", cond)
                     false_acts = _actions(branch.get("false"), where, self.common)
                     true_acts = _actions(branch.get("true"), where, self.common)
@@ -1232,6 +1600,47 @@ class _Project:
                         if gate_pos is not None:
                             self.sentry_gates.setdefault((flag_name, int(m.group(2)), gate_pos), []).append(at)
                             return False
+            mutations = []
+            has_win = False
+            all_parsed = True
+            for act in actions:
+                k = act.get("type")
+                if k == "function":
+                    added_items, fn_muts = self._collect_func_mutations_and_items([act], at, where)
+                    if added_items or fn_muts is None:
+                        all_parsed = False
+                        break
+                    mutations.extend(fn_muts)
+                elif k == "win":
+                    has_win = True
+                elif k == "if":
+                    cond = _strip_parens(re.sub(r"\s+", "", str(act.get("condition", ""))))
+                    m_zero = re.fullmatch(r"flag:([\w$]+)==0", cond)
+                    m_flag = re.fullmatch(r"flag:([\w$]+)", cond)
+                    if m_zero and self.hero_flags.get(m_zero.group(1), 0) == 0 and not act.get("false"):
+                        t_acts = _actions(act.get("true"), where, self.common)
+                        if self._is_ui_win_sequence(t_acts, where):
+                            self.flags_read.add(m_zero.group(1))
+                            has_win = True
+                            continue
+                    if m_flag and not self.hero_flags.get(m_flag.group(1)) and not act.get("false"):
+                        # Unreachable timed-challenge branch when flag starts false.
+                        self.flags_read.add(m_flag.group(1))
+                        continue
+                    all_parsed = False
+                    break
+                elif k == "setBlock" and act.get("number") in ("upFloor", "downFloor") and has_win:
+                    for pos in self._resolve_locs(act, at[0], where):
+                        self.post_win_portals.add(pos)
+                elif k == "hide" and has_win and act.get("loc"):
+                    continue
+                else:
+                    all_parsed = False
+                    break
+            if all_parsed and (mutations or has_win):
+                if mutations:
+                    self.mutation_sources[at] = mutations
+                return has_win
         _reject("dynamic_event", where, f"unsupported afterBattle actions {[act.get('type') for act in actions]!r}")
 
     def _finalize_sentry_gates(self):
@@ -1245,13 +1654,586 @@ class _Project:
         self.gate_at = gate_pos
         self.sentry_events = frozenset((pos[0], self.events[pos].id) for pos in sentries)
 
+    def _add_event_prereq(self, target_pos, req_pos):
+        cur = list(self.event_prereqs.get(target_pos, ()))
+        if req_pos not in cur:
+            cur.append(req_pos)
+        self.event_prereqs[target_pos] = tuple(cur)
+
+    def _add_cell_prereq(self, target_pos, req_pos):
+        cur = list(self.cell_prereqs.get(target_pos, ()))
+        if req_pos not in cur:
+            cur.append(req_pos)
+        self.cell_prereqs[target_pos] = tuple(cur)
+
     def _finalize_invincibles(self):
         if not self.invincible_enemies or self.has_initial_cross:
             return
         if len(self.cross_positions) != 1:
             _reject("unsupported_enemy", "floors", "invincible enemy requires a unique cross item")
         cross_pos = self.cross_positions[0]
-        self.event_prereqs = {pos: (cross_pos,) for pos in self.invincible_enemies}
+        for pos in self.invincible_enemies:
+            self._add_event_prereq(pos, cross_pos)
+
+    def _pre_win_reachable_floors(self):
+        init_fid = self.first.get("floorId")
+        if not init_fid or init_fid not in self.floors:
+            return set(self.floors)
+        post_by_floor = {
+            self.floor_id_by_num[fnum]: (x, y)
+            for fnum, x, y in self.post_win_portals
+            if fnum in self.floor_id_by_num
+        }
+        seen = {init_fid}
+        queue = [init_fid]
+        while queue:
+            fid = queue.pop()
+            floor = self.floors[fid]
+            fnum = self.floor_numbers[fid]
+            skip_coord = f"{post_by_floor[fid][0]},{post_by_floor[fid][1]}" if fid in post_by_floor else None
+            portals_here = []
+            for k, v in (floor.get("changeFloor") or {}).items():
+                if k != skip_coord and isinstance(v, dict):
+                    portals_here.append(v)
+            for k, ev in (floor.get("events") or {}).items():
+                if k == skip_coord:
+                    continue
+                data = ev.get("data") if isinstance(ev, dict) else ev
+                if isinstance(data, list):
+                    for act in data:
+                        if isinstance(act, dict) and act.get("type") == "changeFloor":
+                            portals_here.append(act)
+            for p in portals_here:
+                tfid = _normalize_floor_target(p.get("floorId"), fnum, self.floor_id_by_num)
+                if tfid in self.floors and tfid not in seen:
+                    seen.add(tfid)
+                    queue.append(tfid)
+        return seen
+
+    def _check_fly_portal_symmetry(self):
+        for src, dst in self.portals.items():
+            if self.portals.get(dst) == src:
+                continue
+            src_from, src_to = self.can_fly_floor.get(src[0], (True, True))
+            dst_from, dst_to = self.can_fly_floor.get(dst[0], (True, True))
+            if (not src_from and not src_to) or (not dst_from and not dst_to):
+                continue
+            matched = any(
+                src2[0] == dst[0]
+                and dst2[0] == src[0]
+                and abs(src[1] - dst2[1]) + abs(src[2] - dst2[2]) <= 1
+                and abs(dst[1] - src2[1]) + abs(dst[2] - src2[2]) <= 1
+                for src2, dst2 in self.portals.items()
+            )
+            if not matched:
+                return False
+        return True
+
+    def _try_item_action_override(self, at, tile_id, raw, where):
+        actions = _actions(raw, where, self.common)
+        if not actions:
+            return False
+        added_items, fn_muts = self._collect_func_mutations_and_items(actions, at, where)
+        if added_items is None or fn_muts:
+            return False
+        if added_items != [(tile_id, 1)]:
+            return False
+        has_hide = False
+        wall_targets = []
+        for act in actions:
+            k = act.get("type")
+            if k == "function":
+                continue
+            if k == "hide" and act.get("loc") is None and act.get("floorId") is None:
+                has_hide = True
+            elif k in ("setValue", "addValue") and isinstance(act.get("name"), str) and act["name"].startswith("flag:"):
+                continue
+            elif k == "setBlock" and act.get("loc") is not None:
+                wall_targets.extend(self._resolve_locs(act, at[0], where))
+            else:
+                return False
+        if not has_hide:
+            return False
+        for wp in wall_targets:
+            self.wall_setblock_targets.setdefault(wp, []).append(at)
+        return True
+
+    def _item_as_deltas(self, item_id, ratio, where):
+        item = _object(self.items.get(item_id), f"{where} item {item_id}")
+        _executables(item, where)
+        effects = _item_effects(
+            item_id, item, ratio, self.values, f"{where} item {item_id}",
+            enable_level_up=bool(self.flags.get("enableLevelUp")),
+        )
+        hp_d = sum(a for st, a in effects if st == "hp")
+        atk_d = sum(a for st, a in effects if st == "atk")
+        def_d = sum(a for st, a in effects if st == "def")
+        ward_d = sum(a for st, a in effects if st == "mdef")
+        gold_d = sum(a for st, a in effects if st == "money")
+        k_pairs = tuple((_ALL_KEYS.index(st[5:]), a) for st, a in effects if st.startswith("item:"))
+        if not all(st in ("hp", "money", *_STATS) or st.startswith("item:") for st, _ in effects):
+            _reject("unsupported_item", where, f"unsupported item {item_id!r} in event")
+        return hp_d, atk_d, def_d, ward_d, gold_d, k_pairs
+
+    def _grant_item_as_event(self, at, item_id, ratio, where, fallback_name):
+        item = _object(self.items.get(item_id), f"{where} item {item_id}")
+        _executables(item, where)
+        name = str(item.get("name") or fallback_name)
+        cls = item.get("cls", "items")
+        if cls == "constants" and not any(
+            item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")
+        ):
+            self.item_positions.setdefault(item_id, []).append(at)
+            self._add_event(at, "item", item_id, name)
+            return
+        hp_d, atk_d, def_d, ward_d, gold_d, k_pairs = self._item_as_deltas(item_id, ratio, where)
+        if hp_d == 0 and gold_d == 0 and not k_pairs and any((atk_d, def_d, ward_d)):
+            pairs = tuple((_STATS[st], d) for st, d in (("atk", atk_d), ("def", def_d), ("mdef", ward_d)) if d)
+            self._add_event(at, "stat", pairs[0] if len(pairs) == 1 else pairs, name)
+        elif atk_d == 0 and def_d == 0 and ward_d == 0 and gold_d == 0 and not k_pairs and hp_d:
+            self._add_event(at, "hp", hp_d, name)
+        else:
+            self._add_event(at, "trade", ("gold", -gold_d, hp_d, atk_d, def_d, ward_d, k_pairs), name)
+
+    def _try_tile_event_pickup(self, at, tile_id, tile, ratio, raw, where):
+        acts = _actions(raw, where, self.common)
+        if len(acts) != 2:
+            return False
+        fn_act, hide_act = acts
+        if (
+            fn_act.get("type") != "function"
+            or hide_act.get("type") != "hide"
+            or hide_act.get("loc") is not None
+            or hide_act.get("floorId") is not None
+        ):
+            return False
+        src = fn_act.get("function")
+        if not isinstance(src, str):
+            return False
+        m = re.fullmatch(r"\s*function\s*\(\s*\)\s*\{([\s\S]*)\}\s*", src)
+        if not m:
+            return False
+        body = _code(m.group(1)).strip()
+        # Strip optional trailing UI-only drawTip / showTextPopup block before parsing stat effects.
+        m_ui = re.search(r"\bif\s*\(\s*core\.hasFlag\s*\([^)]+\)\s*\)\s*\{[\s\S]*$", body)
+        if m_ui:
+            tail = m_ui.group(0)
+            if "drawTip" not in tail and "showTextPopup" not in tail:
+                return False
+            if re.search(r"core\.status\.hero|core\.addItem|core\.setEnemy|core\.setFlag", tail):
+                return False
+            body = body[: m_ui.start()].strip()
+        body = re.sub(r"\s+(?=core\.)", ";", body)
+        try:
+            effects = _item_effects(
+                tile_id, {"itemEffect": body}, ratio, self.values, where,
+                enable_level_up=bool(self.flags.get("enableLevelUp")),
+            )
+        except UnsupportedTowerError:
+            return False
+        hp_d = sum(a for st, a in effects if st == "hp")
+        atk_d = sum(a for st, a in effects if st == "atk")
+        def_d = sum(a for st, a in effects if st == "def")
+        ward_d = sum(a for st, a in effects if st == "mdef")
+        gold_d = sum(a for st, a in effects if st == "money")
+        k_pairs = tuple((_ALL_KEYS.index(st[5:]), a) for st, a in effects if st.startswith("item:"))
+        if not all(st in ("hp", "money", *_STATS) or st.startswith("item:") for st, _ in effects):
+            return False
+        name = str(tile.get("name") or tile_id)
+        self._add_event(at, "trade", ("gold", -gold_d, hp_d, atk_d, def_d, ward_d, k_pairs), name)
+        return True
+
+    def _try_npc_or_plot_event(self, at, tile_id, tile, ratio, raw, where):
+        actions = _actions(raw, where, self.common)
+        if not actions:
+            return False
+        npc_name = str(tile.get("name") or tile_id or "NPC")
+
+        # Pattern 3: `if (core.getBlockCls(x,y)=='npcs') { hide; flag:N=1 }` branch toggle
+        if len(actions) == 1 and actions[0].get("type") == "if":
+            b0 = actions[0]
+            c0 = _strip_parens(re.sub(r"\s+", "", str(b0.get("condition", ""))))
+            if (
+                re.fullmatch(r"core\.getBlockCls\(\d+,\d+\)==['\"]npcs['\"]", c0)
+                and not _actions(b0.get("false"), where, self.common)
+            ):
+                t_acts = _actions(b0.get("true"), where, self.common)
+                flags_set = []
+                ok_lock = True
+                for sa in t_acts:
+                    sk = sa.get("type")
+                    if sk == "hide" and sa.get("loc") is None and sa.get("floorId") is None:
+                        continue
+                    if (
+                        sk in ("setValue", "addValue")
+                        and isinstance(sa.get("name"), str)
+                        and sa["name"].startswith("flag:")
+                        and sa.get("operator") in (None, "=")
+                    ):
+                        flags_set.append(sa["name"][5:])
+                    else:
+                        ok_lock = False
+                        break
+                if ok_lock and len(flags_set) == 1:
+                    self.lockout_flag_npcs.append((at, flags_set[0]))
+                    return True
+
+        # Pattern 2: Currency trade NPC: `if (status:exp|money < C) [] else [give, deduct, hide]`
+        if len(actions) == 1 and actions[0].get("type") == "if":
+            b0 = actions[0]
+            c0 = _strip_parens(re.sub(r"\s+", "", str(b0.get("condition", ""))))
+            m_lt = re.fullmatch(r"(status:(?:exp|money))<(\d+)", c0)
+            m_ge = re.fullmatch(r"(status:(?:exp|money))>=(\d+)", c0)
+            trade_acts = None
+            cur_name = None
+            cost_val = None
+            b_true = _actions(b0.get("true"), where, self.common)
+            b_false = _actions(b0.get("false"), where, self.common)
+            if m_lt and not b_true and b_false:
+                cur_name, cost_val = m_lt.group(1), int(m_lt.group(2))
+                trade_acts = b_false
+            elif m_ge and not b_false and b_true:
+                cur_name, cost_val = m_ge.group(1), int(m_ge.group(2))
+                trade_acts = b_true
+            if trade_acts is not None and cost_val > 0:
+                spent = 0
+                has_hide = False
+                gained_items = []
+                gained_stats = Counter()
+                ok_trade = True
+                for sa in trade_acts:
+                    sk = sa.get("type")
+                    sn = sa.get("name")
+                    sop = "+=" if sk == "addValue" else sa.get("operator")
+                    if sk == "hide" and sa.get("loc") is None and sa.get("floorId") is None:
+                        has_hide = True
+                    elif sk in ("setValue", "addValue") and sn == cur_name and sop == "-=":
+                        spent += _number(sa.get("value"), where, 1)
+                    elif sk in ("setValue", "addValue") and isinstance(sn, str) and sop == "+=":
+                        if sn.startswith("item:"):
+                            iid = sn[5:]
+                            qty = _number(sa.get("value"), where, 1)
+                            gained_items.extend([iid] * qty)
+                        elif sn in ("status:hp", "status:atk", "status:def", "status:mdef"):
+                            gained_stats[sn] += _number(sa.get("value"), where)
+                        else:
+                            ok_trade = False
+                            break
+                    else:
+                        ok_trade = False
+                        break
+                if ok_trade and has_hide and spent == cost_val and (gained_items or gained_stats):
+                    hp_d = gained_stats["status:hp"]
+                    atk_d = gained_stats["status:atk"]
+                    def_d = gained_stats["status:def"]
+                    ward_d = gained_stats["status:mdef"]
+                    gold_d = 0
+                    k_counter = Counter()
+                    for iid in gained_items:
+                        if iid in _ALL_KEYS:
+                            k_counter[_ALL_KEYS.index(iid)] += 1
+                        else:
+                            dh, da, dd, dw, dg, kp = self._item_as_deltas(iid, ratio, where)
+                            hp_d += dh
+                            atk_d += da
+                            def_d += dd
+                            ward_d += dw
+                            gold_d += dg
+                            for kc, kq in kp:
+                                k_counter[kc] += kq
+                    if gold_d == 0:
+                        k_pairs = tuple(sorted(k_counter.items()))
+                        cur_s = "xp" if cur_name == "status:exp" else "gold"
+                        self.cells.add(at)
+                        self._add_event(at, "trade", (cur_s, cost_val, hp_d, atk_d, def_d, ward_d, k_pairs), npc_name)
+                        return True
+
+        # Pattern 4: Rational scale + remote show (with optional `flag:X == 1` branch-switch)
+        scale_node = None
+        if len(actions) == 1 and actions[0].get("type") == "if":
+            b0 = actions[0]
+            c0 = _strip_parens(re.sub(r"\s+", "", str(b0.get("condition", ""))))
+            m_eq = re.fullmatch(r"flag:([\w$]+)==1", c0)
+            if m_eq and self.hero_flags.get(m_eq.group(1), 0) == 0:
+                f_acts = _actions(b0.get("false"), where, self.common)
+                if len(f_acts) == 1 and f_acts[0].get("type") == "if":
+                    self.branch_switch_flags.add(m_eq.group(1))
+                    scale_node = f_acts[0]
+            elif c0.startswith("item:"):
+                scale_node = b0
+        if scale_node is not None and not _actions(scale_node.get("false"), where, self.common):
+            c_item = _strip_parens(re.sub(r"\s+", "", str(scale_node.get("condition", ""))))
+            m_it = re.fullmatch(r"item:([\w$]+)", c_item)
+            if m_it:
+                req_item = m_it.group(1)
+                t_acts = _actions(scale_node.get("true"), where, self.common)
+                has_hide = False
+                cleared_item = False
+                show_locs = []
+                scales = {}
+                ok_scale = True
+                for sa in t_acts:
+                    sk = sa.get("type")
+                    if (
+                        sk == "if"
+                        and not _actions(sa.get("false"), where, self.common)
+                        and not _actions(sa.get("true"), where, self.common)
+                    ):
+                        continue
+                    if sk == "hide" and sa.get("loc") is None and sa.get("floorId") is None:
+                        has_hide = True
+                    elif sk == "show" and sa.get("loc") is not None:
+                        show_locs.extend(self._resolve_locs(sa, at[0], where))
+                    elif sk in ("setValue", "addValue"):
+                        sn = sa.get("name")
+                        sop = sa.get("operator")
+                        sv = re.sub(r"\s+", "", str(sa.get("value", "")))
+                        if sn == f"item:{req_item}" and sop in (None, "=") and sv == "0":
+                            cleared_item = True
+                        elif isinstance(sn, str) and sn in ("status:hp", "status:atk", "status:def", "status:mdef") and sop in (None, "="):
+                            st_key = sn.removeprefix("status:")
+                            m_rat = re.fullmatch(rf"status:{st_key}\*(\d+)/(\d+)", sv)
+                            m_mul = re.fullmatch(rf"status:{st_key}\*(\d+)", sv)
+                            if m_rat:
+                                scales[st_key] = (int(m_rat.group(1)), int(m_rat.group(2)))
+                            elif m_mul:
+                                scales[st_key] = (int(m_mul.group(1)), 1)
+                            else:
+                                ok_scale = False
+                                break
+                        else:
+                            ok_scale = False
+                            break
+                    else:
+                        ok_scale = False
+                        break
+                if ok_scale and has_hide and cleared_item and scales:
+                    val_tuple = (
+                        *scales.get("hp", (1, 1)),
+                        *scales.get("atk", (1, 1)),
+                        *scales.get("def", (1, 1)),
+                        *scales.get("mdef", (1, 1)),
+                    )
+                    for sp in show_locs:
+                        self.remote_show_targets.setdefault(sp, []).append((at,))
+                    self.npc_item_prereqs.setdefault(at, []).append(req_item)
+                    self.cells.add(at)
+                    self._add_event(at, "scale", val_tuple, npc_name)
+                    return True
+
+        # Pattern 5: 1-stage or 2-stage `switch:X` remote show/hide NPC
+        if len(actions) == 1 and actions[0].get("type") == "if":
+            b0 = actions[0]
+            c0 = _strip_parens(re.sub(r"\s+", "", str(b0.get("condition", ""))))
+            m_sw = re.fullmatch(r"switch:([\w$]+)", c0)
+            if m_sw:
+                sw_name = m_sw.group(1)
+                f_acts = _actions(b0.get("false"), where, self.common)
+                t_acts = _actions(b0.get("true"), where, self.common)
+                ok_sw = True
+                saw_sw_set = False
+                stage1_shows = []
+                stage1_hides = []
+                for sa in f_acts:
+                    sk = sa.get("type")
+                    if sk == "show" and sa.get("loc") is not None:
+                        stage1_shows.extend(self._resolve_locs(sa, at[0], where))
+                    elif sk == "hide" and sa.get("loc") is not None:
+                        stage1_hides.extend(self._resolve_locs(sa, at[0], where))
+                    elif (
+                        sk == "setValue"
+                        and sa.get("name") == f"switch:{sw_name}"
+                        and sa.get("operator") in (None, "=")
+                        and str(sa.get("value")).strip().lower() == "true"
+                    ):
+                        saw_sw_set = True
+                    else:
+                        ok_sw = False
+                        break
+                stage2_reqs = []
+                if ok_sw and saw_sw_set and t_acts:
+                    if (
+                        len(t_acts) == 1
+                        and t_acts[0].get("type") == "if"
+                        and not _actions(t_acts[0].get("false"), where, self.common)
+                    ):
+                        c2 = _strip_parens(re.sub(r"\s+", "", str(t_acts[0].get("condition", ""))))
+                        m_it2 = re.fullmatch(r"item:([\w$]+)", c2)
+                        if not m_it2:
+                            ok_sw = False
+                        else:
+                            req_item2 = m_it2.group(1)
+                            s2_shows = []
+                            s2_hides = []
+                            for sa in _actions(t_acts[0].get("true"), where, self.common):
+                                sk = sa.get("type")
+                                if sk == "hide" and sa.get("loc") is None and sa.get("floorId") is None:
+                                    continue
+                                if sk == "show" and sa.get("loc") is not None:
+                                    s2_shows.extend(self._resolve_locs(sa, at[0], where))
+                                elif sk == "hide" and sa.get("loc") is not None:
+                                    s2_hides.extend(self._resolve_locs(sa, at[0], where))
+                                elif sk == "setValue" and sa.get("name") == f"item:{req_item2}" and str(sa.get("value")).strip() == "0":
+                                    continue
+                                else:
+                                    ok_sw = False
+                                    break
+                            if ok_sw:
+                                stage2_reqs.append((req_item2, s2_shows, s2_hides))
+                    else:
+                        ok_sw = False
+                if ok_sw and saw_sw_set and (stage1_shows or stage1_hides or stage2_reqs):
+                    for sp in stage1_shows:
+                        self.remote_show_targets.setdefault(sp, []).append((at,))
+                    for hp_pos in stage1_hides:
+                        self.remote_hide_targets.setdefault(hp_pos, []).append((at,))
+                    for req_item2, s2_shows, s2_hides in stage2_reqs:
+                        for sp in s2_shows:
+                            self.remote_show_targets.setdefault(sp, []).append((at, ("item", req_item2)))
+                        for hp_pos in s2_hides:
+                            self.remote_hide_targets.setdefault(hp_pos, []).append((at, ("item", req_item2)))
+                    self._add_event(at, "talk", None, npc_name)
+                    return True
+
+        # Pattern 1: Flat NPC event (dialogue/self-hide/keys/items/equips/setBlock)
+        added_items_fn, fn_muts = self._collect_func_mutations_and_items(actions, at, where)
+        if added_items_fn is None or fn_muts:
+            return False
+        has_hide = False
+        granted_items = list(added_items_fn)
+        spawned_locs = []
+        show_locs = []
+        hide_locs = []
+        for act in actions:
+            k = act.get("type")
+            if k == "function":
+                continue
+            if k == "hide":
+                if act.get("loc") is not None:
+                    hide_locs.extend(self._resolve_locs(act, at[0], where))
+                else:
+                    has_hide = True
+            elif k == "show" and act.get("loc") is not None:
+                show_locs.extend(self._resolve_locs(act, at[0], where))
+            elif k == "setBlock" and act.get("loc") is not None:
+                spawned_locs.extend(self._resolve_locs(act, at[0], where))
+            elif k in ("setValue", "addValue"):
+                nm = act.get("name")
+                op = "+=" if k == "addValue" else act.get("operator")
+                if not isinstance(nm, str) or not nm.startswith("item:") or op not in ("+=", None, "="):
+                    return False
+                qty = _number(act.get("value"), where, 1)
+                granted_items.append((nm[5:], qty))
+            else:
+                return False
+
+        if not (has_hide or granted_items or show_locs or hide_locs):
+            return False
+
+        if not granted_items and not spawned_locs and not show_locs and not hide_locs and has_hide:
+            self.cells.add(at)
+            self.free_doors.add(at)
+            return True
+
+        for sp in show_locs:
+            self.remote_show_targets.setdefault(sp, []).append((at,))
+        for hp_pos in hide_locs:
+            self.remote_hide_targets.setdefault(hp_pos, []).append((at,))
+        for sp_loc in spawned_locs:
+            self._add_event_prereq(sp_loc, at)
+
+        if not granted_items:
+            if has_hide:
+                self.cells.add(at)
+            self._add_event(at, "talk", None, npc_name)
+            return True
+
+        key_counter = Counter()
+        non_keys = []
+        for iid, qty in granted_items:
+            if iid in _ALL_KEYS:
+                key_counter[_ALL_KEYS.index(iid)] += qty
+            else:
+                non_keys.append((iid, qty))
+        if key_counter and not non_keys:
+            pairs = tuple(sorted(key_counter.items()))
+            for kc, kq in pairs:
+                self._count_named("keys", f"{_ALL_KEY_NAMES[kc]}钥匙")
+                if kc == 4:
+                    self.uses_steel_key = True
+            if has_hide:
+                self.cells.add(at)
+            self._add_event(at, "key", pairs if len(pairs) > 1 else pairs[0][0], npc_name)
+            return True
+        if len(non_keys) == 1 and non_keys[0][1] == 1 and not key_counter:
+            if has_hide:
+                self.cells.add(at)
+            self._grant_item_as_event(at, non_keys[0][0], ratio, where, npc_name)
+            return True
+        return False
+
+    def _resolve_req_entry(self, req):
+        if isinstance(req, tuple) and len(req) == 2 and req[0] == "item":
+            locs = self.item_positions.get(req[1], ())
+            if len(locs) != 1:
+                _reject("unsupported_item", "floors", f"prerequisite item {req[1]!r} must appear once")
+            return locs[0]
+        return req
+
+    def _finalize_remote_effects(self):
+        for target_pos, req_groups in self.remote_show_targets.items():
+            self.cells.add(target_pos)
+            for grp in req_groups:
+                for req in grp:
+                    self._add_cell_prereq(target_pos, self._resolve_req_entry(req))
+        for target_pos, req_groups in self.remote_hide_targets.items():
+            self.special_doors.discard(target_pos)
+            self.cells.add(target_pos)
+            for grp in req_groups:
+                for req in grp:
+                    self._add_cell_prereq(target_pos, self._resolve_req_entry(req))
+        for pos in self.disabled_cells - set(self.remote_show_targets):
+            if pos in self.portals:
+                _reject("unsupported_portal", pos, "disabled portal is never shown")
+            self.cells.discard(pos)
+        for pos, portal_dict in self.pending_blocked_portals.items():
+            if pos in self.post_win_portals:
+                continue
+            if pos in self.cells and pos not in self.events and pos not in self.free_doors and pos not in self.special_doors:
+                self.portals[pos] = portal_dict
+            else:
+                _reject("unsupported_portal", pos, "portal overlaps a blocker or interaction")
+        for target_pos, item_names in self.npc_item_prereqs.items():
+            for iname in item_names:
+                locs = self.item_positions.get(iname, ())
+                if len(locs) != 1:
+                    _reject("unsupported_item", target_pos, f"prerequisite item {iname!r} must appear once")
+                self._add_event_prereq(target_pos, locs[0])
+        for npc_pos, fname in self.lockout_flag_npcs:
+            if npc_pos not in self.wall_setblock_targets and fname not in self.branch_switch_flags:
+                _reject("dynamic_event", npc_pos, "unsupported core.getBlockCls conditional event")
+
+    def _finalize_enemy_mutations(self):
+        if not self.mutation_sources:
+            return
+        by_id = {}
+        for pos, eid in self.enemy_id_at.items():
+            by_id.setdefault(eid, []).append(pos)
+        legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+        running_dicts = {pos: dict(self.enemy_overrides_at[pos][0]) for pos in self.enemy_overrides_at}
+        for trig_pos in sorted(self.mutation_sources):
+            changed_by_eid = {}
+            for eid, field, val in self.mutation_sources[trig_pos]:
+                changed_by_eid.setdefault(eid, []).append((field, val))
+            for eid, updates in changed_by_eid.items():
+                for target_pos in by_id.get(eid, ()):
+                    cur = running_dicts[target_pos]
+                    for field, val in updates:
+                        cur[field] = val
+                    where = self.enemy_overrides_at[target_pos][1]
+                    new_tup = _enemy(cur, where, self.flags, self.values, legacy_v28=legacy_v28)
+                    self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
+        self.enemy_mutations = {k: tuple(v) for k, v in self.enemy_mutations.items()}
 
     def _scan_item(self, at, tile_id, ratio, where):
         item = _object(self.items.get(tile_id), f"{where} item {tile_id}")
@@ -1268,6 +2250,7 @@ class _Project:
             if tile_id == "cross":
                 self._validate_cross_item(where)
                 self.cross_positions.append(at)
+                self.item_positions.setdefault("cross", []).append(at)
                 self._add_event(at, "item", "cross", name)
                 return
             if any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")):
@@ -1279,8 +2262,14 @@ class _Project:
             self._add_event(at, "key", idx, name)
             return
         cls = item.get("cls", "items")
+        if cls == "constants" and not any(
+            item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")
+        ):
+            self.item_positions.setdefault(tile_id, []).append(at)
+            self._add_event(at, "item", tile_id, name)
+            return
         is_classic_equip = (
-            cls == "equips"
+            cls in ("items", "equips")
             and not self.flags.get("equipboxButton")
             and not item.get("useItemEvent")
             and not item.get("useItemEffect")
@@ -1288,8 +2277,13 @@ class _Project:
         )
         if item.get("useItemEvent") or (not is_classic_equip and (item.get("equip") or cls != "items")):
             _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
-        effects = _item_effects(tile_id, item, ratio, self.values, f"{where} item {tile_id}")
-        if all(stat == "hp" for stat, _ in effects):
+        effects = _item_effects(
+            tile_id, item, ratio, self.values, f"{where} item {tile_id}",
+            enable_level_up=bool(self.flags.get("enableLevelUp")),
+        )
+        if len(effects) == 1 and effects[0][0] == "hp_scale":
+            self._add_event(at, "scale", (effects[0][1], 1, 1, 1, 1, 1, 1, 1), name)
+        elif all(stat == "hp" for stat, _ in effects):
             self.report["potions_count"] += 1
             self._add_event(at, "hp", sum(amount for _, amount in effects), name)
         elif all(stat in _STATS for stat, _ in effects):
@@ -1299,6 +2293,24 @@ class _Project:
                 self._add_event(at, "stat", (_STATS[stat], amount), name)
             else:
                 self._add_event(at, "stat", tuple((_STATS[stat], amount) for stat, amount in effects), name)
+        elif all(stat == "money" for stat, _ in effects):
+            self._add_event(at, "gold", sum(amount for _, amount in effects), name)
+        elif all(stat.startswith("item:") for stat, _ in effects):
+            pairs = tuple((_ALL_KEYS.index(stat[5:]), amount) for stat, amount in effects)
+            for _, qty in pairs:
+                self.report["keys_total"] += qty
+            for idx_k, _ in pairs:
+                if idx_k == 4:
+                    self.uses_steel_key = True
+            self._add_event(at, "key", pairs if len(pairs) > 1 else pairs[0][0], name)
+        elif all(stat in ("hp", "money", *_STATS) or stat.startswith("item:") for stat, _ in effects):
+            hp_d = sum(a for st, a in effects if st == "hp")
+            atk_d = sum(a for st, a in effects if st == "atk")
+            def_d = sum(a for st, a in effects if st == "def")
+            ward_d = sum(a for st, a in effects if st == "mdef")
+            gold_d = sum(a for st, a in effects if st == "money")
+            k_pairs = tuple((_ALL_KEYS.index(st[5:]), a) for st, a in effects if st.startswith("item:"))
+            self._add_event(at, "trade", ("gold", -gold_d, hp_d, atk_d, def_d, ward_d, k_pairs), name)
         else:
             _reject("unsupported_item", where, "mixed hp and stat itemEffect")
 
@@ -1350,19 +2362,44 @@ class _Project:
             ):
                 continue
             where = f"data.js shop {shop_id}"
+            remote_floors = None
             if len(self.quick_shop_availability) > 1:
-                _reject("unsupported_shop", where, "quick shop availability varies by floor")
+                disabled = self.quick_shop_disabled_floors
+                if not disabled or not all(
+                    not self.can_fly_floor.get(fn, (True, True))[0]
+                    and not self.can_fly_floor.get(fn, (True, True))[1]
+                    for fn in disabled
+                ):
+                    _reject("unsupported_shop", where, "quick shop availability varies by floor")
+                scanned_nums = frozenset(self.floor_numbers[fid] for fid in self.scanned_floors)
+                remote_floors = scanned_nums - disabled
             if not self.plugins.get("shop"):
                 _reject("unsupported_shop", where, "quick shop requires the standard shop plugin")
-            self._add_shop(definition, where, (0, len(self.shops), 0), remote=True, declared=True)
+            self._add_shop(
+                definition, where, (0, len(self.shops), 0),
+                remote=True, declared=True, remote_floors=remote_floors,
+            )
 
-    def _add_shop(self, definition, where, at, *, remote=False, declared=False):
+    def _add_shop(self, definition, where, at, *, remote=False, declared=False, remote_floors=None):
         if definition.get("item") or definition.get("commonEvent"):
             _reject("unsupported_shop", where, "item shop or common-event shop")
         _executables(definition, where)
+        raw_choices = _array(definition.get("choices"), where)
+        price_flags = set()
+        for raw_c in raw_choices:
+            if isinstance(raw_c, dict):
+                n_str = re.sub(r"\s+", "", str(raw_c.get("need", "")))
+                if ">=" in n_str:
+                    m_pf = re.search(r"flag:([\w$]+)", n_str.split(">=", 1)[1])
+                    if m_pf:
+                        price_flags.add(m_pf.group(1))
         choices = []
-        for raw in _array(definition.get("choices"), where):
-            choice = _shop_choice(raw, where, self.common, declared=declared)
+        for raw in raw_choices:
+            choice = _shop_choice(
+                raw, where, self.common, declared=declared,
+                enable_level_up=bool(self.flags.get("enableLevelUp")),
+                price_flags=frozenset(price_flags),
+            )
             if choice is not None:
                 choices.append(choice)
         if not choices:
@@ -1381,6 +2418,7 @@ class _Project:
         self.shops.append(ShopIR(
             len(self.shops) + 1, at, str(name), "gold" if currency == "status:money" else "xp",
             pricing, counter_id, tuple(option for _, _, _, option in choices), remote,
+            remote_floors=remote_floors,
         ))
         self.report["shops_count"] += 1
 
@@ -1454,14 +2492,16 @@ class _Project:
             gate_at=self.gate_at, sentry_events=self.sentry_events,
             shops=self.shops, key_names=key_names, metadata=meta,
             event_prereqs=self.event_prereqs,
+            cell_prereqs=self.cell_prereqs,
+            enemy_mutations=self.enemy_mutations,
         )
 
 
-def _scan(project_dir, difficulty=None):
+def _scan(project_dir, difficulty=None, *, keep_post_win=False):
     project = _Project(project_dir, difficulty=difficulty)
     report = project.report
     try:
-        project.scan()
+        project.scan(keep_post_win=keep_post_win)
     except UnsupportedTowerError as exc:
         reason = str(exc)
         code, _, detail = reason.partition(":")
@@ -1494,7 +2534,8 @@ def load_h5mota(project_dir, objective="auto", difficulty=None):
     'reach_goal' and 'full_clear' select the IR mode for an in-project win.
     Portals model manual step-by-step movement and the replay is an IR replay.
     """
-    project = _scan(project_dir, difficulty=difficulty)
+    keep_post_win = isinstance(objective, (list, tuple)) and len(objective) == 3
+    project = _scan(project_dir, difficulty=difficulty, keep_post_win=keep_post_win)
     if project.report["gimmick_reasons"]:
         raise UnsupportedTowerError(project.report["gimmick_reasons"][0])
     return project.tower(objective)

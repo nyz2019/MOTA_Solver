@@ -13,6 +13,7 @@ pub fn battle_loss_enemy(
     ward: i64,
     use_ward: bool,
     difficulty: Difficulty,
+    hero_hp: i64,
 ) -> Option<i64> {
     let mut eff_ward: i128 = if use_ward { ward as i128 } else { 0 };
     let mut strike = attack as i128 - enemy.defense as i128;
@@ -38,6 +39,7 @@ pub fn battle_loss_enemy(
     let mut counter_atk: i128 = 0;
     let mut purge_dmg: i128 = 0;
     let mut fixed_dmg: i128 = 0;
+    let mut vamp_dmg: i128 = 0;
     if enemy.has_extra {
         if enemy.break_armor != 0.0 {
             break_dmg = ((defense as f64) * enemy.break_armor) as i128;
@@ -51,6 +53,9 @@ pub fn battle_loss_enemy(
         if enemy.purge_ratio != 0.0 && eff_ward > 0 {
             purge_dmg = ((eff_ward as f64) * enemy.purge_ratio) as i128;
         }
+        if enemy.vampire_ratio != 0.0 && hero_hp > 0 {
+            vamp_dmg = ((hero_hp as f64) * enemy.vampire_ratio) as i128;
+        }
         fixed_dmg = enemy.fixed_dmg as i128;
     }
 
@@ -63,7 +68,8 @@ pub fn battle_loss_enemy(
     } else {
         hits_taken + 1
     };
-    let extra_dmg = break_dmg + purge_dmg + if counter_flat != 0 { counter_flat * counter_turns } else { 0 };
+    let extra_dmg =
+        break_dmg + purge_dmg + vamp_dmg + if counter_flat != 0 { counter_flat * counter_turns } else { 0 };
     let mut loss = (hits_taken * (enemy.hits as i128) * retaliation + extra_dmg - eff_ward).max(0) + fixed_dmg;
 
     if difficulty == Difficulty::Normal {
@@ -104,13 +110,23 @@ impl ShopData {
 
 impl<B: BitSet> TowerCore<B> {
     #[inline]
-    pub fn battle_loss(&self, event_idx: usize, attack: i64, defense: i64, ward: i64) -> Option<i64> {
-        match &self.events[event_idx] {
-            EventKindData::Monster(enemy) => {
-                battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty)
-            }
-            _ => None,
-        }
+    pub fn battle_loss(
+        &self,
+        event_idx: usize,
+        attack: i64,
+        defense: i64,
+        ward: i64,
+        hero_hp: i64,
+        done: Option<&B>,
+    ) -> Option<i64> {
+        let enemy = match done {
+            Some(d) => self.effective_enemy(event_idx, d)?,
+            None => match &self.events[event_idx] {
+                EventKindData::Monster(e) => e,
+                _ => return None,
+            },
+        };
+        battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty, hero_hp)
     }
 
     /// Apply single event transition matching `mota/ir.py:StaticTowerIR.resolve`.
@@ -146,10 +162,11 @@ impl<B: BitSet> TowerCore<B> {
                     }
                 }
             }
-            EventKindData::Monster(enemy) => {
+            EventKindData::Monster(_) => {
                 if is_boss && !state.done.contains_all(&self.required) {
                     return None;
                 }
+                let enemy = self.effective_enemy(index, &state.done)?;
                 let loss = battle_loss_enemy(
                     enemy,
                     attack,
@@ -157,6 +174,7 @@ impl<B: BitSet> TowerCore<B> {
                     ward,
                     self.use_ward,
                     self.difficulty,
+                    hp,
                 )?;
                 if loss >= hp {
                     return None;
@@ -241,6 +259,72 @@ impl<B: BitSet> TowerCore<B> {
                     eq_slice[sidx] = (*ea, *ed, eff_ew);
                 }
             }
+            EventKindData::Scale {
+                hp_n,
+                hp_d,
+                atk_n,
+                atk_d,
+                def_n,
+                def_d,
+                ward_n,
+                ward_d,
+            } => {
+                hp = ((hp as i128) * (*hp_n as i128)).div_euclid(*hp_d as i128) as i64;
+                if hp <= 0 {
+                    return None;
+                }
+                attack = ((attack as i128) * (*atk_n as i128)).div_euclid(*atk_d as i128) as i64;
+                defense = ((defense as i128) * (*def_n as i128)).div_euclid(*def_d as i128) as i64;
+                if self.use_ward {
+                    ward = ((ward as i128) * (*ward_n as i128)).div_euclid(*ward_d as i128) as i64;
+                }
+            }
+            EventKindData::Trade {
+                currency,
+                cost,
+                dh,
+                da,
+                dd,
+                dw,
+                keys: kdeltas,
+            } => {
+                match currency {
+                    ShopCurrency::Gold => {
+                        if gold < *cost {
+                            return None;
+                        }
+                        gold -= *cost;
+                    }
+                    ShopCurrency::Xp => {
+                        if xp < *cost {
+                            return None;
+                        }
+                        xp -= *cost;
+                    }
+                    ShopCurrency::Lp => {
+                        if lp < *cost {
+                            return None;
+                        }
+                        lp -= *cost;
+                    }
+                }
+                hp += *dh;
+                if hp <= 0 {
+                    return None;
+                }
+                attack += *da;
+                defense += *dd;
+                if self.use_ward {
+                    ward += *dw;
+                }
+                for &(c_idx, qty) in kdeltas.iter() {
+                    let ci = c_idx as usize;
+                    if keys.get(ci) + qty < 0 {
+                        return None;
+                    }
+                    keys.add_at(ci, qty);
+                }
+            }
             EventKindData::Item | EventKindData::Other => {}
         }
 
@@ -309,7 +393,11 @@ impl<B: BitSet> TowerCore<B> {
         let mut keys = state.keys.clone();
         if !opt.keys.is_empty() {
             for &(c_idx, qty) in opt.keys.iter() {
-                keys.add_at(c_idx as usize, qty);
+                let ci = c_idx as usize;
+                if keys.get(ci) + qty < 0 {
+                    return None;
+                }
+                keys.add_at(ci, qty);
             }
         }
 

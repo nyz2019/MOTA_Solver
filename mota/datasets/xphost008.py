@@ -11,7 +11,7 @@ _COLORS = ("yellow", "blue", "red", "green")
 
 
 class _Opening(StaticTowerIR):
-    def battle_loss(self, enemy, attack, defense, ward):
+    def battle_loss(self, enemy, attack, defense, ward, hero_hp=0):
         hp, enemy_attack, enemy_defense = enemy[:3]
         strike = attack - enemy_defense
         if strike <= 0:

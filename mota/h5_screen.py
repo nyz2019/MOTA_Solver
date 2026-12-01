@@ -232,8 +232,12 @@ def prescreen_h5_texts(texts, name="h5_project", *, max_floors=None, _partial=Fa
             except UnsupportedTowerError as exc:
                 notes.append(str(exc))
             special = raw_enemy.get("special", 0)
-            codes = [code for code in (special if isinstance(special, list) else [special])
-                     if type(code) is not int or code not in range(10)]
+            specials = special if isinstance(special, list) else [special]
+            codes = [
+                code for code in specials
+                if type(code) is not int or (code not in range(10) and code not in (11, 22))
+                or (code == 11 and raw_enemy.get("add"))
+            ]
             if codes:
                 notes.append(f"unsupported special {codes!r}")
                 for code in codes:

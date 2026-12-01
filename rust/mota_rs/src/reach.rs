@@ -59,28 +59,36 @@ impl<B: BitSet> TowerCore<B> {
         let mut vis_cur = vis.clone();
         let mut rc_cur = raw_contacts.clone();
         let mut blocked_next = blocked.clone();
+        let mut unblocked = blocked.clone();
+        unblocked.and_assign(&self.event_block_bit[idx]);
         blocked_next.and_not_assign(&self.event_block_bit[idx]);
 
         let g = self.event_group[idx];
+        let mut frontier = B::zero(self.words);
         if g >= 0 {
             let gu = g as usize;
             if !vis_cur.test(gu) && !blocked_next.test(gu) {
-                let mut frontier = B::zero(self.words);
                 frontier.set(gu);
-                while let Some(grp) = frontier.pop_lsb() {
-                    vis_cur.set(grp);
-                    frontier.or_and_not2(&self.edges[grp], &blocked_next, &vis_cur);
-                    rc_cur.or_assign(&self.group_contact_mask[grp]);
-                }
             }
         }
+        while let Some(ug) = unblocked.pop_lsb() {
+            if !vis_cur.test(ug) && self.edges[ug].intersects(&vis_cur) {
+                frontier.set(ug);
+            }
+        }
+        while let Some(grp) = frontier.pop_lsb() {
+            vis_cur.set(grp);
+            frontier.or_and_not2(&self.edges[grp], &blocked_next, &vis_cur);
+            rc_cur.or_assign(&self.group_contact_mask[grp]);
+        }
 
-        if let Some(gate_grp) = self.gate_grp {
-            if blocked_next.test(gate_grp) && done_next.contains_all(&self.sentries) {
-                blocked_next.clear(gate_grp);
-                if self.edges[gate_grp].intersects(&vis_cur) {
+        for (eg, req) in self.extra_blocked.iter() {
+            let extra_grp = *eg;
+            if blocked_next.test(extra_grp) && done_next.contains_all(req) {
+                blocked_next.clear(extra_grp);
+                if !vis_cur.test(extra_grp) && self.edges[extra_grp].intersects(&vis_cur) {
                     let mut frontier = B::zero(self.words);
-                    frontier.set(gate_grp);
+                    frontier.set(extra_grp);
                     while let Some(grp) = frontier.pop_lsb() {
                         vis_cur.set(grp);
                         frontier.or_and_not2(&self.edges[grp], &blocked_next, &vis_cur);

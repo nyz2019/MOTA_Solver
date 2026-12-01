@@ -37,6 +37,10 @@ class IRState(State):
     equips: tuple = ()
 
 
+def _has_vampire_trait(enemy):
+    return len(enemy) > 9 and bool(enemy[9]) and len(enemy[9]) >= 6 and bool(enemy[9][5])
+
+
 @dataclass(frozen=True)
 class ShopOption:
     """Single purchasable option inside a persistent static ShopIR."""
@@ -62,6 +66,7 @@ class ShopIR:
     counter_id: int
     options: tuple
     remote: bool = False
+    remote_floors: frozenset | None = None
 
     def price(self, option_idx, shop_counts=()):
         """Compute current cost for option_idx given current global/local shop_counts."""
@@ -120,6 +125,8 @@ class StaticTowerIR:
         shops=(),
         metadata=None,
         event_prereqs=None,
+        cell_prereqs=None,
+        enemy_mutations=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -141,10 +148,20 @@ class StaticTowerIR:
         tolls = [event for event in self.events if event.kind == "toll"]
         if any(type(event.value) is not int or event.value < 1 for event in tolls):
             raise ValueError("Toll cost must be a positive integer")
-        self.uses_gold_state = bool(self.shops or tolls)
+        self.uses_gold_state = bool(
+            self.shops
+            or tolls
+            or any(
+                e.kind == "trade" and e.value[0] == "gold" and e.value[1] != 0
+                for e in self.events
+            )
+        )
         self.uses_lp_state = (bool(getattr(initial, "lp", 0))
                               or any(s.currency == "lp" for s in self.shops)
-                              or any(e.kind == "lp" for e in self.events))
+                              or any(
+                                  e.kind == "lp" or (e.kind == "trade" and e.value[0] == "lp")
+                                  for e in self.events
+                              ))
         self.uses_equip_state = any(e.kind == "equip" for e in self.events) or bool(getattr(initial, "equips", ()))
         self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
         map_shop_at = {s.at: i for i, s in enumerate(self.shops) if not s.remote}
@@ -204,6 +221,30 @@ class StaticTowerIR:
             if req_mask:
                 self.event_prereqs[self.event_at[target_pos]] = req_mask
 
+        self.cell_prereqs = {}
+        for target_pos, req_positions in (cell_prereqs or {}).items():
+            if target_pos not in self.cells:
+                raise ValueError(f"Unknown cell prerequisite target {target_pos!r}")
+            req_mask = 0
+            for req in req_positions:
+                if req not in self.event_at:
+                    raise ValueError(f"Unknown cell prerequisite source {req!r}")
+                req_mask |= 1 << self.event_at[req]
+            if req_mask:
+                self.cell_prereqs[target_pos] = req_mask
+
+        self.enemy_mutations = {}
+        for target_pos, muts in (enemy_mutations or {}).items():
+            if target_pos not in self.event_at:
+                raise ValueError(f"Unknown mutation target {target_pos!r}")
+            parsed = []
+            for trig_pos, new_val in muts:
+                if trig_pos not in self.event_at:
+                    raise ValueError(f"Unknown mutation trigger {trig_pos!r}")
+                parsed.append((1 << self.event_at[trig_pos], tuple(new_val)))
+            if parsed:
+                self.enemy_mutations[self.event_at[target_pos]] = tuple(parsed)
+
         if self.objective == "full_clear":
             self.required = sum(
                 1 << i
@@ -235,12 +276,17 @@ class StaticTowerIR:
 
     def _build_packed_graph(self, map_shop_at):
         blockers = {p: self.event_at[p] for p in self.cells if p in self.event_at}
-        dynamic = blockers.keys() | ({self.gate_at} if self.gate_at is not None else set())
+        dynamic = (
+            blockers.keys()
+            | self.cell_prereqs.keys()
+            | ({self.gate_at} if self.gate_at is not None else set())
+        )
+        gated_portals = {p for p in self.portals if p in dynamic and p in self.cells}
         links = {
             p: {
                 self.portals.get(target, target)
                 for target, _ in self.neighbors[p]
-                if target in self.cells
+                if target in self.cells and target not in gated_portals
             }
             for p in self.cells
         }
@@ -264,6 +310,11 @@ class StaticTowerIR:
                             group.append(target)
             self.groups.append(group)
 
+        relay_id = {}
+        for gp in sorted(gated_portals):
+            relay_id[gp] = len(self.groups)
+            self.groups.append([])
+
         self.edges = []
         self.contacts = []
         self.shop_contacts = []
@@ -277,6 +328,8 @@ class StaticTowerIR:
                     if target in self.parts:
                         edges |= 1 << self.parts[target]
                 for target, _ in self.neighbors[position]:
+                    if target in gated_portals:
+                        edges |= 1 << relay_id[target]
                     if target in self.event_at:
                         contacts[self.event_at[target]] = position
                     elif target in map_shop_at:
@@ -289,17 +342,46 @@ class StaticTowerIR:
                 position = group[0]
                 if position in blockers:
                     self.blocked.append((bit, 1 << blockers[position]))
+                if position in self.cell_prereqs:
+                    self.blocked.append((bit, self.cell_prereqs[position]))
                 if self.gate_at is not None and position == self.gate_at:
                     self.blocked.append((bit, self.sentries))
 
-    def battle_loss(self, enemy, attack, defense, ward):
+        for gp, rid in relay_id.items():
+            landing = self.portals[gp]
+            if landing in self.parts:
+                self.edges[rid] = 1 << self.parts[landing]
+            rbit = 1 << rid
+            if gp in blockers:
+                self.blocked.append((rbit, 1 << blockers[gp]))
+            if gp in self.cell_prereqs:
+                self.blocked.append((rbit, self.cell_prereqs[gp]))
+            if self.gate_at is not None and gp == self.gate_at:
+                self.blocked.append((rbit, self.sentries))
+
+    def effective_enemy(self, index, done):
+        """Return effective enemy tuple for event index after applying triggered mutations."""
+        val = self.events[index].value
+        muts = self.enemy_mutations.get(index)
+        if muts:
+            for trig_bit, new_val in muts:
+                if done & trig_bit:
+                    val = new_val
+        return val
+
+    def battle_loss(self, enemy, attack, defense, ward, hero_hp=0):
         """Compute HP loss for 7-, 8-, 9-, or 10-tuple static enemy templates."""
         eff_ward = ward if self.use_ward else 0
+        has_vamp = _has_vampire_trait(enemy)
         cache = self._loss_cache
         cache_key = None
         is_tuple = type(enemy) is tuple or isinstance(enemy, tuple)
         if cache is not None and is_tuple:
-            cache_key = (enemy, attack, defense, eff_ward, self.difficulty)
+            cache_key = (
+                (enemy, attack, defense, eff_ward, self.difficulty, hero_hp)
+                if has_vamp
+                else (enemy, attack, defense, eff_ward, self.difficulty)
+            )
             cached = cache.get(cache_key, _MISS)
             if cached is not _MISS:
                 return cached
@@ -343,10 +425,14 @@ class StaticTowerIR:
         else:
             def_eff = defense - int(defense * float(magic))
 
-        break_dmg = counter_flat = counter_atk = purge_dmg = fixed_dmg = 0
+        break_dmg = counter_flat = counter_atk = purge_dmg = fixed_dmg = vamp_dmg = 0
         counter_mode = 0
         if extra:
-            if len(extra) >= 5:
+            if len(extra) >= 6:
+                break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vamp_ratio = extra[:6]
+                if vamp_ratio and hero_hp > 0:
+                    vamp_dmg = int(hero_hp * vamp_ratio)
+            elif len(extra) >= 5:
                 break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg = extra[:5]
             else:
                 break_armor, counter_ratio, counter_mode, purge_ratio = extra
@@ -363,7 +449,7 @@ class StaticTowerIR:
         hero_turns = (hp - 1) // strike + 1
         hits_taken = hero_turns - 1 + first
         counter_turns = hero_turns if counter_mode == 3 else (hits_taken + 1)
-        extra_dmg = break_dmg + purge_dmg + (counter_flat * counter_turns if counter_flat else 0)
+        extra_dmg = break_dmg + purge_dmg + vamp_dmg + (counter_flat * counter_turns if counter_flat else 0)
         loss = max(0, hits_taken * hits * retaliation + extra_dmg - eff_ward) + fixed_dmg
         if self.difficulty == "normal":
             loss = int(loss * 0.96)
@@ -389,6 +475,9 @@ class StaticTowerIR:
                     contacts.setdefault(index, (at, direction))
                     continue
                 if target not in self.cells or (gate_closed and target == self.gate_at):
+                    continue
+                cell_req = self.cell_prereqs.get(target)
+                if cell_req and (done & cell_req) != cell_req:
                     continue
                 landing = self.portals.get(target, target)
                 if landing not in parents and landing in self.cells:
@@ -447,7 +536,13 @@ class StaticTowerIR:
         elif kind == "monster":
             if is_boss and (state.done & self.required) != self.required:
                 return None
-            loss = self.battle_loss(value, attack, defense, ward)
+            if self.enemy_mutations:
+                value = self.effective_enemy(index, state.done)
+            loss = (
+                self.battle_loss(value, attack, defense, ward, hero_hp=hp)
+                if _has_vampire_trait(value)
+                else self.battle_loss(value, attack, defense, ward)
+            )
             if loss is None or loss >= hp:
                 return None
             hp -= loss
@@ -517,6 +612,46 @@ class StaticTowerIR:
                     eq_list.extend([(0, 0, 0)] * (slot + 1 - len(eq_list)))
                 eq_list[slot] = (ea, ed, eff_ew)
                 equips = tuple(eq_list)
+        elif kind == "scale":
+            hp_n, hp_d, atk_n, atk_d, def_n, def_d, ward_n, ward_d = value
+            hp = (hp * hp_n) // hp_d
+            if hp <= 0:
+                return None
+            attack = (attack * atk_n) // atk_d
+            defense = (defense * def_n) // def_d
+            if self.use_ward:
+                ward = (ward * ward_n) // ward_d
+        elif kind == "trade":
+            currency, cost, dh, da, dd, dw, keys_delta = value
+            if currency == "gold":
+                cur_gold = state.gold if is_ir else getattr(state, "gold", 0)
+                if cur_gold < cost:
+                    return None
+                gold_gain = -cost
+            elif currency == "xp":
+                if xp < cost:
+                    return None
+                xp -= cost
+            elif currency == "lp":
+                if lp < cost:
+                    return None
+                lp -= cost
+            else:
+                raise ValueError(f"Unsupported trade currency {currency!r}")
+            hp += dh
+            if hp <= 0:
+                return None
+            attack += da
+            defense += dd
+            if self.use_ward:
+                ward += dw
+            if keys_delta:
+                kl = list(keys)
+                for color_idx, qty in _key_pairs(keys_delta):
+                    if kl[color_idx] + qty < 0:
+                        return None
+                    kl[color_idx] += qty
+                keys = tuple(kl)
         elif kind == "item":
             pass
 
@@ -571,6 +706,8 @@ class StaticTowerIR:
         if opt.keys:
             kl = list(keys)
             for c_idx, qty in opt.keys:
+                if kl[c_idx] + qty < 0:
+                    return None
                 kl[c_idx] += qty
             keys = tuple(kl)
 
@@ -598,7 +735,17 @@ class StaticTowerIR:
 
     def _find_shop_contact(self, parents, shop, position, preferred=None):
         if shop.remote:
-            return position, "remote"
+            rfloors = shop.remote_floors
+            if rfloors is None:
+                return position, "remote"
+            if preferred is not None and preferred in parents and preferred[0] in rfloors:
+                return preferred, "remote"
+            if position[0] in rfloors:
+                return position, "remote"
+            for origin in parents:
+                if origin[0] in rfloors:
+                    return origin, "remote"
+            return None
         if preferred is not None and preferred in parents:
             for target, direction in self.neighbors[preferred]:
                 if target == shop.at:
@@ -772,6 +919,9 @@ class StaticTowerIR:
                     raise ValueError((step, "blocked walk", target))
                 if self.gate_at is not None and target == self.gate_at and (state.done & self.sentries) != self.sentries:
                     raise ValueError((step, "guarded passage"))
+                cell_req = self.cell_prereqs.get(target)
+                if cell_req and (state.done & cell_req) != cell_req:
+                    raise ValueError((step, "prereq blocked passage"))
                 position = self.portals.get(target, target)
                 if position != tuple(move["抵达"]):
                     raise ValueError((step, "incorrect stair landing", position))
@@ -783,8 +933,10 @@ class StaticTowerIR:
                     raise ValueError((step, "invalid shop input", target))
                 shop = self.shops[shop_idx]
                 direction = record["接触方向"]
-                valid_contact = direction == "remote" if shop.remote else (
-                    (target, direction) in self.neighbors[position]
+                valid_contact = (
+                    (direction == "remote" and (shop.remote_floors is None or position[0] in shop.remote_floors))
+                    if shop.remote
+                    else ((target, direction) in self.neighbors[position])
                 )
                 if (
                     position != tuple(record["起格"])

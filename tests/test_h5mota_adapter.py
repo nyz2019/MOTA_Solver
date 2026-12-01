@@ -1087,3 +1087,247 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertIsNotNone(sol)
         fin, _, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
         self.assertEqual(fin.at, tower.exit_at)
+
+    def test_vampire_special_and_rejects_additive(self):
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '吸血怪', hp: 10, atk: 1, def: 0, money: 1, exp: 0, special: [11], vampire: 0.25},
+            boss: {name: '魔王', hp: 5, atk: 5, def: 4, special: 0},
+        };""")
+        self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+                  "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,0,1]],")
+        self.edit("floors/F1.js", "events: {'5,1': [{type: 'choices', choices: [{\n"
+                  "                text: '攻击+4', need: 'status:money >= 10', action: [\n"
+                  "                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n"
+                  "                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n"
+                  "                ],\n"
+                  "            }]}]},", "events: {},")
+        tower = load_h5mota(self.root)
+        slime = next(e for e in tower.events if e.kind == "monster" and e.display_name == "吸血怪")
+        self.assertEqual(slime.value[9], (0.0, 0.0, 0, 0.0, 0, 0.25))
+        # Physical dmg 0 (hero def=10 >= atk=1), vampire drains floor(100 * 0.25) = 25.
+        self.assertEqual(tower.battle_loss(slime.value, 10, 10, 0, hero_hp=100), 25)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, _ = tower.verify_records(tower.unpack_route(sol), require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+
+        self.edit("enemys.js", "vampire: 0.25", "vampire: 0.25, add: true")
+        self.assert_unsupported("additive vampire")
+
+    def test_fixed_shop_telemetry_level_and_guarded_key_sell(self):
+        body = "function () { this.openShop = function () {}; }"
+        plugin = len(body), sha256(body.encode()).hexdigest()
+        patcher = patch.dict(_STANDARD_PLUGIN_BODIES, {"shop": (plugin,)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.write("plugins.js", f"var plugins_fixture = {{shop: {body}}};")
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '守卫', hp: 4, atk: 3, def: 0, money: 0, exp: 4, special: [1, 2, 4,]},
+            boss: {name: '魔王', hp: 6, atk: 9, def: 10, special: 0},
+        };""")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,\n                       money: 1, exp: 2,",
+                  "hp: 200, atk: 3, def: 2, mdef: 1, money: 3, exp: 2,")
+        self.edit(
+            "data.js",
+            "firstData: {",
+            "firstData: {\n                shops: [{id: 'sellShop', text: 'sell', mustEnable: true, choices: [{"
+            "text: '卖黄钥匙(7G)', need: 'true', action: [{type: 'if', condition: '(item:yellowKey >= 1)', "
+            "true: [{type: 'setValue', name: 'item:yellowKey', operator: '-=', value: '1'}, "
+            "{type: 'setValue', name: 'status:money', operator: '+=', value: '7'}, "
+            "{type: 'setValue', name: 'flag:sell_y', operator: '+=', value: '1'}], "
+            "false: ['无钥匙']}"
+            "]}]}],",
+        )
+        self.edit("maps.js", "101: {cls: 'npcs', id: 'moneyShop'},",
+                  "101: {cls: 'npcs', id: 'moneyShop'},\n102: {cls: 'npcs', id: 'sellNPC'},")
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,21,31,31,27,201,87], [1,0,0,102,0,101,1]],",
+        )
+        self.edit(
+            "floors/F1.js",
+            "action: [\n                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n                ],",
+            "action: [\n                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n"
+            "                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n"
+            "                    {type: 'setValue', name: 'status:lv', operator: '+=', value: '1'},\n"
+            "                    {type: 'setValue', name: 'flag:buy_cnt', operator: '+=', value: '1'},\n                ],",
+        )
+        self.edit(
+            "floors/F1.js",
+            "height: 2,",
+            "canUseQuickShop: false, height: 2,",
+        )
+        self.edit("floors/F2.js", "height: 1,", "canUseQuickShop: false, height: 1,")
+        self.edit(
+            "floors/F1.js",
+            "}]}]},",
+            "}]}], '3,1': [{type: 'openShop', id: 'sellShop', open: true}]},",
+        )
+        tower = load_h5mota(self.root)
+        self.assertEqual(len(tower.shops), 2)
+        sell_shop = next(s for s in tower.shops if s.options[0].cost < 0)
+        self.assertEqual((sell_shop.options[0].cost, sell_shop.options[0].keys), (-7, ((0, -1),)))
+        sol, _ = solve_tower(tower, seconds=3, width=100)
+        self.assertIsNotNone(sol)
+        fin, counts, min_hp = tower.verify_records(tower.unpack_route(sol), require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertGreaterEqual(counts["shop"], 2)
+        self.assertEqual(fin.at, tower.exit_at)
+
+    def test_self_hiding_npc_scale_trade_and_tile_event(self):
+        # Corridor blocked by self-hiding key fairy, guarded trade NPC, tile.event gem, and boss requiring delayed scale.
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,\n                       money: 1, exp: 2,",
+                  "hp: 100, atk: 3, def: 2, mdef: 1, money: 10, exp: 2,")
+        self.edit("enemys.js", "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},",
+                  "boss: {name: '魔王', hp: 50, atk: 5, def: 13, special: 0},")
+        self.edit("items.js", "blueKey: {cls: 'tools', name: '蓝钥匙'},",
+                  "blueKey: {cls: 'tools', name: '蓝钥匙'},\n"
+                  "cross: {cls: 'constants', name: '十字架'},\n"
+                  "feather: {cls: 'items', name: '小飞羽', itemEffect: 'core.status.hero.atk += 2; core.status.hero.def += 2'},")
+        self.edit("maps.js", "101: {cls: 'npcs', id: 'moneyShop'},",
+                  "101: {cls: 'npcs', id: 'scaleNpc'},\n"
+                  "102: {cls: 'npcs', id: 'fairy'},\n"
+                  "103: {cls: 'npcs', id: 'tradeNpc'},\n"
+                  "104: {cls: 'terrains', id: 'tileGem', canPass: true, event: ["
+                  "{type: 'function', function: 'function(){ core.status.hero.atk += 2; }'}, {type: 'hide'}]},\n"
+                  "22: {cls: 'items', id: 'cross'},")
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,102,81,31,104,201,87], [22,0,103,0,0,101,1]],",
+        )
+        self.edit(
+            "floors/F1.js",
+            "events: {'5,1': [{type: 'choices', choices: [{\n"
+            "                text: '攻击+4', need: 'status:money >= 10', action: [\n"
+            "                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n"
+            "                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n"
+            "                ],\n"
+            "            }]}]},",
+            "events: {\n"
+            "  '1,0': [{type: 'hide'}, {type: 'setValue', name: 'item:yellowKey', operator: '+=', value: '1'}],\n"
+            "  '2,1': [{type: 'if', condition: '(status:money < 10)', true: ['缺钱'], false: ["
+            "{type: 'setValue', name: 'status:money', operator: '-=', value: '10'},"
+            "{type: 'setValue', name: 'item:feather', operator: '+=', value: '1'},"
+            "{type: 'hide'}]}],\n"
+            "  '5,1': [{type: 'if', condition: 'item:cross', true: ["
+            "{type: 'setValue', name: 'status:atk', value: 'status:atk*2'},"
+            "{type: 'setValue', name: 'status:def', value: 'status:def*2'},"
+            "{type: 'setValue', name: 'item:cross', value: '0'}, {type: 'hide'}], false: []}],\n"
+            "},",
+        )
+        tower = load_h5mota(self.root)
+        # Self-hiding NPC at (1, 1, 0) must be walkable so corridor opens.
+        self.assertIn((1, 1, 0), tower.cells)
+        kinds = {e.kind for e in tower.events}
+        self.assertTrue({"scale", "trade", "stat", "key"}.issubset(kinds))
+        sol, _ = solve_tower(tower, seconds=5, width=100)
+        self.assertIsNotNone(sol)
+        fin, _, min_hp = tower.verify_records(tower.unpack_route(sol), require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(fin.at, tower.exit_at)
+
+    def test_gated_portal_special_door_and_enemy_mutation(self):
+        # F1 -> F2 upFloor disabled until fairy talked; specialDoor on F2 hidden by fairy; slime mutates boss.
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 200, atk: 12, def: 12, mdef: 1,")
+        self.edit("enemys.js", "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},",
+                  "boss: {name: '魔王', hp: 20, atk: 5, def: 18, special: 0},")
+        self.edit(
+            "maps.js",
+            "87: {cls: 'terrains', id: 'upFloor', canPass: true},",
+            "85: {cls: 'animates', id: 'specialDoor', trigger: 'openDoor', doorInfo: {keys: {specialKey: 1}}},\n"
+            "87: {cls: 'terrains', id: 'upFloor', canPass: false, trigger: 'changeFloor'},\n"
+            "102: {cls: 'npcs', id: 'fairy'},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,102,21,81,31,201,87], [1,1,1,1,1,0,1]],\n"
+            "afterBattle: {'5,0': [{type: 'function', function: \"function(){ core.setEnemy('boss', 'def', 5); }\"}]},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "events: {'5,1': [{type: 'choices', choices: [{\n"
+            "                text: '攻击+4', need: 'status:money >= 10', action: [\n"
+            "                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n"
+            "                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n"
+            "                ],\n"
+            "            }]}]},",
+            "events: {'1,0': [{type: 'show', loc: [[6, 0]], floorId: 'F1'}, "
+            "{type: 'hide', loc: [[1, 0]], floorId: 'F2'}, {type: 'hide'}], "
+            "'6,0': {enable: false, data: []}},",
+        )
+        self.write("floors/F2.js", """main.floors['F2'] = {
+            floorId: 'F2', width: 3, height: 1, map: [[88, 85, 202]],
+            changeFloor: {'0,0': {floorId: 'F1', loc: [6, 0]}},
+            afterBattle: {'2,0': ['胜利！', {type: 'win'}]},
+        };""")
+        tower = load_h5mota(self.root)
+        self.assertIn((1, 6, 0), tower.cell_prereqs)
+        self.assertIn((2, 1, 0), tower.cell_prereqs)
+        self.assertTrue(tower.enemy_mutations)
+        sol, _ = solve_tower(tower, seconds=5, width=100)
+        self.assertIsNotNone(sol)
+        fin, _, min_hp = tower.verify_records(tower.unpack_route(sol), require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(fin.at, tower.exit_at)
+
+    def test_fly_excluded_postwin_flypoint_and_terminal_remote_floors(self):
+        body = "function () { this.openShop = function () {}; }"
+        plugin = len(body), sha256(body.encode()).hexdigest()
+        patcher = patch.dict(_STANDARD_PLUGIN_BODIES, {"shop": (plugin,)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.write("plugins.js", f"var plugins_fixture = {{shop: {body}}};")
+        self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1', 'F2', 'F3']")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,\n                       money: 1, exp: 2,",
+                  "hp: 100, atk: 5, def: 5, mdef: 1, money: 10, exp: 2,")
+        self.edit(
+            "data.js",
+            "firstData: {",
+            "firstData: {\n                shops: [{id: 'moneyShop', text: 'shop', mustEnable: false, choices: [{"
+            "text: '攻击+4', need: 'status:money >= 10', action: ["
+            "{type: 'setValue', name: 'status:money', operator: '-=', value: '10'},"
+            "{type: 'setValue', name: 'status:atk', operator: '+=', value: '4'}"
+            "]}]}],",
+        )
+        self.edit(
+            "items.js",
+            "blueKey: {cls: 'tools', name: '蓝钥匙'},",
+            "blueKey: {cls: 'tools', name: '蓝钥匙'},\n"
+            "fly: {cls: 'constants', name: '楼层传送器', useItemEffect: 'core.ui.drawFly(0);'},",
+        )
+        self.edit("floors/F1.js", "stair: 'downFloor'", "loc: [0, 0]")
+        self.edit(
+            "floors/F1.js",
+            "events: {'5,1': [{type: 'choices', choices: [{\n"
+            "                text: '攻击+4', need: 'status:money >= 10', action: [\n"
+            "                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n"
+            "                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n"
+            "                ],\n"
+            "            }]}]},",
+            "canUseQuickShop: true, firstArrive: [{type: 'setValue', name: 'item:fly', value: '1'}], "
+            "events: {'5,1': [{type: 'openShop', id: 'moneyShop', open: true}]},",
+        )
+        self.write("floors/F2.js", """main.floors['F2'] = {
+            floorId: 'F2', width: 3, height: 1, map: [[88, 202, 1]],
+            canFlyTo: false, canUseQuickShop: false,
+            changeFloor: {'0,0': {floorId: 'F1', loc: [6, 0]}, '2,0': {floorId: 'F3', loc: [1, 0]}},
+            afterBattle: {'1,0': [
+                {type: 'if', condition: '(flag:22 == 0)', true: [{type: 'win', reason: '21F'}]},
+                {type: 'setBlock', number: 'upFloor', loc: [[2, 0]]},
+            ]},
+        };""")
+        self.write("floors/F3.js", """main.floors['F3'] = {
+            floorId: 'F3', width: 2, height: 1, map: [[88, 0]], flyPoint: [0, 0],
+            changeFloor: {'0,0': {floorId: 'F2', loc: [1, 0]}},
+        };""")
+        tower = load_h5mota(self.root)
+        self.assertEqual(tower.shops[0].remote, True)
+        self.assertEqual(tower.shops[0].remote_floors, frozenset({1}))
+        sol, _ = solve_tower(tower, seconds=3, width=80)
+        self.assertIsNotNone(sol)
+        fin, _, min_hp = tower.verify_records(tower.unpack_route(sol), require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(fin.at, tower.exit_at)

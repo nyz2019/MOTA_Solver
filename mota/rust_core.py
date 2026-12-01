@@ -62,11 +62,15 @@ def encode_enemy_tuple(enemy):
         magic_ratio = float(magic)
 
     if extra:
-        if len(extra) >= 5:
+        if len(extra) >= 6:
+            break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vamp_ratio = extra[:6]
+        elif len(extra) >= 5:
             break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg = extra[:5]
+            vamp_ratio = 0.0
         else:
             break_armor, counter_ratio, counter_mode, purge_ratio = extra
             fixed_dmg = 0
+            vamp_ratio = 0.0
         extra_tup = (
             True,
             float(break_armor),
@@ -74,9 +78,10 @@ def encode_enemy_tuple(enemy):
             int(counter_mode),
             float(purge_ratio),
             int(fixed_dmg),
+            float(vamp_ratio),
         )
     else:
-        extra_tup = (False, 0.0, 0.0, 0, 0.0, 0)
+        extra_tup = (False, 0.0, 0.0, 0, 0.0, 0, 0.0)
 
     base_tup = (
         int(hp),
@@ -185,7 +190,7 @@ class RustTowerBridge:
             k = e.kind
             v = e.value
             if k == "monster":
-                event_specs.append((0, encode_enemy_tuple(v), 0, 0, 0, 0, 0, []))
+                event_specs.append((0, encode_enemy_tuple(v), 0, 0, 0, 0, 0, [], []))
             elif k == "stat":
                 pairs = (v,) if (type(v[0]) is int or isinstance(v[0], int)) else v
                 da = dd = dw = 0
@@ -198,29 +203,45 @@ class RustTowerBridge:
                         dw += int(gain)
                     else:
                         raise ValueError(f"Unsupported stat {stat_id}")
-                event_specs.append((1, None, da, dd, dw, 0, 0, []))
+                event_specs.append((1, None, da, dd, dw, 0, 0, [], []))
             elif k == "hp":
-                event_specs.append((2, None, 0, 0, 0, int(v), 0, []))
+                event_specs.append((2, None, 0, 0, 0, int(v), 0, [], []))
             elif k == "gold":
-                event_specs.append((3, None, 0, 0, 0, int(v), 0, []))
+                event_specs.append((3, None, 0, 0, 0, int(v), 0, [], []))
             elif k == "lp":
-                event_specs.append((4, None, 0, 0, 0, int(v), 0, []))
+                event_specs.append((4, None, 0, 0, 0, int(v), 0, [], []))
             elif k == "toll":
-                event_specs.append((5, None, 0, 0, 0, int(v), 0, []))
+                event_specs.append((5, None, 0, 0, 0, int(v), 0, [], []))
             elif k == "key":
                 kp = [(int(c), int(q)) for c, q in _key_pairs(v)]
-                event_specs.append((6, None, 0, 0, 0, 0, 0, kp))
+                event_specs.append((6, None, 0, 0, 0, 0, 0, kp, []))
             elif k == "door":
-                event_specs.append((7, None, 0, 0, 0, 0, int(v), []))
+                event_specs.append((7, None, 0, 0, 0, 0, int(v), [], []))
             elif k == "equip":
                 slot, ea, ed, ew = v
-                event_specs.append((8, None, int(ea), int(ed), int(ew), 0, int(slot), []))
+                event_specs.append((8, None, int(ea), int(ed), int(ew), 0, int(slot), [], []))
             elif k == "goal":
-                event_specs.append((9, None, 0, 0, 0, 0, 0, []))
+                event_specs.append((9, None, 0, 0, 0, 0, 0, [], []))
             elif k == "item":
-                event_specs.append((10, None, 0, 0, 0, 0, 0, []))
+                event_specs.append((10, None, 0, 0, 0, 0, 0, [], []))
+            elif k == "scale":
+                event_specs.append((11, None, 0, 0, 0, 0, 0, [], [int(x) for x in v]))
+            elif k == "trade":
+                cur_s, cost, dh, da, dd, dw, kd = v
+                kp = [(int(c), int(q)) for c, q in _key_pairs(kd)] if kd else []
+                event_specs.append((
+                    12,
+                    None,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    kp,
+                    [_CURRENCY_MAP.get(cur_s, 0), int(cost), int(dh), int(da), int(dd), int(dw)],
+                ))
             else:
-                event_specs.append((11, None, 0, 0, 0, 0, 0, []))
+                event_specs.append((13, None, 0, 0, 0, 0, 0, [], []))
 
         prereqs = getattr(tower, "event_prereqs", None) or {}
         prereq_pairs = [
@@ -257,7 +278,7 @@ class RustTowerBridge:
                 p1,
                 p2,
                 int(sh.counter_id),
-                bool(sh.remote),
+                bool(sh.remote and getattr(sh, "remote_floors", None) is None),
                 opts,
             ))
 
@@ -328,6 +349,7 @@ class RustTowerBridge:
             bool(getattr(analysis, "has_nonmonotone_traits", False)),
             int(getattr(analysis, "total_work", 0)),
             int(tower.initial.rank),
+            bool(getattr(analysis, "has_key_sell_shops", False)),
         )
 
         r2_stats_a = (
@@ -421,6 +443,9 @@ class RustTowerBridge:
             int_to_le_bytes(getattr(analysis, "mandatory_monsters", 0), event_bytes),
             int_to_le_bytes(getattr(analysis, "goal_guard_mask", 0), event_bytes),
             int_to_le_bytes(getattr(analysis, "boss_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "mutated_monster_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "scale_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "paid_trade_mask", 0), event_bytes),
         )
 
         doors_by_color = getattr(analysis, "doors_by_color", ())
@@ -496,6 +521,18 @@ class RustTowerBridge:
             goal_d0 = 0
             goal_fallback_d = 1
 
+        enemy_mutations_spec = [
+            (
+                int(target_idx),
+                [
+                    (int(trig_bit.bit_length() - 1), encode_enemy_tuple(val))
+                    for trig_bit, val in muts
+                ],
+            )
+            for target_idx, muts in getattr(tower, "enemy_mutations", {}).items()
+            if muts
+        ]
+
         boss_is_monster = boss_idx is not None and tower.events[boss_idx].kind == "monster"
         r2_monsters_goal = (
             monster_types_spec,
@@ -504,6 +541,7 @@ class RustTowerBridge:
             goal_tiers_b,
             goal_d0,
             goal_fallback_d,
+            enemy_mutations_spec,
         )
 
         raw = _EXT.PyRustTowerCore(
@@ -611,8 +649,9 @@ class RustTowerBridge:
             )
         return State(at, hp, atk, df, wd, xp, rank, keys_t, done)
 
-    def battle_loss(self, event_idx, attack, defense, ward):
-        return self.core.battle_loss(event_idx, int(attack), int(defense), int(ward))
+    def battle_loss(self, event_idx, attack, defense, ward, hero_hp=0, done=None):
+        done_b = None if done is None else int_to_le_bytes(done, self.event_bytes)
+        return self.core.battle_loss(event_idx, int(attack), int(defense), int(ward), int(hero_hp), done_b)
 
     def init_reach(self, done, start):
         vb, rcb, bb = self.core.init_reach(

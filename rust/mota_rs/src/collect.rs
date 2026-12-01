@@ -7,12 +7,16 @@ impl<B: BitSet> TowerCore<B> {
     pub fn zero_loss_mask(&self, attack: i64, defense: i64, ward: i64) -> B {
         let mut zmask = B::zero(self.words);
         for (enemy, mask) in self.monster_groups.iter() {
-            if battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty)
+            if enemy.vampire_ratio != 0.0 {
+                continue;
+            }
+            if battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty, 0)
                 == Some(0)
             {
                 zmask.or_assign(mask);
             }
         }
+        zmask.and_not_assign(&self.mutated_monster_mask);
         zmask
     }
 
@@ -176,7 +180,7 @@ impl<B: BitSet> TowerCore<B> {
             }
             let mut sweep: u64 = 0;
             for &mi in &monster_indices {
-                if let Some(loss) = self.battle_loss(mi, st.attack, st.defense, st.ward) {
+                if let Some(loss) = self.battle_loss(mi, st.attack, st.defense, st.ward, st.hp, Some(&st.done)) {
                     sweep = sweep.wrapping_add(loss as u64);
                 }
             }

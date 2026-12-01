@@ -680,7 +680,7 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
             hp += st.lp as f64 * core.best_hp_per_lp;
         }
         if boss_is_monster {
-            if let Some(bl) = core.battle_loss(boss_idx, st.attack, st.defense, st.ward) {
+            if let Some(bl) = core.battle_loss(boss_idx, st.attack, st.defense, st.ward, st.hp, Some(&st.done)) {
                 return hp - bl as f64;
             }
             return hp - 1_000_000.0 + (st.attack * 20) as f64;
@@ -900,13 +900,16 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
     out_cands: &mut Vec<BeamEntry<B>>,
 ) {
     let s = &entry.state;
-    if !core.has_shop_funds(s) {
+    let has_keys_to_sell =
+        core.has_key_sell_shops && (0..core.num_keys).any(|c| s.keys.get(c) > 0);
+    if !core.has_shop_funds(s) && !has_keys_to_sell {
         return;
     }
 
     let mut stat_cands: Vec<(usize, usize, i64, u32, (u8, i32, u8, i64, i64), (i64, i64, i64, i64))> =
         Vec::new();
     let mut key_cands: Vec<(usize, usize, u32)> = Vec::new();
+    let mut sell_cands: Vec<(usize, usize, u32)> = Vec::new();
     let mut any_reachable = false;
 
     for si in 0..core.shops.len() {
@@ -930,12 +933,20 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
         }
         for (oi, opt) in sh.options.iter().enumerate() {
             let cost = sh.price(oi, &s.shop_counts);
+            if !opt.keys.is_empty() {
+                if cost < 0 && opt.keys.iter().any(|&(_, q)| q < 0) {
+                    if opt.keys.iter().all(|&(c_i, q)| s.keys.get(c_i as usize) + q >= 0) {
+                        sell_cands.push((si, oi, origin));
+                    }
+                } else if cost > 0 && cost <= funds && opt.keys.iter().all(|&(_, q)| q >= 0) {
+                    key_cands.push((si, oi, origin));
+                }
+                continue;
+            }
             if cost <= 0 || cost > funds {
                 continue;
             }
-            if !opt.keys.is_empty() {
-                key_cands.push((si, oi, origin));
-            } else if opt.attack > 0 || opt.defense > 0 || opt.ward > 0 {
+            if opt.attack > 0 || opt.defense > 0 || opt.ward > 0 {
                 let pgrp = if opt.cost.is_some() {
                     (sh.currency as u8, sh.counter_id, 255, 0, 0)
                 } else {
@@ -1013,7 +1024,7 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
                 let mut rem_c = B::zero(core.words);
                 rem_c.assign_and(&contact_mask, &core.monster_mask);
                 while let Some(idx) = rem_c.pop_lsb() {
-                    if let EventKindData::Monster(en) = &core.events[idx] {
+                    if let Some(en) = core.effective_enemy(idx, &s.done) {
                         let magic_bool = match en.magic {
                             crate::model::MagicKind::None => false,
                             crate::model::MagicKind::Full => true,
@@ -1141,6 +1152,55 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
             diag.shop_candidates_pruned += 1;
         }
     }
+
+    for (si, oi, origin) in sell_cands {
+        let mut cur_st = s.clone();
+        let mut cur_tid = entry.trace_id;
+        let mut first_cand: Option<BeamEntry<B>> = None;
+        let mut last_cand: Option<BeamEntry<B>> = None;
+        for step_i in 0..16 {
+            let ocell = if core.shops[si].remote { cur_st.at_cell } else { origin };
+            let nxt = match core.resolve_shop(&cur_st, si, oi, ocell) {
+                Some(ns) => ns,
+                None => break,
+            };
+            let nsp = match core.keys_spare(&nxt) {
+                Some(sp) => sp,
+                None => break,
+            };
+            cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
+            cur_st = nxt;
+            let cand = BeamEntry {
+                trace_id: cur_tid,
+                seq_id: 0,
+                state: cur_st.clone(),
+                vis: entry.vis.clone(),
+                rc: entry.rc.clone(),
+                blk: entry.blk.clone(),
+                spares: nsp,
+            };
+            if step_i == 0 {
+                first_cand = Some(cand.clone());
+            }
+            last_cand = Some(cand);
+        }
+        if let Some(fc) = first_cand {
+            let has_last = last_cand.as_ref().map_or(false, |lc| lc.trace_id != fc.trace_id);
+            diag.shop_buys += 1;
+            diag.shop_candidates_generated += 1;
+            out_cands.push(fc);
+            if has_last {
+                if let Some(lc) = last_cand {
+                    diag.shop_buys += 1;
+                    diag.shop_candidates_generated += 1;
+                    out_cands.push(lc);
+                }
+            }
+        } else {
+            diag.key_feasibility_pruned += 1;
+            diag.shop_candidates_pruned += 1;
+        }
+    }
 }
 
 fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
@@ -1163,7 +1223,7 @@ fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
     }
     let mut has_near_lethal = false;
     while let Some(idx) = cm.pop_lsb() {
-        if let Some(loss) = core.battle_loss(idx, s.attack, s.defense, s.ward) {
+        if let Some(loss) = core.battle_loss(idx, s.attack, s.defense, s.ward, s.hp, Some(&s.done)) {
             if s.hp <= loss && loss < s.hp + hp_cap {
                 has_near_lethal = true;
                 break;
@@ -1423,7 +1483,7 @@ fn find_breakthrough_macros<B: BitSet>(
                 keys_next.add_at(*col as usize, -1);
             }
             EventKindData::Monster(_) => {
-                match core.battle_loss(idx, state.attack, state.defense, state.ward) {
+                match core.battle_loss(idx, state.attack, state.defense, state.ward, state.hp, Some(&state.done)) {
                     Some(l) if l < state.hp => step_loss = l,
                     _ => continue,
                 }
@@ -1512,7 +1572,7 @@ fn find_breakthrough_macros<B: BitSet>(
                     keys_next.add_at(*col as usize, -1);
                 }
                 EventKindData::Monster(_) => {
-                    match core.battle_loss(idx, state.attack, state.defense, state.ward) {
+                    match core.battle_loss(idx, state.attack, state.defense, state.ward, state.hp - cur.loss, Some(&done_cur)) {
                         Some(l) if cur.loss + l < state.hp => step_loss = l,
                         _ => continue,
                     }
@@ -1614,7 +1674,7 @@ fn find_rank_up_macro<B: BitSet>(
             if en.xp <= 0 || en.xp >= need_xp {
                 continue;
             }
-            if let Some(loss) = core.battle_loss(idx, state.attack, state.defense, state.ward) {
+            if let Some(loss) = core.battle_loss(idx, state.attack, state.defense, state.ward, state.hp, Some(&state.done)) {
                 if loss < state.hp {
                     options.push((loss, en.xp, idx));
                     xp_sum += en.xp;
@@ -1773,6 +1833,8 @@ fn classify_reach<B: BitSet, T: TraceSink>(
         || core.sentries.test(idx)
         || core.toll_mask.test(idx)
         || core.prereq_sources.test(idx)
+        || core.scale_mask.test(idx)
+        || core.paid_trade_mask.test(idx)
     {
         if loss > *max_unlocking_loss {
             *max_unlocking_loss = loss;
@@ -1875,10 +1937,7 @@ fn classify_reach<B: BitSet, T: TraceSink>(
             if xp_val < 0 {
                 hp_pocket_doors.push((ctid, cst, cv, crc, cblk));
             } else {
-                let gold_val = match &core.events[idx] {
-                    EventKindData::Monster(en) => en.gold,
-                    _ => 0,
-                };
+                let gold_val = core.effective_enemy(idx, &s.done).map_or(0, |en| en.gold);
                 let net_hp = cst.hp - s.hp;
                 hp_pocket_monsters.push((
                     loss as f64 / xp_val.max(1) as f64,
@@ -2046,7 +2105,20 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     }
                 }
             }
-            EventKindData::Monster(en) => {
+            EventKindData::Scale { .. } | EventKindData::Trade { .. } => {
+                if let Some(origin) = core.pick_origin(vis, idx) {
+                    if let Some(nxt) = core.resolve(s, idx, origin) {
+                        classify_reach(
+                            core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
+                            use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                            &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                            &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                        );
+                    }
+                }
+            }
+            EventKindData::Monster(_) => {
+                let en = core.effective_enemy(idx, &s.done).unwrap();
                 if core.has_shops && core.goal_guard_mask.test(idx) {
                     if let Some(boss_idx) = core.boss_index {
                         if s.done.contains_all(&core.required) && core.has_shop_funds(s) {
@@ -2103,7 +2175,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     }
                 }
 
-                let loss = match core.battle_loss(idx, s.attack, s.defense, s.ward) {
+                let loss = match core.battle_loss(idx, s.attack, s.defense, s.ward, s.hp, Some(&s.done)) {
                     Some(l) => l,
                     None => {
                         diag.unbreakable += 1;
@@ -2238,8 +2310,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
                 .unwrap();
             if let Some(m_origin) = core.pick_origin(vis, m_idx) {
                 diag.shop_rescue_calls += 1;
-                let (magic_nz, solid_gap) = match &core.events[m_idx] {
-                    EventKindData::Monster(en) => {
+                let (magic_nz, solid_gap) = match core.effective_enemy(m_idx, &s.done) {
+                    Some(en) => {
                         let m = match en.magic {
                             crate::model::MagicKind::None => false,
                             crate::model::MagicKind::Full => true,
@@ -2304,7 +2376,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                                 has_unlocking = true;
                                 break 'r2a_shops;
                             }
-                            match core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward) {
+                            match core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward, cur_st.hp, Some(&cur_st.done)) {
                                 Some(nl) if nl < prev_loss => prev_loss = nl,
                                 _ => break,
                             }
@@ -2380,7 +2452,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                             break 'r2b_shops;
                         }
                         let mut prev_loss =
-                            core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward);
+                            core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward, cur_st.hp, Some(&cur_st.done));
                         for _ in 0..2 {
                             let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
                             let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
@@ -2414,7 +2486,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                                 break 'r2b_shops;
                             }
                             let nl =
-                                core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward);
+                                core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward, cur_st.hp, Some(&cur_st.done));
                             match (nl, prev_loss) {
                                 (Some(a), Some(b)) if a < b => prev_loss = Some(a),
                                 (Some(a), None) => prev_loss = Some(a),

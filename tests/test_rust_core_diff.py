@@ -790,6 +790,133 @@ print(json.dumps(results, sort_keys=True))
         for k in ("8", "None"):
             self.assertEqual(outputs[k], ref, f"RAYON_NUM_THREADS={k} diverged from 1-thread baseline")
 
+    def test_h5_24f_mechanics_parity(self):
+        # Cover vampire_ratio, scale, trade, enemy_mutations, gated-portal relay, remote_floors & key-sell.
+        cells = {(1, x, 0) for x in range(8)} | {(2, 0, 0), (2, 1, 0), (2, 2, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 1, 0), "stat", (2, 4), "Gem"),
+            EventIR(2, (1, 2, 0), "monster", (40, 12, 4, 5, 0, False, 1, 0, 15, (0.0, 0.0, 0, 0.0, 0, 0.25)), "VampBat"),
+            EventIR(3, (1, 3, 0), "trade", ("gold", 10, 40, 2, 2, 0, ()), "TradeSage"),
+            EventIR(4, (1, 4, 0), "scale", (2, 1, 2, 1, 2, 1, 1, 1), "ScaleFairy"),
+            EventIR(5, (2, 1, 0), "monster", (60, 10, 6, 10, 0, False, 1), "BossGuard"),
+            EventIR(6, (2, 2, 0), "goal", 1, "Win"),
+        ]
+        shops = (
+            ShopIR(
+                100,
+                (1, 0, 1),
+                "QuickShop",
+                "gold",
+                ("fixed", 10, 0),
+                -1,
+                (ShopOption("Atk+4", 10, attack=4),),
+                remote=True,
+                remote_floors=frozenset({1}),
+            ),
+            ShopIR(
+                101,
+                (1, 0, 2),
+                "SellShop",
+                "gold",
+                ("fixed", -7, 0),
+                -1,
+                (ShopOption("SellY", -7, keys=((0, -1),)),),
+                remote=True,
+                remote_floors=frozenset({1}),
+            ),
+        )
+        # Portal (1, 7, 0) -> (2, 0, 0) gated by TradeSage; BossGuard mutates when VampBat dies.
+        init = IRState((1, 0, 0), 120, 6, 4, 0, 0, 0, (1, 0, 0, 0), 0, gold=10)
+        ir = StaticTowerIR(
+            "h5_24f_parity",
+            cells,
+            {(1, 7, 0): (2, 0, 0)},
+            events,
+            init,
+            (2, 2, 0),
+            (2, 2, 0),
+            shops=shops,
+            objective="reach_goal",
+            cell_prereqs={(1, 7, 0): {(1, 3, 0)}},
+            enemy_mutations={(2, 1, 0): (((1, 2, 0), (30, 8, 4, 10, 0, False, 1)),)},
+        )
+        an = TowerAnalysis(ir)
+        bridge = RustTowerBridge.from_analysis(ir, an)
+
+        vamp = events[1].value
+        for hero_hp in (50, 100, 121):
+            py_l = ir.battle_loss(vamp, 8, 4, 0, hero_hp=hero_hp)
+            rs_l = bridge.battle_loss(1, 8, 4, 0, hero_hp=hero_hp)
+            self.assertEqual(rs_l, py_l)
+
+        py_r = an.init_reach(init.done, init.at)
+        rs_r = bridge.init_reach(init.done, init.at)
+        self.assertEqual(rs_r, py_r)
+        py_cf = collect_free(ir, an, Node(init), *py_r)
+        rs_cf = bridge.collect_free(Node(init), *rs_r)
+        self.assertStateBitExact(py_cf[0].state, rs_cf[0].state, "collect_free")
+        self.assertEqual(rs_cf[1:4], py_cf[1:4])
+
+        for oidx_s, shop_i in ((0, 1), (0, 0)):
+            py_s = ir.resolve_shop(py_cf[0].state, shop_i, oidx_s, (1, 0, 0))
+            rs_s = bridge.resolve_shop(py_cf[0].state, shop_i, oidx_s, (1, 0, 0))
+            if py_s is None:
+                self.assertIsNone(rs_s)
+            else:
+                self.assertStateBitExact(py_s, rs_s, f"shop_{shop_i}")
+
+        st = py_cf[0].state
+        for idx in (1, 2, 3):
+            origin = an.pick_origin(an.init_reach(st.done, st.at)[0], idx)
+            self.assertIsNotNone(origin)
+            py_n = ir.resolve(st, idx, origin)
+            rs_n = bridge.resolve(st, idx, origin)
+            self.assertStateBitExact(py_n, rs_n, f"event_{idx}")
+            st = py_n
+            py_step = an.step_reach(st.done, st.at, *an.init_reach(st.done ^ (1 << idx), st.at), idx)
+            rs_step = bridge.step_reach_inc(st.done, st.at, *bridge.init_reach(st.done ^ (1 << idx), st.at), idx)
+            self.assertEqual(rs_step, py_step)
+
+        boss_origin = an.pick_origin(an.init_reach(st.done, st.at)[0], 4)
+        self.assertIsNotNone(boss_origin)
+        self.assertStateBitExact(
+            ir.resolve(st, 4, boss_origin),
+            bridge.resolve(st, 4, boss_origin),
+            "mutated_boss",
+        )
+
+        sol_rs, _ = solve_tower(ir, seconds=3.0, width=80)
+        self.assertIsNotNone(sol_rs)
+        fin_rs, _, min_rs = ir.verify_records(ir.unpack_route(sol_rs), require_economy=True)
+        self.assertGreaterEqual(min_rs, 1)
+        out = subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR; "
+                "from mota.static_solver import solve_tower; "
+                "cells={(1,x,0) for x in range(8)}|{(2,0,0),(2,1,0),(2,2,0),(1,0,1),(1,0,2)}; "
+                "events=[EventIR(1,(1,1,0),'stat',(2,4),'Gem'),"
+                "EventIR(2,(1,2,0),'monster',(40,12,4,5,0,False,1,0,15,(0.0,0.0,0,0.0,0,0.25)),'VampBat'),"
+                "EventIR(3,(1,3,0),'trade',('gold',10,40,2,2,0,()),'TradeSage'),"
+                "EventIR(4,(1,4,0),'scale',(2,1,2,1,2,1,1,1),'ScaleFairy'),"
+                "EventIR(5,(2,1,0),'monster',(60,10,6,10,0,False,1),'BossGuard'),"
+                "EventIR(6,(2,2,0),'goal',1,'Win')]; "
+                "shops=(ShopIR(100,(1,0,1),'QuickShop','gold',('fixed',10,0),-1,(ShopOption('Atk+4',10,attack=4),),remote=True,remote_floors=frozenset({1})),"
+                "ShopIR(101,(1,0,2),'SellShop','gold',('fixed',-7,0),-1,(ShopOption('SellY',-7,keys=((0,-1),)),),remote=True,remote_floors=frozenset({1}))); "
+                "init=IRState((1,0,0),120,6,4,0,0,0,(1,0,0,0),0,gold=10); "
+                "ir=StaticTowerIR('h5_24f_parity',cells,{(1,7,0):(2,0,0)},events,init,(2,2,0),(2,2,0),shops=shops,objective='reach_goal',cell_prereqs={(1,7,0):{(1,3,0)}},enemy_mutations={(2,1,0):(((1,2,0),(30,8,4,10,0,False,1)),)}); "
+                "sol,_=solve_tower(ir,seconds=3.0,width=80); "
+                "fin,_,m=ir.verify_records(ir.unpack_route(sol),require_economy=True); "
+                "print(fin.hp,m)",
+            ],
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+            text=True,
+        ).strip()
+        py_hp, py_min = [int(x) for x in out.split()]
+        self.assertGreaterEqual(py_min, 1)
+        self.assertEqual(fin_rs.hp, py_hp)
+
 
 if __name__ == "__main__":
     unittest.main()

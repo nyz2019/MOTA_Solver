@@ -42,7 +42,7 @@ mod py_bridge {
     type PyStateTuple<'py> = (PyStateCoreTuple<'py>, PyStateExtTuple);
 
     type PyEnemyBase = (i64, i64, i64, i64, i64, u8, f64, i64, i64, i64);
-    type PyEnemyExtra = (bool, f64, f64, u8, f64, i64);
+    type PyEnemyExtra = (bool, f64, f64, u8, f64, i64, f64);
     type PyEnemyTuple = (PyEnemyBase, PyEnemyExtra);
 
     type PyEventTuple = (
@@ -54,12 +54,13 @@ mod py_bridge {
         i64,
         u16,
         Vec<(u16, i32)>,
+        Vec<i64>,
     );
 
     type PyShopOptTuple = (Option<i64>, i64, i64, i64, i64, Vec<(u16, i32)>);
     type PyShopTuple = (u8, u8, i64, i64, i32, bool, Vec<PyShopOptTuple>);
 
-    type PyR2Scalars = (bool, bool, bool, bool, bool, bool, bool, bool, usize, u32);
+    type PyR2Scalars = (bool, bool, bool, bool, bool, bool, bool, bool, usize, u32, bool);
     type PyR2StatsA = (i64, i64, i64, (i64, i64, i64), i64, bool);
     type PyR2StatsB = (f64, f64, f64, i64, f64, i64, [i64; 3]);
     type PyR2Arrays = (
@@ -73,7 +74,18 @@ mod py_bridge {
         Vec<u8>,
     );
     type PyR2EvMasksA = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
-    type PyR2EvMasksB = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+    type PyR2EvMasksB = (
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+        Vec<u8>,
+    );
     type PyR2CutsTables = (
         Vec<Vec<u8>>,
         Vec<Vec<u8>>,
@@ -88,6 +100,7 @@ mod py_bridge {
         Vec<Vec<i64>>,
     );
     type PyMonsterTypeSpec = (PyEnemyTuple, Vec<u8>, u32, i64, Vec<i64>, bool);
+    type PyEnemyMutationsList = Vec<(usize, Vec<(usize, EnemyData)>)>;
     type PyR2MonstersGoal = (
         Vec<PyMonsterTypeSpec>,
         u32,
@@ -95,6 +108,7 @@ mod py_bridge {
         Vec<(i32, Vec<u8>)>,
         i32,
         i32,
+        Vec<(usize, Vec<(usize, PyEnemyTuple)>)>,
     );
 
     type PyHeurSpecTuple = (u8, (f64, f64, f64, f64), bool, Option<Vec<f64>>);
@@ -134,7 +148,7 @@ mod py_bridge {
     fn enemy_from_tuple(t: PyEnemyTuple) -> EnemyData {
         let (
             (hp, attack, defense, xp, first, magic_kind, magic_ratio, hits, solid_gap, gold),
-            (has_extra, break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg),
+            (has_extra, break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vampire_ratio),
         ) = t;
         let magic = match magic_kind {
             1 => MagicKind::Full,
@@ -157,6 +171,7 @@ mod py_bridge {
             counter_mode,
             purge_ratio,
             fixed_dmg,
+            vampire_ratio,
         }
     }
 
@@ -269,13 +284,21 @@ mod py_bridge {
         r2_masks_a: &PyR2EvMasksA,
         r2_masks_b: &PyR2EvMasksB,
         r2_cuts: &PyR2CutsTables,
-        r2_mg: &(Vec<(EnemyData, Vec<u8>, u32, i64, Vec<i64>, bool)>, u32, bool, Vec<(i32, Vec<u8>)>, i32, i32),
+        r2_mg: &(Vec<(EnemyData, Vec<u8>, u32, i64, Vec<i64>, bool)>, u32, bool, Vec<(i32, Vec<u8>)>, i32, i32, PyEnemyMutationsList),
     ) -> TowerCore<B> {
         let words = num_events.max(num_groups).max(1).div_ceil(64);
         let mut event_prereqs = vec![None; num_events].into_boxed_slice();
         for (idx, bs) in prereq_pairs {
             event_prereqs[*idx] = Some(B::from_le_bytes(bs, words));
         }
+        let mut enemy_mutations_vec: Vec<Box<[(usize, EnemyData)]>> =
+            vec![Box::new([]); num_events];
+        for (target_idx, muts) in &r2_mg.6 {
+            if *target_idx < num_events {
+                enemy_mutations_vec[*target_idx] = muts.clone().into_boxed_slice();
+            }
+        }
+        let enemy_mutations = enemy_mutations_vec.into_boxed_slice();
 
         let edges: Box<[B]> = edges_bytes
             .iter()
@@ -326,6 +349,7 @@ mod py_bridge {
             has_nonmonotone_traits,
             total_work,
             base_rank,
+            has_key_sell_shops,
         ) = *r2_scalars;
         let (init_attack, init_defense, init_ward, final_stats, boss_final_loss, monotone_growth) =
             *r2_stats_a;
@@ -447,6 +471,7 @@ mod py_bridge {
             has_xp_shops,
             has_gold_shops,
             has_lp_shops,
+            has_key_sell_shops,
             has_nonmonotone_traits,
             total_work,
             init_attack,
@@ -468,6 +493,7 @@ mod py_bridge {
             max_pure_hp_buy,
             events,
             event_prereqs,
+            enemy_mutations,
             growth,
             shops,
             required: B::from_le_bytes(required_bytes, words),
@@ -502,6 +528,9 @@ mod py_bridge {
             mandatory_monsters: B::from_le_bytes(&r2_masks_b.4, words),
             goal_guard_mask: B::from_le_bytes(&r2_masks_b.5, words),
             boss_mask: B::from_le_bytes(&r2_masks_b.6, words),
+            mutated_monster_mask: B::from_le_bytes(&r2_masks_b.7, words),
+            scale_mask: B::from_le_bytes(&r2_masks_b.8, words),
+            paid_trade_mask: B::from_le_bytes(&r2_masks_b.9, words),
             collect_skip_mask: B::from_le_bytes(collect_skip_bytes, words),
             free_item_mask: B::from_le_bytes(free_item_bytes, words),
             other_free_mask: B::from_le_bytes(other_free_bytes, words),
@@ -668,26 +697,47 @@ mod py_bridge {
         ) -> PyResult<Self> {
             let events: Box<[EventKindData]> = event_specs
                 .into_iter()
-                .map(|(kind_code, enemy_opt, da, dd, dw, val, slot, key_pairs)| match kind_code {
-                    0 => EventKindData::Monster(enemy_from_tuple(
-                        enemy_opt.expect("monster event requires enemy tuple"),
-                    )),
-                    1 => EventKindData::Stat { da, dd, dw },
-                    2 => EventKindData::Hp(val),
-                    3 => EventKindData::Gold(val),
-                    4 => EventKindData::Lp(val),
-                    5 => EventKindData::Toll(val),
-                    6 => EventKindData::Key(key_pairs.into_boxed_slice()),
-                    7 => EventKindData::Door(slot),
-                    8 => EventKindData::Equip {
-                        slot,
-                        ea: da,
-                        ed: dd,
-                        ew: dw,
-                    },
-                    9 => EventKindData::Goal,
-                    10 => EventKindData::Item,
-                    _ => EventKindData::Other,
+                .map(|(kind_code, enemy_opt, da, dd, dw, val, slot, key_pairs, extra_ints)| {
+                    match kind_code {
+                        0 => EventKindData::Monster(enemy_from_tuple(
+                            enemy_opt.expect("monster event requires enemy tuple"),
+                        )),
+                        1 => EventKindData::Stat { da, dd, dw },
+                        2 => EventKindData::Hp(val),
+                        3 => EventKindData::Gold(val),
+                        4 => EventKindData::Lp(val),
+                        5 => EventKindData::Toll(val),
+                        6 => EventKindData::Key(key_pairs.into_boxed_slice()),
+                        7 => EventKindData::Door(slot),
+                        8 => EventKindData::Equip {
+                            slot,
+                            ea: da,
+                            ed: dd,
+                            ew: dw,
+                        },
+                        9 => EventKindData::Goal,
+                        10 => EventKindData::Item,
+                        11 => EventKindData::Scale {
+                            hp_n: extra_ints[0],
+                            hp_d: extra_ints[1],
+                            atk_n: extra_ints[2],
+                            atk_d: extra_ints[3],
+                            def_n: extra_ints[4],
+                            def_d: extra_ints[5],
+                            ward_n: extra_ints[6],
+                            ward_d: extra_ints[7],
+                        },
+                        12 => EventKindData::Trade {
+                            currency: ShopCurrency::from_u8(extra_ints[0] as u8),
+                            cost: extra_ints[1],
+                            dh: extra_ints[2],
+                            da: extra_ints[3],
+                            dd: extra_ints[4],
+                            dw: extra_ints[5],
+                            keys: key_pairs.into_boxed_slice(),
+                        },
+                        _ => EventKindData::Other,
+                    }
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
@@ -742,6 +792,18 @@ mod py_bridge {
                 .into_iter()
                 .map(|(et, mb, tc, fl, rl, hm)| (enemy_from_tuple(et), mb, tc, fl, rl, hm))
                 .collect();
+            let muts_conv: PyEnemyMutationsList = r2_monsters_goal
+                .6
+                .into_iter()
+                .map(|(tidx, muts)| {
+                    (
+                        tidx,
+                        muts.into_iter()
+                            .map(|(trig, et)| (trig, enemy_from_tuple(et)))
+                            .collect(),
+                    )
+                })
+                .collect();
             let r2_mg = (
                 mt_conv,
                 r2_monsters_goal.1,
@@ -749,6 +811,7 @@ mod py_bridge {
                 r2_monsters_goal.3,
                 r2_monsters_goal.4,
                 r2_monsters_goal.5,
+                muts_conv,
             );
 
             let max_bits = num_events.max(num_groups).max(1);
@@ -839,14 +902,20 @@ mod py_bridge {
             }
         }
 
+        #[pyo3(signature = (event_idx, attack, defense, ward, hero_hp=0, done=None))]
         fn battle_loss(
             &self,
             event_idx: usize,
             attack: i64,
             defense: i64,
             ward: i64,
+            hero_hp: i64,
+            done: Option<&[u8]>,
         ) -> Option<i64> {
-            dispatch_engine!(self, core => core.battle_loss(event_idx, attack, defense, ward))
+            dispatch_engine!(self, core => {
+                let done_b = done.map(|bs| BitSet::from_le_bytes(bs, core.words));
+                core.battle_loss(event_idx, attack, defense, ward, hero_hp, done_b.as_ref())
+            })
         }
 
         fn init_reach<'py>(
@@ -1183,6 +1252,7 @@ mod py_bridge {
     }
 
     #[pyfunction]
+    #[pyo3(signature = (enemy, attack, defense, ward, use_ward, difficulty_code, hero_hp=0))]
     fn battle_loss_direct(
         enemy: PyEnemyTuple,
         attack: i64,
@@ -1190,6 +1260,7 @@ mod py_bridge {
         ward: i64,
         use_ward: bool,
         difficulty_code: u8,
+        hero_hp: i64,
     ) -> Option<i64> {
         let ed = enemy_from_tuple(enemy);
         combat::battle_loss_enemy(
@@ -1199,6 +1270,7 @@ mod py_bridge {
             ward,
             use_ward,
             Difficulty::from_u8(difficulty_code),
+            hero_hp,
         )
     }
 
@@ -1263,9 +1335,10 @@ mod tests {
             counter_mode: 0,
             purge_ratio: 0.0,
             fixed_dmg: 0,
+            vampire_ratio: 0.0,
         };
         assert_eq!(
-            battle_loss_enemy(&e0, 10, 0, 0, true, Difficulty::Hard),
+            battle_loss_enemy(&e0, 10, 0, 0, true, Difficulty::Hard, 0),
             Some(0)
         );
 
@@ -1285,8 +1358,9 @@ mod tests {
             counter_mode: 0,
             purge_ratio: 0.0,
             fixed_dmg: 0,
+            vampire_ratio: 0.0,
         };
-        let loss = battle_loss_enemy(&e_big, 1_000_000_000, 100, 50, true, Difficulty::Hard);
+        let loss = battle_loss_enemy(&e_big, 1_000_000_000, 100, 50, true, Difficulty::Hard, 0);
         assert!(loss.is_some());
     }
 

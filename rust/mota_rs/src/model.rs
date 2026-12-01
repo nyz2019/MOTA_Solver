@@ -42,6 +42,7 @@ pub struct EnemyData {
     pub counter_mode: u8,
     pub purge_ratio: f64,
     pub fixed_dmg: i64,
+    pub vampire_ratio: f64,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -55,6 +56,8 @@ pub enum EventKindData {
     Key(Box<[(u16, i32)]>),
     Door(u16),
     Equip { slot: u16, ea: i64, ed: i64, ew: i64 },
+    Scale { hp_n: i64, hp_d: i64, atk_n: i64, atk_d: i64, def_n: i64, def_d: i64, ward_n: i64, ward_d: i64 },
+    Trade { currency: ShopCurrency, cost: i64, dh: i64, da: i64, dd: i64, dw: i64, keys: Box<[(u16, i32)]> },
     Goal,
     Item,
     Other,
@@ -367,6 +370,7 @@ pub struct TowerCore<B: BitSet> {
     pub has_xp_shops: bool,
     pub has_gold_shops: bool,
     pub has_lp_shops: bool,
+    pub has_key_sell_shops: bool,
     pub has_nonmonotone_traits: bool,
     pub total_work: usize,
     pub init_attack: i64,
@@ -389,6 +393,7 @@ pub struct TowerCore<B: BitSet> {
 
     pub events: Box<[EventKindData]>,
     pub event_prereqs: Box<[Option<B>]>,
+    pub enemy_mutations: Box<[Box<[(usize, EnemyData)]>]>,
     pub growth: Box<[(i64, i64, i64, i64)]>,
     pub shops: Box<[ShopData]>,
 
@@ -426,6 +431,9 @@ pub struct TowerCore<B: BitSet> {
     pub mandatory_monsters: B,
     pub goal_guard_mask: B,
     pub boss_mask: B,
+    pub mutated_monster_mask: B,
+    pub scale_mask: B,
+    pub paid_trade_mask: B,
     pub collect_skip_mask: B,
     pub free_item_mask: B,
     pub other_free_mask: B,
@@ -683,10 +691,26 @@ impl<B: BitSet> TowerCore<B> {
     }
 
     #[inline]
+    pub fn effective_enemy<'a>(&'a self, index: usize, done: &B) -> Option<&'a EnemyData> {
+        let mut cur = match &self.events[index] {
+            EventKindData::Monster(e) => e,
+            _ => return None,
+        };
+        if let Some(muts) = self.enemy_mutations.get(index) {
+            for (trig_idx, mutated) in muts.iter() {
+                if done.test(*trig_idx) {
+                    cur = mutated;
+                }
+            }
+        }
+        Some(cur)
+    }
+
+    #[inline]
     pub fn boss_loss_at_stats(&self, atk: i64, def: i64, ward: i64) -> Option<i64> {
         if let Some(bi) = self.boss_index {
             if let EventKindData::Monster(enemy) = &self.events[bi] {
-                return battle_loss_enemy(enemy, atk, def, ward, self.use_ward, self.difficulty);
+                return battle_loss_enemy(enemy, atk, def, ward, self.use_ward, self.difficulty, 0);
             }
         }
         None
