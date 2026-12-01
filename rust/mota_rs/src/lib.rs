@@ -1,17 +1,22 @@
 pub mod bitset;
 pub mod collect;
 pub mod combat;
+pub mod heuristic;
 pub mod model;
 pub mod reach;
+pub mod search;
 
 #[cfg(feature = "python")]
 mod py_bridge {
     use crate::bitset::{BitSet, DynBits, FixedBits};
     use crate::combat;
+    use crate::heuristic::{HeuristicRuntime, HeuristicSpec};
     use crate::model::{
-        Difficulty, EnemyData, EventKindData, KeyArray, MagicKind, ShopCountArray, ShopCurrency,
-        ShopData, ShopOptionData, ShopPricing, StateCore, TowerCore, TowerEngine,
+        ChunkSumTable, Difficulty, EnemyData, EventKindData, KeyArray, MagicKind, MonsterTypeData,
+        ShopCountArray, ShopCurrency, ShopData, ShopOptionData, ShopPricing, StateCore,
+        TowerCore, TowerEngine,
     };
+    use crate::search::{bucketed_beam_search, SearchConfig, SearchDiag};
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
     use pyo3::types::PyBytes;
@@ -40,7 +45,6 @@ mod py_bridge {
     type PyEnemyExtra = (bool, f64, f64, u8, f64, i64);
     type PyEnemyTuple = (PyEnemyBase, PyEnemyExtra);
 
-    // (kind_code, enemy, da, dd, dw, val, slot, key_pairs)
     type PyEventTuple = (
         u8,
         Option<PyEnemyTuple>,
@@ -52,10 +56,78 @@ mod py_bridge {
         Vec<(u16, i32)>,
     );
 
-    // (cost, hp, attack, defense, ward, keys)
     type PyShopOptTuple = (Option<i64>, i64, i64, i64, i64, Vec<(u16, i32)>);
-    // (currency, pricing_kind, p1, p2, counter_id, remote, options)
     type PyShopTuple = (u8, u8, i64, i64, i32, bool, Vec<PyShopOptTuple>);
+
+    type PyR2Scalars = (bool, bool, bool, bool, bool, bool, bool, bool, usize, u32);
+    type PyR2StatsA = (i64, i64, i64, (i64, i64, i64), i64, bool);
+    type PyR2StatsB = (f64, f64, f64, i64, f64, i64, [i64; 3]);
+    type PyR2Arrays = (
+        Vec<i32>,
+        Vec<u32>,
+        Vec<(i64, i64, i64)>,
+        Vec<Vec<u32>>,
+        Vec<Vec<u16>>,
+        Vec<Vec<u8>>,
+        Vec<Vec<(usize, u32)>>,
+        Vec<u8>,
+    );
+    type PyR2EvMasksA = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+    type PyR2EvMasksB = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
+    type PyR2CutsTables = (
+        Vec<Vec<u8>>,
+        Vec<Vec<u8>>,
+        Vec<Vec<u8>>,
+        Vec<Vec<Vec<u8>>>,
+        Vec<bool>,
+        Vec<usize>,
+        Vec<usize>,
+        Vec<i64>,
+        Vec<i64>,
+        Vec<i64>,
+        Vec<Vec<i64>>,
+    );
+    type PyMonsterTypeSpec = (PyEnemyTuple, Vec<u8>, u32, i64, Vec<i64>, bool);
+    type PyR2MonstersGoal = (
+        Vec<PyMonsterTypeSpec>,
+        u32,
+        bool,
+        Vec<(i32, Vec<u8>)>,
+        i32,
+        i32,
+    );
+
+    type PyHeurSpecTuple = (u8, (f64, f64, f64, f64), bool, Option<Vec<f64>>);
+    type PySearchOptsTuple = (
+        usize,       // width
+        u32,         // extra_doors
+        bool,        // enable_macros
+        bool,        // stop_on_first
+        bool,        // lazy_hp
+        bool,        // allow_hp_buys
+        f64,         // goal_progress_bonus
+        Option<i64>, // hp_bound_gt
+        Option<f64>, // deadline_secs
+    );
+    type PySearchMasksTuple = (
+        Vec<u8>,         // allowed_door_mask
+        Vec<u8>,         // extra_door_mask
+        Option<Vec<u8>>, // allowed_event_mask
+        Option<Vec<u8>>, // target_done
+        Option<Vec<u8>>, // target_comp
+        Vec<u8>,         // unreachable_hp
+    );
+    type PySearchReturn = (
+        Option<Vec<(u8, u32, u32)>>, // sol_actions
+        Option<i64>,                 // sol_hp
+        Option<Vec<(u8, u32, u32)>>, // near_actions
+        Option<i64>,                 // near_hp
+        u64,                         // expanded
+        Vec<u64>,                    // diag scalars (24 fields)
+        Vec<u64>,                    // bucket_nodes_expanded
+        Vec<u64>,                    // bucket_beam_dropped
+        Vec<u64>,                    // pareto_group_sizes (6)
+    );
 
     fn enemy_from_tuple(t: PyEnemyTuple) -> EnemyData {
         let (
@@ -84,6 +156,71 @@ mod py_bridge {
             purge_ratio,
             fixed_dmg,
         }
+    }
+
+    fn parse_heur_spec(spec: PyHeurSpecTuple) -> HeuristicSpec {
+        let (kind, (f0, f1, f2, f3), b0, opt_pen) = spec;
+        match kind {
+            0 => HeuristicSpec::Dynamic {
+                gamma: f0,
+                key_scale: f1,
+                dyn_sort: b0,
+                opt_door_penalty: opt_pen,
+                gold_discount: f2,
+                atk_pref: f3,
+            },
+            1 => HeuristicSpec::ShopExchange {
+                atk_mult: f0,
+                def_mult: f1,
+                key_cost_scale: f2,
+                gold_mult: f3,
+            },
+            2 => HeuristicSpec::SmoothStat {
+                atk_mult: f0,
+                def_mult: f1,
+                ward_mult: f2,
+                key_weight: f3,
+            },
+            _ => HeuristicSpec::HpOnly,
+        }
+    }
+
+    fn encode_diag(d: &SearchDiag) -> (Vec<u64>, Vec<u64>, Vec<u64>, Vec<u64>) {
+        let scalars = vec![
+            d.max_bucket_progress as u64,
+            d.buckets_visited,
+            d.nodes_expanded,
+            d.beam_truncated_count,
+            d.beam_dropped,
+            d.shop_expansions,
+            d.shop_gold_expansions,
+            d.shop_xp_expansions,
+            d.shop_lp_expansions,
+            d.shop_candidates_generated,
+            d.shop_candidates_pruned,
+            d.shop_options_pruned,
+            d.shop_beam_ns,
+            d.shop_buys,
+            d.shop_rescue_calls,
+            d.shop_cashout_calls,
+            d.shop_cashout_pops,
+            d.currency_pareto_dropped,
+            d.dominated_pruned,
+            d.key_feasibility_pruned,
+            d.hp_bound_pruned,
+            d.dead_end_pruned,
+            d.no_unlocking,
+            d.unbreakable,
+            d.lethal_loss,
+            d.boss_blocked,
+            d.deadline_hit,
+        ];
+        (
+            scalars,
+            d.bucket_nodes_expanded.clone(),
+            d.bucket_beam_dropped.clone(),
+            d.pareto_group_sizes.to_vec(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -123,6 +260,14 @@ mod py_bridge {
         free_item_bytes: &[u8],
         other_free_bytes: &[u8],
         monster_group_specs: &[(EnemyData, Vec<u8>)],
+        r2_scalars: &PyR2Scalars,
+        r2_stats_a: &PyR2StatsA,
+        r2_stats_b: &PyR2StatsB,
+        r2_arrays: &PyR2Arrays,
+        r2_masks_a: &PyR2EvMasksA,
+        r2_masks_b: &PyR2EvMasksB,
+        r2_cuts: &PyR2CutsTables,
+        r2_mg: &(Vec<(EnemyData, Vec<u8>, u32, i64, Vec<i64>, bool)>, u32, bool, Vec<(i32, Vec<u8>)>, i32, i32),
     ) -> TowerCore<B> {
         let words = num_events.max(num_groups).max(1).div_ceil(64);
         let mut event_prereqs = vec![None; num_events].into_boxed_slice();
@@ -168,6 +313,115 @@ mod py_bridge {
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
+        let (
+            is_full_clear,
+            relaxed_keys,
+            has_shops,
+            has_tolls,
+            has_xp_shops,
+            has_gold_shops,
+            has_lp_shops,
+            has_nonmonotone_traits,
+            total_work,
+            base_rank,
+        ) = *r2_scalars;
+        let (init_attack, init_defense, init_ward, final_stats, boss_final_loss, monotone_growth) =
+            *r2_stats_a;
+        let (
+            best_hp_per_gold,
+            best_hp_per_xp,
+            best_hp_per_lp,
+            max_toll,
+            def_scale,
+            max_pure_hp_buy,
+            min_shop_cost,
+        ) = *r2_stats_b;
+
+        let group_contacts_list = r2_arrays
+            .3
+            .iter()
+            .map(|v| v.clone().into_boxed_slice())
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let group_shops = r2_arrays
+            .4
+            .iter()
+            .map(|v| v.clone().into_boxed_slice())
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let shop_vis_mask = r2_arrays
+            .5
+            .iter()
+            .map(|b| B::from_le_bytes(b, words))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let shop_adj_origins = r2_arrays
+            .6
+            .iter()
+            .map(|v| v.clone().into_boxed_slice())
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+
+        let doors_by_color = r2_cuts
+            .0
+            .iter()
+            .map(|b| B::from_le_bytes(b, words))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let mandatory_by_color = r2_cuts
+            .1
+            .iter()
+            .map(|b| B::from_le_bytes(b, words))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let opt_door_masks = r2_cuts
+            .2
+            .iter()
+            .map(|b| B::from_le_bytes(b, words))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let disjoint_cuts = r2_cuts
+            .3
+            .iter()
+            .map(|list| {
+                list.iter()
+                    .map(|b| B::from_le_bytes(b, words))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice()
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+
+        let hp_sum = ChunkSumTable::from_values(&r2_cuts.7);
+        let xp_sum = ChunkSumTable::from_values(&r2_cuts.8);
+        let loss_sum = ChunkSumTable::from_values(&r2_cuts.9);
+        let key_sums = r2_cuts
+            .10
+            .iter()
+            .map(|vals| ChunkSumTable::from_values(vals))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+
+        let monster_types = r2_mg
+            .0
+            .iter()
+            .map(|(ed, mb, tc, fl, rl, hm)| MonsterTypeData {
+                enemy: *ed,
+                mask: B::from_le_bytes(mb, words),
+                total_count: *tc,
+                final_loss: *fl,
+                rank_losses: rl.clone().into_boxed_slice(),
+                has_mandatory: *hm,
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let goal_dist_tiers = r2_mg
+            .3
+            .iter()
+            .map(|(d, mb)| (*d, B::from_le_bytes(mb, words)))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+
         TowerCore {
             num_events,
             num_groups,
@@ -184,6 +438,32 @@ mod py_bridge {
             has_complex_blocked,
             boss_index,
             exit_cell,
+            is_full_clear,
+            relaxed_keys,
+            has_shops,
+            has_tolls,
+            has_xp_shops,
+            has_gold_shops,
+            has_lp_shops,
+            has_nonmonotone_traits,
+            total_work,
+            init_attack,
+            init_defense,
+            init_ward,
+            init_keys: r2_arrays.0.clone().into_boxed_slice(),
+            init_shop_counts: r2_arrays.1.clone().into_boxed_slice(),
+            final_stats,
+            boss_final_loss,
+            monotone_growth,
+            rank_caps: r2_arrays.2.clone().into_boxed_slice(),
+            base_rank,
+            best_hp_per_gold,
+            best_hp_per_xp,
+            best_hp_per_lp,
+            max_toll,
+            def_scale,
+            min_shop_cost,
+            max_pure_hp_buy,
             events,
             event_prereqs,
             growth,
@@ -192,6 +472,7 @@ mod py_bridge {
             sentries: B::from_le_bytes(sentries_bytes, words),
             edges,
             group_contact_mask,
+            group_contacts_list,
             event_group,
             event_block_bit,
             single_blockers,
@@ -199,13 +480,47 @@ mod py_bridge {
             gate_grp,
             cell_to_group,
             adj_origins,
+            shop_vis_mask,
+            all_shop_vis_mask: B::from_le_bytes(&r2_arrays.7, words),
+            shop_adj_origins,
+            group_shops,
             asym_src_mask: B::from_le_bytes(asym_src_bytes, words),
             perm_src_mask: B::from_le_bytes(perm_src_bytes, words),
             asym_reqs,
+            monster_mask: B::from_le_bytes(&r2_masks_a.0, words),
+            req_monster_mask: B::from_le_bytes(&r2_masks_a.1, words),
+            gem_mask: B::from_le_bytes(&r2_masks_a.2, words),
+            hp_mask: B::from_le_bytes(&r2_masks_a.3, words),
+            key_mask: B::from_le_bytes(&r2_masks_a.4, words),
+            door_mask: B::from_le_bytes(&r2_masks_a.5, words),
+            toll_mask: B::from_le_bytes(&r2_masks_b.0, words),
+            item_mask: B::from_le_bytes(&r2_masks_b.1, words),
+            work_mask: B::from_le_bytes(&r2_masks_b.2, words),
+            prereq_sources: B::from_le_bytes(&r2_masks_b.3, words),
+            mandatory_monsters: B::from_le_bytes(&r2_masks_b.4, words),
+            goal_guard_mask: B::from_le_bytes(&r2_masks_b.5, words),
+            boss_mask: B::from_le_bytes(&r2_masks_b.6, words),
             collect_skip_mask: B::from_le_bytes(collect_skip_bytes, words),
             free_item_mask: B::from_le_bytes(free_item_bytes, words),
             other_free_mask: B::from_le_bytes(other_free_bytes, words),
+            doors_by_color,
+            mandatory_by_color,
+            opt_door_masks,
+            disjoint_cuts,
+            buyable_key_colors: r2_cuts.4.clone().into_boxed_slice(),
+            check_key_colors: r2_cuts.5.clone().into_boxed_slice(),
+            unbuyable_scarce_keys: r2_cuts.6.clone().into_boxed_slice(),
+            hp_sum,
+            xp_sum,
+            loss_sum,
+            key_sums,
             monster_groups,
+            monster_types,
+            req_monster_total: r2_mg.1,
+            boss_is_monster: r2_mg.2,
+            goal_dist_tiers,
+            goal_d0: r2_mg.4,
+            goal_fallback_d: r2_mg.5,
         }
     }
 
@@ -340,66 +655,70 @@ mod py_bridge {
             free_item_bytes: Vec<u8>,
             other_free_bytes: Vec<u8>,
             monster_group_specs: Vec<(PyEnemyTuple, Vec<u8>)>,
+            r2_scalars: PyR2Scalars,
+            r2_stats_a: PyR2StatsA,
+            r2_stats_b: PyR2StatsB,
+            r2_arrays: PyR2Arrays,
+            r2_masks_a: PyR2EvMasksA,
+            r2_masks_b: PyR2EvMasksB,
+            r2_cuts: PyR2CutsTables,
+            r2_monsters_goal: PyR2MonstersGoal,
         ) -> PyResult<Self> {
             let events: Box<[EventKindData]> = event_specs
                 .into_iter()
-                .map(|(kind_code, enemy_opt, da, dd, dw, val, slot, key_pairs)| {
-                    match kind_code {
-                        0 => EventKindData::Monster(enemy_from_tuple(
-                            enemy_opt.expect("monster event requires enemy tuple"),
-                        )),
-                        1 => EventKindData::Stat { da, dd, dw },
-                        2 => EventKindData::Hp(val),
-                        3 => EventKindData::Gold(val),
-                        4 => EventKindData::Lp(val),
-                        5 => EventKindData::Toll(val),
-                        6 => EventKindData::Key(key_pairs.into_boxed_slice()),
-                        7 => EventKindData::Door(slot),
-                        8 => EventKindData::Equip {
-                            slot,
-                            ea: da,
-                            ed: dd,
-                            ew: dw,
-                        },
-                        9 => EventKindData::Goal,
-                        10 => EventKindData::Item,
-                        _ => EventKindData::Other,
-                    }
+                .map(|(kind_code, enemy_opt, da, dd, dw, val, slot, key_pairs)| match kind_code {
+                    0 => EventKindData::Monster(enemy_from_tuple(
+                        enemy_opt.expect("monster event requires enemy tuple"),
+                    )),
+                    1 => EventKindData::Stat { da, dd, dw },
+                    2 => EventKindData::Hp(val),
+                    3 => EventKindData::Gold(val),
+                    4 => EventKindData::Lp(val),
+                    5 => EventKindData::Toll(val),
+                    6 => EventKindData::Key(key_pairs.into_boxed_slice()),
+                    7 => EventKindData::Door(slot),
+                    8 => EventKindData::Equip {
+                        slot,
+                        ea: da,
+                        ed: dd,
+                        ew: dw,
+                    },
+                    9 => EventKindData::Goal,
+                    10 => EventKindData::Item,
+                    _ => EventKindData::Other,
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
 
             let shops: Box<[ShopData]> = shop_specs
                 .into_iter()
-                .map(
-                    |(currency, pricing_kind, p1, p2, counter_id, remote, opts)| {
-                        let pricing = match pricing_kind {
-                            1 => ShopPricing::Linear(p1, p2),
-                            2 => ShopPricing::Quadratic(p1, p2),
-                            3 => ShopPricing::Square(p1),
-                            _ => ShopPricing::Fixed,
-                        };
-                        let options = opts
-                            .into_iter()
-                            .map(|(cost, hp, attack, defense, ward, keys)| ShopOptionData {
-                                cost,
-                                hp,
-                                attack,
-                                defense,
-                                ward,
-                                keys: keys.into_boxed_slice(),
-                            })
-                            .collect::<Vec<_>>()
-                            .into_boxed_slice();
-                        ShopData {
-                            currency: ShopCurrency::from_u8(currency),
-                            pricing,
-                            counter_id,
-                            remote,
-                            options,
-                        }
-                    },
-                )
+                .map(|(currency, pricing_kind, p1, p2, counter_id, remote, opts)| {
+                    let pricing = match pricing_kind {
+                        1 => ShopPricing::Linear(p1, p2),
+                        2 => ShopPricing::Quadratic(p1, p2),
+                        3 => ShopPricing::Square(p1),
+                        _ => ShopPricing::Fixed,
+                    };
+                    let options = opts
+                        .into_iter()
+                        .map(|(cost, hp, attack, defense, ward, keys)| ShopOptionData {
+                            cost,
+                            hp,
+                            attack,
+                            defense,
+                            ward,
+                            keys: keys.into_boxed_slice(),
+                        })
+                        .collect::<Vec<_>>()
+                        .into_boxed_slice();
+                    ShopData {
+                        currency: ShopCurrency::from_u8(currency),
+                        pricing,
+                        counter_id,
+                        remote,
+                        options,
+                    }
+                })
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
 
@@ -415,6 +734,20 @@ mod py_bridge {
                 .into_iter()
                 .map(|(e, b)| (enemy_from_tuple(e), b))
                 .collect();
+
+            let mt_conv: Vec<(EnemyData, Vec<u8>, u32, i64, Vec<i64>, bool)> = r2_monsters_goal
+                .0
+                .into_iter()
+                .map(|(et, mb, tc, fl, rl, hm)| (enemy_from_tuple(et), mb, tc, fl, rl, hm))
+                .collect();
+            let r2_mg = (
+                mt_conv,
+                r2_monsters_goal.1,
+                r2_monsters_goal.2,
+                r2_monsters_goal.3,
+                r2_monsters_goal.4,
+                r2_monsters_goal.5,
+            );
 
             let max_bits = num_events.max(num_groups).max(1);
             let diff = Difficulty::from_u8(difficulty_code);
@@ -457,6 +790,14 @@ mod py_bridge {
                         &free_item_bytes,
                         &other_free_bytes,
                         &mg_specs,
+                        &r2_scalars,
+                        &r2_stats_a,
+                        &r2_stats_b,
+                        &r2_arrays,
+                        &r2_masks_a,
+                        &r2_masks_b,
+                        &r2_cuts,
+                        &r2_mg,
                     )
                 };
             }
@@ -659,6 +1000,105 @@ mod py_bridge {
         }
 
         #[allow(clippy::too_many_arguments)]
+        fn eval_heuristic(
+            &self,
+            at_cell: u32,
+            hp: i64,
+            attack: i64,
+            defense: i64,
+            ward: i64,
+            xp: i64,
+            rank: u32,
+            keys: Vec<i32>,
+            done: &[u8],
+            gold: i64,
+            shop_counts: Vec<u32>,
+            lp: i64,
+            equips: Vec<(i64, i64, i64)>,
+            spares: Option<Vec<i32>>,
+            heur_spec: PyHeurSpecTuple,
+        ) -> f64 {
+            let hs = parse_heur_spec(heur_spec);
+            dispatch_engine!(self, core => {
+                let st = make_state(core, at_cell, hp, attack, defense, ward, xp, rank, &keys, done, gold, &shop_counts, lp, &equips);
+                let mut rt = HeuristicRuntime::from_spec(core, &hs);
+                let sp_arr = spares.map(|sv| KeyArray::from_slice(&sv, core.num_keys));
+                rt.score(core, &st, sp_arr.as_ref())
+            })
+        }
+
+        #[allow(clippy::too_many_arguments)]
+        fn bucketed_beam_search(
+            &self,
+            py: Python<'_>,
+            at_cell: u32,
+            hp: i64,
+            attack: i64,
+            defense: i64,
+            ward: i64,
+            xp: i64,
+            rank: u32,
+            keys: Vec<i32>,
+            done: &[u8],
+            gold: i64,
+            shop_counts: Vec<u32>,
+            lp: i64,
+            equips: Vec<(i64, i64, i64)>,
+            opts: PySearchOptsTuple,
+            masks: PySearchMasksTuple,
+            heur_spec: PyHeurSpecTuple,
+        ) -> PySearchReturn {
+            let hs = parse_heur_spec(heur_spec);
+            let (width, extra_doors, enable_macros, stop_on_first, lazy_hp, allow_hp_buys, goal_progress_bonus, hp_bound_gt, deadline_secs) = opts;
+            let (adm_b, edm_b, aem_b, td_b, tc_b, uhp_b) = masks;
+
+            macro_rules! run_tier {
+                ($core:expr) => {{
+                    let st = make_state($core, at_cell, hp, attack, defense, ward, xp, rank, &keys, done, gold, &shop_counts, lp, &equips);
+                    let cfg = SearchConfig {
+                        width,
+                        allowed_door_mask: BitSet::from_le_bytes(&adm_b, $core.words),
+                        extra_door_mask: BitSet::from_le_bytes(&edm_b, $core.words),
+                        extra_doors,
+                        allowed_event_mask: aem_b.map(|b| BitSet::from_le_bytes(&b, $core.words)),
+                        target_done: td_b.map(|b| BitSet::from_le_bytes(&b, $core.words)),
+                        target_comp: tc_b.map(|b| BitSet::from_le_bytes(&b, $core.words)),
+                        enable_macros,
+                        stop_on_first,
+                        lazy_hp,
+                        allow_hp_buys,
+                        goal_progress_bonus,
+                        hp_bound_gt,
+                        deadline_secs,
+                        heur_spec: hs,
+                    };
+                    let uhp = BitSet::from_le_bytes(&uhp_b, $core.words);
+                    let res = py.detach(|| bucketed_beam_search($core, st, &uhp, &cfg));
+                    let (ds, dbe, dbd, dpg) = encode_diag(&res.diag);
+                    (
+                        res.sol_actions,
+                        res.sol_hp,
+                        res.near_actions,
+                        res.near_hp,
+                        res.expanded,
+                        ds,
+                        dbe,
+                        dbd,
+                        dpg,
+                    )
+                }};
+            }
+
+            match &self.engine {
+                TowerEngine::B256(core) => run_tier!(core),
+                TowerEngine::B512(core) => run_tier!(core),
+                TowerEngine::B1024(core) => run_tier!(core),
+                TowerEngine::B2048(core) => run_tier!(core),
+                TowerEngine::BDyn(core) => run_tier!(core),
+            }
+        }
+
+        #[allow(clippy::too_many_arguments)]
         fn bench_trajectory(
             &self,
             py: Python<'_>,
@@ -759,9 +1199,10 @@ mod tests {
     use super::bitset::{BitSet, DynBits, FixedBits};
     use super::combat::battle_loss_enemy;
     use super::model::{
-        Difficulty, EnemyData, MagicKind, ShopCountArray, ShopCurrency, ShopData, ShopOptionData,
-        ShopPricing,
+        ChunkSumTable, Difficulty, EnemyData, MagicKind, ShopCountArray, ShopCurrency, ShopData,
+        ShopOptionData, ShopPricing,
     };
+    use super::search::TraceNode;
 
     #[test]
     fn test_bitset_tiers_cross_boundaries() {
@@ -855,5 +1296,27 @@ mod tests {
         assert_eq!(sh.price(0, &sc), 40);
         sc.inc(0, 1);
         assert_eq!(sh.price(0, &sc), 80);
+    }
+
+    #[test]
+    fn test_chunk_sum_table_and_trace_node() {
+        let vals = vec![10, 20, 0, 5, 0, 0, 0, 0, 100, 300];
+        let tbl = ChunkSumTable::from_values(&vals);
+        assert_eq!(tbl.total, 435);
+        let mut done = FixedBits::<4>::zero(4);
+        assert_eq!(tbl.remaining(&done), 435);
+        done.set(0);
+        done.set(9);
+        assert_eq!(tbl.remaining(&done), 125);
+        let mut extra = FixedBits::<4>::zero(4);
+        extra.set(1);
+        assert_eq!(tbl.remaining_or(&done, &extra), 105);
+
+        let mut traces = vec![TraceNode::root()];
+        traces.push(TraceNode::event(0, 12));
+        traces.push(TraceNode::shop(1, 2, 3));
+        traces.push(TraceNode::event(2, 44));
+        let path = TraceNode::decode_path(&traces, 3);
+        assert_eq!(path, vec![(0, 12, 0), (1, 2, 3), (0, 44, 0)]);
     }
 }

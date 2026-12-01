@@ -1,0 +1,2925 @@
+use crate::bitset::BitSet;
+use crate::heuristic::{HeuristicRuntime, HeuristicSpec};
+use crate::model::{EventKindData, KeyArray, ShopCountArray, ShopCurrency, StateCore, TowerCore};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::time::{Duration, Instant};
+
+const _: () = {
+    // Compile-time check that TraceNode stays 8 bytes.
+    assert!(std::mem::size_of::<TraceNode>() == 8);
+};
+
+#[derive(Clone, Copy, Debug)]
+pub struct TraceNode {
+    pub parent: u32,
+    pub action_packed: u32, // u32::MAX = root; bit31=0 => event idx; bit31=1 => shop (si<<16)|oi
+}
+
+impl TraceNode {
+    #[inline]
+    pub fn root() -> Self {
+        Self {
+            parent: u32::MAX,
+            action_packed: u32::MAX,
+        }
+    }
+
+    #[inline]
+    pub fn event(parent: u32, idx: usize) -> Self {
+        Self {
+            parent,
+            action_packed: idx as u32,
+        }
+    }
+
+    #[inline]
+    pub fn shop(parent: u32, shop_idx: usize, opt_idx: usize) -> Self {
+        Self {
+            parent,
+            action_packed: (1u32 << 31) | (((shop_idx as u32) & 0x7fff) << 16) | ((opt_idx as u32) & 0xffff),
+        }
+    }
+
+    #[inline]
+    pub fn decode_path(nodes: &[TraceNode], mut id: u32) -> Vec<(u8, u32, u32)> {
+        let mut out = Vec::new();
+        while id != u32::MAX {
+            let n = nodes[id as usize];
+            if n.action_packed != u32::MAX {
+                if (n.action_packed >> 31) == 0 {
+                    out.push((0, n.action_packed, 0));
+                } else {
+                    let si = (n.action_packed >> 16) & 0x7fff;
+                    let oi = n.action_packed & 0xffff;
+                    out.push((1, si, oi));
+                }
+            }
+            id = n.parent;
+        }
+        out.reverse();
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SearchDiag {
+    pub bucket_nodes_expanded: Vec<u64>,
+    pub bucket_beam_dropped: Vec<u64>,
+    pub pareto_group_sizes: [u64; 6],
+    pub max_bucket_progress: usize,
+    pub buckets_visited: u64,
+    pub nodes_expanded: u64,
+    pub beam_truncated_count: u64,
+    pub beam_dropped: u64,
+    pub shop_expansions: u64,
+    pub shop_gold_expansions: u64,
+    pub shop_xp_expansions: u64,
+    pub shop_lp_expansions: u64,
+    pub shop_candidates_generated: u64,
+    pub shop_candidates_pruned: u64,
+    pub shop_options_pruned: u64,
+    pub shop_beam_ns: u64,
+    pub shop_buys: u64,
+    pub shop_rescue_calls: u64,
+    pub shop_cashout_calls: u64,
+    pub shop_cashout_pops: u64,
+    pub currency_pareto_dropped: u64,
+    pub dominated_pruned: u64,
+    pub key_feasibility_pruned: u64,
+    pub hp_bound_pruned: u64,
+    pub dead_end_pruned: u64,
+    pub no_unlocking: u64,
+    pub unbreakable: u64,
+    pub lethal_loss: u64,
+    pub boss_blocked: u64,
+    pub deadline_hit: u64,
+}
+
+impl SearchDiag {
+    fn ensure_bucket(&mut self, b: usize) {
+        if b >= self.bucket_nodes_expanded.len() {
+            let nl = b + 1;
+            self.bucket_nodes_expanded.resize(nl, 0);
+            self.bucket_beam_dropped.resize(nl, 0);
+        }
+    }
+}
+
+pub struct SearchConfig<B: BitSet> {
+    pub width: usize,
+    pub allowed_door_mask: B,
+    pub extra_door_mask: B,
+    pub extra_doors: u32,
+    pub allowed_event_mask: Option<B>,
+    pub target_done: Option<B>,
+    pub target_comp: Option<B>,
+    pub enable_macros: bool,
+    pub stop_on_first: bool,
+    pub lazy_hp: bool,
+    pub allow_hp_buys: bool,
+    pub goal_progress_bonus: f64,
+    pub hp_bound_gt: Option<i64>,
+    pub deadline_secs: Option<f64>,
+    pub heur_spec: HeuristicSpec,
+}
+
+pub struct SearchOutcome<B: BitSet> {
+    pub sol_actions: Option<Vec<(u8, u32, u32)>>,
+    pub sol_hp: Option<i64>,
+    pub near_actions: Option<Vec<(u8, u32, u32)>>,
+    pub near_hp: Option<i64>,
+    pub near_state: Option<StateCore<B>>,
+    pub expanded: u64,
+    pub diag: SearchDiag,
+}
+
+#[derive(Clone)]
+struct BeamEntry<B: BitSet> {
+    trace_id: u32,
+    seq_id: u64,
+    state: StateCore<B>,
+    vis: B,
+    rc: B,
+    blk: B,
+    spares: KeyArray,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ParetoKey<B: BitSet> {
+    done: B,
+    vis: B,
+    attack: i64,
+    defense: i64,
+    ward: i64,
+    keys: KeyArray,
+    shop_counts: ShopCountArray,
+    rank_key: u32,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum BeamSig<B: BitSet> {
+    Plain(i32, B),
+    Shop(i32, B, i8, bool, u8),
+}
+
+struct CashoutNode<B: BitSet> {
+    score: f64,
+    uid: u64,
+    last_pair_idx: isize,
+    state: StateCore<B>,
+    trace_id: u32,
+}
+
+impl<B: BitSet> PartialEq for CashoutNode<B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.uid == other.uid && self.score.total_cmp(&other.score) == Ordering::Equal
+    }
+}
+impl<B: BitSet> Eq for CashoutNode<B> {}
+impl<B: BitSet> PartialOrd for CashoutNode<B> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl<B: BitSet> Ord for CashoutNode<B> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Max score pops first; tie-break by smallest uid (matching Python min-heap (-score, uid)).
+        self.score
+            .total_cmp(&other.score)
+            .then_with(|| other.uid.cmp(&self.uid))
+    }
+}
+
+#[inline]
+fn push_trace_chain<B: BitSet>(
+    traces: &mut Vec<TraceNode>,
+    mut parent: u32,
+    core: &TowerCore<B>,
+    state: StateCore<B>,
+    vis: B,
+    rc: B,
+    blk: B,
+    allowed_mask: Option<&B>,
+) -> (u32, StateCore<B>, B, B, B) {
+    let (ns, nv, nrc, nblk, taken) = core.collect_free(state, vis, rc, blk, allowed_mask);
+    for idx in taken {
+        let tid = traces.len() as u32;
+        traces.push(TraceNode::event(parent, idx as usize));
+        parent = tid;
+    }
+    (parent, ns, nv, nrc, nblk)
+}
+
+fn retain_currency_pareto<B: BitSet>(
+    entries: &mut Vec<BeamEntry<B>>,
+    candidate: BeamEntry<B>,
+    use_xp: bool,
+    use_lp: bool,
+) -> isize {
+    let before = entries.len();
+    if entries.is_empty() {
+        entries.push(candidate);
+        return 0;
+    }
+
+    let dominates = |left: &StateCore<B>, right: &StateCore<B>| -> bool {
+        left.hp >= right.hp
+            && left.gold >= right.gold
+            && (!use_xp || left.xp >= right.xp)
+            && (!use_lp || left.lp >= right.lp)
+    };
+
+    for e in entries.iter() {
+        if dominates(&e.state, &candidate.state) {
+            return 1; // candidate dropped cleanly
+        }
+    }
+
+    let mut kept: Vec<BeamEntry<B>> = Vec::with_capacity(entries.len() + 1);
+    for e in entries.drain(..) {
+        if !dominates(&candidate.state, &e.state) {
+            kept.push(e);
+        }
+    }
+    kept.push(candidate);
+
+    let dimensions = 2 + usize::from(use_xp) + usize::from(use_lp);
+    let max_len = dimensions + usize::from(dimensions > 2);
+    if kept.len() <= max_len {
+        *entries = kept;
+        return 1 + before as isize - entries.len() as isize;
+    }
+
+    let balance_tuple = |st: &StateCore<B>| -> [i64; 4] {
+        let mut arr = [st.hp, st.gold, 0, 0];
+        let mut k = 2;
+        if use_xp {
+            arr[k] = st.xp;
+            k += 1;
+        }
+        if use_lp {
+            arr[k] = st.lp;
+        }
+        arr
+    };
+
+    let mut extrema_indices: Vec<usize> = Vec::with_capacity(max_len);
+    for axis in 0..dimensions {
+        let mut best_i = 0usize;
+        let mut best_bal = balance_tuple(&kept[0].state);
+        for (i, item) in kept.iter().enumerate().skip(1) {
+            let bal = balance_tuple(&item.state);
+            let ord = bal[axis]
+                .cmp(&best_bal[axis])
+                .then_with(|| bal.cmp(&best_bal));
+            if ord == Ordering::Greater {
+                best_i = i;
+                best_bal = bal;
+            }
+        }
+        if !extrema_indices.contains(&best_i) {
+            extrema_indices.push(best_i);
+        }
+    }
+    if dimensions > 2 {
+        let mut best_i = 0usize;
+        let mut best_sum = {
+            let b = balance_tuple(&kept[0].state);
+            b[0] + b[1] + b[2] + b[3]
+        };
+        for (i, item) in kept.iter().enumerate().skip(1) {
+            let b = balance_tuple(&item.state);
+            let s = b[0] + b[1] + b[2] + b[3];
+            if s > best_sum {
+                best_sum = s;
+                best_i = i;
+            }
+        }
+        if !extrema_indices.contains(&best_i) {
+            extrema_indices.push(best_i);
+        }
+    }
+
+    let mut out = Vec::with_capacity(extrema_indices.len());
+    let mut kept_opts: Vec<Option<BeamEntry<B>>> = kept.into_iter().map(Some).collect();
+    for idx in extrema_indices {
+        if let Some(e) = kept_opts[idx].take() {
+            out.push(e);
+        }
+    }
+    *entries = out;
+    1 + before as isize - entries.len() as isize
+}
+
+fn select_diverse_beam<B: BitSet>(
+    core: &TowerCore<B>,
+    heur: &mut HeuristicRuntime,
+    mut entries: Vec<BeamEntry<B>>,
+    width: usize,
+    sig_mask: &B,
+    use_shop_sig: bool,
+    use_shop_macro: bool,
+    macro_cap_frac: f64,
+    goal_progress_bonus: f64,
+) -> Vec<BeamEntry<B>> {
+    if entries.len() <= width {
+        entries.sort_by_key(|e| e.seq_id);
+        return entries;
+    }
+
+    let use_goal_bonus =
+        goal_progress_bonus > 0.0 && !core.is_full_clear && !core.goal_dist_tiers.is_empty();
+    let use_perm_macro = !core.has_shops && !core.perm_src_mask.is_zero();
+
+    let mut scored: Vec<(f64, u64, usize)> = Vec::with_capacity(entries.len());
+    for (idx, item) in entries.iter().enumerate() {
+        let mut sc = heur.score(core, &item.state, Some(&item.spares));
+        if use_goal_bonus {
+            let d = core.min_goal_dist(&item.vis);
+            sc += goal_progress_bonus * ((core.goal_d0 - d) as f64);
+        }
+        scored.push((sc, item.seq_id, idx));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    let quota = (width / 12).max(1);
+    let mut macro_keys: Vec<u64> = Vec::new();
+    let mut use_macro = false;
+    if use_shop_macro || use_perm_macro {
+        macro_keys.reserve(scored.len());
+        let mut distinct = FxHashSet::default();
+        for &(_, _, idx) in &scored {
+            let item = &entries[idx];
+            let mk = if use_shop_macro {
+                let da = (item.state.attack - core.init_attack) as f64;
+                let dd = (item.state.defense - core.init_defense) as f64 * core.def_scale;
+                let tot = (da.abs() + dd.abs()).max(1.0);
+                let ratio = (da - dd) / tot;
+                let tilt: i8 = if ratio > 0.45 {
+                    2
+                } else if ratio > 0.12 {
+                    1
+                } else if ratio < -0.45 {
+                    -2
+                } else if ratio < -0.12 {
+                    -1
+                } else {
+                    0
+                };
+                let hoard = (0..3).any(|ci| {
+                    core.min_shop_cost[ci] > 0
+                        && core.shop_balance(&item.state, ShopCurrency::from_u8(ci as u8))
+                            >= 2 * core.min_shop_cost[ci]
+                });
+                (((tilt as i32 + 10) as u64) << 1) | u64::from(hoard)
+            } else {
+                item.vis.count_and(&core.perm_src_mask) as u64
+            };
+            distinct.insert(mk);
+            macro_keys.push(mk);
+        }
+        use_macro = distinct.len() >= 2;
+    }
+
+    let macro_cap = if use_macro {
+        ((width as f64 * macro_cap_frac) as usize).max(1)
+    } else {
+        width
+    };
+    let mut macro_counts: FxHashMap<u64, usize> = FxHashMap::default();
+    let mut group_counts: FxHashMap<BeamSig<B>, usize> = FxHashMap::default();
+
+    let mut selected_indices = Vec::with_capacity(width);
+    let mut skipped_indices = Vec::new();
+
+    for (rank_pos, &(_, _, idx)) in scored.iter().enumerate() {
+        let item = &entries[idx];
+        let gdist = if use_goal_bonus {
+            core.min_goal_dist(&item.vis)
+        } else {
+            0
+        };
+        let mut sig_done = B::zero(core.words);
+        sig_done.assign_and(&item.state.done, sig_mask);
+        let sig = if use_shop_sig {
+            let st = &item.state;
+            let diff_ad = (st.attack - core.init_attack) - (st.defense - core.init_defense);
+            let bias: i8 = if diff_ad > 3 {
+                1
+            } else if diff_ad < -3 {
+                -1
+            } else {
+                0
+            };
+            let hoard = (0..3).any(|ci| {
+                core.min_shop_cost[ci] > 0
+                    && core.shop_balance(st, ShopCurrency::from_u8(ci as u8))
+                        >= 2 * core.min_shop_cost[ci]
+            });
+            let toll_tier: u8 = if core.max_toll > 0 && !st.done.contains_all(&core.toll_mask) {
+                if st.gold >= core.max_toll {
+                    2
+                } else if st.gold * 2 >= core.max_toll {
+                    1
+                } else {
+                    0
+                }
+            } else {
+                0
+            };
+            BeamSig::Shop(gdist, sig_done, bias, hoard, toll_tier)
+        } else {
+            BeamSig::Plain(gdist, sig_done)
+        };
+
+        let cnt = *group_counts.get(&sig).unwrap_or(&0);
+        if use_macro {
+            let mk = macro_keys[rank_pos];
+            let mcnt = *macro_counts.get(&mk).unwrap_or(&0);
+            if mcnt >= macro_cap || cnt >= quota {
+                skipped_indices.push(idx);
+                continue;
+            }
+            macro_counts.insert(mk, mcnt + 1);
+        } else if cnt >= quota {
+            skipped_indices.push(idx);
+            continue;
+        }
+        group_counts.insert(sig, cnt + 1);
+        selected_indices.push(idx);
+        if selected_indices.len() == width {
+            break;
+        }
+    }
+
+    if selected_indices.len() < width {
+        let need = width - selected_indices.len();
+        selected_indices.extend(skipped_indices.into_iter().take(need));
+    }
+
+    let mut opts: Vec<Option<BeamEntry<B>>> = entries.into_iter().map(Some).collect();
+    let mut out = Vec::with_capacity(selected_indices.len());
+    for idx in selected_indices {
+        if let Some(e) = opts[idx].take() {
+            out.push(e);
+        }
+    }
+    out
+}
+
+fn cashout_before_boss<B: BitSet>(
+    core: &TowerCore<B>,
+    traces: &mut Vec<TraceNode>,
+    parent_trace: u32,
+    s0: &StateCore<B>,
+    vis: &B,
+    boss_idx: usize,
+    boss_origin: u32,
+    diag: &mut SearchDiag,
+) -> Option<(u32, StateCore<B>)> {
+    let mut best_exit = core
+        .resolve(s0, boss_idx, boss_origin)
+        .map(|ns| {
+            let tid = traces.len() as u32;
+            traces.push(TraceNode::event(parent_trace, boss_idx));
+            (tid, ns)
+        });
+
+    if !core.has_shop_funds(s0) {
+        return best_exit;
+    }
+
+    let mut shop_opts: Vec<(usize, usize, u32)> = Vec::new();
+    let mut best_hp_opts: [Option<(f64, usize, usize, u32)>; 3] = [None, None, None];
+    for si in 0..core.shops.len() {
+        if !vis.intersects(&core.shop_vis_mask[si]) {
+            continue;
+        }
+        let sh = &core.shops[si];
+        if core.shop_balance(s0, sh.currency) <= 0 {
+            continue;
+        }
+        let orig = match core.pick_shop_origin(vis, si, s0.at_cell) {
+            Some(c) => c,
+            None => continue,
+        };
+        for (oi, opt) in sh.options.iter().enumerate() {
+            if !opt.keys.is_empty() {
+                continue;
+            }
+            shop_opts.push((si, oi, orig));
+            if opt.hp > 0 && opt.attack == 0 && opt.defense == 0 && opt.ward == 0 {
+                let cost = sh.price(oi, &s0.shop_counts);
+                if cost > core.shop_balance(s0, sh.currency) {
+                    continue;
+                }
+                let rate = opt.hp as f64 / cost.max(1) as f64;
+                let ci = sh.currency as usize;
+                if best_hp_opts[ci].map_or(true, |(r, _, _, _)| rate > r) {
+                    best_hp_opts[ci] = Some((rate, si, oi, orig));
+                }
+            }
+        }
+    }
+
+    if shop_opts.is_empty() {
+        return best_exit;
+    }
+
+    diag.shop_cashout_calls += 1;
+    let boss_is_monster = matches!(core.events[boss_idx], EventKindData::Monster(_));
+
+    let est_score = |st: &StateCore<B>| -> f64 {
+        let mut hp = st.hp as f64
+            + st.gold as f64 * core.best_hp_per_gold
+            + st.xp as f64 * core.best_hp_per_xp;
+        if core.has_lp_shops {
+            hp += st.lp as f64 * core.best_hp_per_lp;
+        }
+        if boss_is_monster {
+            if let Some(bl) = core.battle_loss(boss_idx, st.attack, st.defense, st.ward) {
+                return hp - bl as f64;
+            }
+            return hp - 1_000_000.0 + (st.attack * 20) as f64;
+        }
+        hp
+    };
+
+    let mut pq = BinaryHeap::new();
+    let mut uid = 0u64;
+    pq.push(CashoutNode {
+        score: est_score(s0),
+        uid,
+        last_pair_idx: -1,
+        state: s0.clone(),
+        trace_id: parent_trace,
+    });
+    let mut visited: FxHashMap<(i64, i64, i64, ShopCountArray, i64, i64, usize), (i64, i64)> =
+        FxHashMap::default();
+    let mut pops = 0u64;
+
+    while pops < 200 {
+        let cur = match pq.pop() {
+            Some(c) => c,
+            None => break,
+        };
+        pops += 1;
+
+        if let Some(b_try) = core.resolve(&cur.state, boss_idx, boss_origin) {
+            if best_exit.as_ref().map_or(true, |(_, bs)| b_try.hp > bs.hp) {
+                let tid = traces.len() as u32;
+                traces.push(TraceNode::event(cur.trace_id, boss_idx));
+                best_exit = Some((tid, b_try));
+            }
+        }
+
+        let mut hp_state = cur.state.clone();
+        let mut hp_trace = cur.trace_id;
+        for entry_opt in best_hp_opts.iter().flatten() {
+            let (_, h_si, h_oi, h_orig) = *entry_opt;
+            for _ in 0..200 {
+                let orig = if core.shops[h_si].remote {
+                    hp_state.at_cell
+                } else {
+                    h_orig
+                };
+                if let Some(nxt_hp) = core.resolve_shop(&hp_state, h_si, h_oi, orig) {
+                    let tid = traces.len() as u32;
+                    traces.push(TraceNode::shop(hp_trace, h_si, h_oi));
+                    hp_trace = tid;
+                    hp_state = nxt_hp;
+                    diag.shop_buys += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        if hp_trace != cur.trace_id {
+            if let Some(b_hp) = core.resolve(&hp_state, boss_idx, boss_origin) {
+                if best_exit.as_ref().map_or(true, |(_, bs)| b_hp.hp > bs.hp) {
+                    let tid = traces.len() as u32;
+                    traces.push(TraceNode::event(hp_trace, boss_idx));
+                    best_exit = Some((tid, b_hp));
+                }
+            }
+        }
+
+        let start_p = cur.last_pair_idx.max(0) as usize;
+        for p_idx in start_p..shop_opts.len() {
+            let (si, oi, orig_base) = shop_opts[p_idx];
+            let opt = &core.shops[si].options[oi];
+            if opt.hp > 0 && opt.attack == 0 && opt.defense == 0 && opt.ward == 0 {
+                if best_exit.is_some() || !boss_is_monster {
+                    continue;
+                }
+            }
+            let orig = if core.shops[si].remote {
+                cur.state.at_cell
+            } else {
+                orig_base
+            };
+            let nxt = match core.resolve_shop(&cur.state, si, oi, orig) {
+                Some(ns) => ns,
+                None => continue,
+            };
+            diag.shop_buys += 1;
+            let k_xp = if core.has_xp_shops { nxt.xp } else { 0 };
+            let k_lp = if core.has_lp_shops { nxt.lp } else { 0 };
+            let k_p = if core.has_xp_shops || core.has_lp_shops {
+                p_idx
+            } else {
+                0
+            };
+            let key = (
+                nxt.attack,
+                nxt.defense,
+                nxt.ward,
+                nxt.shop_counts.clone(),
+                k_xp,
+                k_lp,
+                k_p,
+            );
+            if let Some(&(ph, pg)) = visited.get(&key) {
+                if ph >= nxt.hp && pg >= nxt.gold {
+                    continue;
+                }
+            }
+            visited.insert(key, (nxt.hp, nxt.gold));
+            uid += 1;
+            let tid = traces.len() as u32;
+            traces.push(TraceNode::shop(cur.trace_id, si, oi));
+            pq.push(CashoutNode {
+                score: est_score(&nxt),
+                uid,
+                last_pair_idx: p_idx as isize,
+                state: nxt,
+                trace_id: tid,
+            });
+        }
+    }
+
+    diag.shop_cashout_pops += pops;
+    best_exit
+}
+
+fn cashout_before_oneway<B: BitSet>(
+    core: &TowerCore<B>,
+    traces: &mut Vec<TraceNode>,
+    parent_trace: u32,
+    s0: &StateCore<B>,
+    vis: &B,
+    lost_shops: &[usize],
+    diag: &mut SearchDiag,
+) -> Vec<(u32, StateCore<B>)> {
+    let mut results = Vec::new();
+    let mut seen: FxHashSet<(i64, i64, i64, i64, i64, i64, i64)> = FxHashSet::default();
+    for prof in 0..3 {
+        let mut cur_state = s0.clone();
+        let mut cur_trace = parent_trace;
+        for _ in 0..80 {
+            let mut best_opt: Option<(usize, usize, u32)> = None;
+            let mut best_score = -1.0f64;
+            for &si in lost_shops {
+                let sh = &core.shops[si];
+                if sh.remote {
+                    continue;
+                }
+                let funds = core.shop_balance(&cur_state, sh.currency);
+                if funds <= 0 {
+                    continue;
+                }
+                let orig = match core.pick_shop_origin(vis, si, cur_state.at_cell) {
+                    Some(c) => c,
+                    None => continue,
+                };
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if !opt.keys.is_empty() {
+                        continue;
+                    }
+                    let cost = sh.price(oi, &cur_state.shop_counts);
+                    if cost <= 0 || cost > funds {
+                        continue;
+                    }
+                    let w_val = if core.use_ward { opt.ward as f64 } else { 0.0 };
+                    let val = match prof {
+                        0 => {
+                            opt.attack as f64 * 1000.0
+                                + w_val * 200.0
+                                + opt.defense as f64 * 10.0
+                                + opt.hp as f64 * 0.1
+                        }
+                        1 => {
+                            (opt.attack as f64 + opt.defense as f64 + w_val * 0.5) * 500.0
+                                + opt.hp as f64 * 0.1
+                        }
+                        _ => {
+                            opt.hp as f64
+                                + (opt.attack as f64 + opt.defense as f64 + w_val) * 0.01
+                        }
+                    };
+                    let sc = val / cost as f64;
+                    if sc > best_score {
+                        best_score = sc;
+                        best_opt = Some((si, oi, orig));
+                    }
+                }
+            }
+            let (si, oi, orig) = match best_opt {
+                Some(v) => v,
+                None => break,
+            };
+            let nxt = match core.resolve_shop(&cur_state, si, oi, orig) {
+                Some(ns) => ns,
+                None => break,
+            };
+            let tid = traces.len() as u32;
+            traces.push(TraceNode::shop(cur_trace, si, oi));
+            cur_trace = tid;
+            cur_state = nxt;
+            diag.shop_buys += 1;
+        }
+        if cur_trace != parent_trace {
+            let sig = (
+                cur_state.attack,
+                cur_state.defense,
+                cur_state.ward,
+                cur_state.hp,
+                cur_state.gold,
+                cur_state.xp,
+                cur_state.lp,
+            );
+            if seen.insert(sig) {
+                results.push((cur_trace, cur_state));
+            }
+        }
+    }
+    results
+}
+
+fn expand_shop_beam<B: BitSet>(
+    core: &TowerCore<B>,
+    heur: &mut HeuristicRuntime,
+    traces: &mut Vec<TraceNode>,
+    next_seq: &mut u64,
+    beam: Vec<BeamEntry<B>>,
+    width: usize,
+    sig_mask: &B,
+    allow_hp_buys: bool,
+    goal_progress_bonus: f64,
+    diag: &mut SearchDiag,
+) -> Vec<BeamEntry<B>> {
+    let mut dedup: FxHashMap<ParetoKey<B>, Vec<BeamEntry<B>>> = FxHashMap::default();
+    let keep_fn = |dedup: &mut FxHashMap<ParetoKey<B>, Vec<BeamEntry<B>>>,
+                   diag: &mut SearchDiag,
+                   entry: BeamEntry<B>| {
+        let st = &entry.state;
+        let k = ParetoKey {
+            done: st.done.clone(),
+            vis: entry.vis.clone(),
+            attack: st.attack,
+            defense: st.defense,
+            ward: st.ward,
+            keys: st.keys.clone(),
+            shop_counts: st.shop_counts.clone(),
+            rank_key: if core.has_xp_shops { st.rank } else { 0 },
+        };
+        let vec_ref = dedup.entry(k).or_default();
+        let dropped = retain_currency_pareto(vec_ref, entry, core.has_xp_shops, core.has_lp_shops);
+        if dropped > 0 {
+            let d = dropped as u64;
+            diag.currency_pareto_dropped += d;
+            diag.shop_candidates_pruned += d;
+        }
+    };
+
+    for entry in beam.iter() {
+        keep_fn(&mut dedup, diag, entry.clone());
+        let s = &entry.state;
+        if !core.has_shop_funds(s) {
+            continue;
+        }
+
+        let mut stat_cands: Vec<(usize, usize, i64, u32, (u8, i32, u8, i64, i64), (i64, i64, i64, i64))> =
+            Vec::new();
+        let mut key_cands: Vec<(usize, usize, u32)> = Vec::new();
+        let mut any_reachable = false;
+
+        for si in 0..core.shops.len() {
+            if !entry.vis.intersects(&core.shop_vis_mask[si]) {
+                continue;
+            }
+            any_reachable = true;
+            let sh = &core.shops[si];
+            let funds = core.shop_balance(s, sh.currency);
+            let origin = match core.pick_shop_origin(&entry.vis, si, s.at_cell) {
+                Some(c) => c,
+                None => continue,
+            };
+            if funds > 0 {
+                diag.shop_expansions += 1;
+                match sh.currency {
+                    ShopCurrency::Gold => diag.shop_gold_expansions += 1,
+                    ShopCurrency::Xp => diag.shop_xp_expansions += 1,
+                    ShopCurrency::Lp => diag.shop_lp_expansions += 1,
+                }
+            }
+            for (oi, opt) in sh.options.iter().enumerate() {
+                let cost = sh.price(oi, &s.shop_counts);
+                if cost <= 0 || cost > funds {
+                    continue;
+                }
+                if !opt.keys.is_empty() {
+                    key_cands.push((si, oi, origin));
+                } else if opt.attack > 0 || opt.defense > 0 || opt.ward > 0 {
+                    let pgrp = if opt.cost.is_some() {
+                        (sh.currency as u8, sh.counter_id, 255, 0, 0)
+                    } else {
+                        match sh.pricing {
+                            crate::model::ShopPricing::Fixed => (sh.currency as u8, sh.counter_id, 0, 0, 0),
+                            crate::model::ShopPricing::Linear(a, b) => (sh.currency as u8, sh.counter_id, 1, a, b),
+                            crate::model::ShopPricing::Quadratic(a, b) => (sh.currency as u8, sh.counter_id, 2, a, b),
+                            crate::model::ShopPricing::Square(a) => (sh.currency as u8, sh.counter_id, 3, a, 0),
+                        }
+                    };
+                    stat_cands.push((
+                        si,
+                        oi,
+                        cost,
+                        origin,
+                        pgrp,
+                        (opt.hp, opt.attack, opt.defense, opt.ward),
+                    ));
+                }
+            }
+        }
+        if !any_reachable {
+            continue;
+        }
+
+        let mut contact_mask = entry.rc.clone();
+        contact_mask.and_not_assign(&s.done);
+        let mut contact_monsters: Option<Vec<(i64, i64, i64, bool, i64)>> = None;
+
+        for (si, oi, cost, origin, price_group, rewards) in stat_cands.iter().copied() {
+            if core.is_symmetric
+                && stat_cands.iter().any(|&(si2, oi2, cost2, _, g2, r2)| {
+                    g2 == price_group
+                        && cost2 <= cost
+                        && r2.0 >= rewards.0
+                        && r2.1 >= rewards.1
+                        && r2.2 >= rewards.2
+                        && r2.3 >= rewards.3
+                        && (cost2 < cost || r2 != rewards || (si2, oi2) < (si, oi))
+                })
+            {
+                diag.shop_options_pruned += 1;
+                continue;
+            }
+
+            let mut steps: Vec<(u32, StateCore<B>)> = Vec::with_capacity(24);
+            let mut cur_st = s.clone();
+            let mut cur_tid = entry.trace_id;
+            for _ in 0..24 {
+                if let Some(nxt) = core.resolve_shop(&cur_st, si, oi, origin) {
+                    let tid = traces.len() as u32;
+                    traces.push(TraceNode::shop(cur_tid, si, oi));
+                    cur_tid = tid;
+                    cur_st = nxt;
+                    steps.push((cur_tid, cur_st.clone()));
+                } else {
+                    break;
+                }
+            }
+            if steps.is_empty() {
+                continue;
+            }
+            let n_steps = steps.len();
+            diag.shop_buys += n_steps as u64;
+
+            let mut ks: Vec<usize> = (1..=n_steps.min(4)).collect();
+            let mut extra_ks: Vec<usize> = Vec::new();
+            if n_steps > 4 {
+                if n_steps >= 10 && !ks.contains(&(n_steps / 2)) {
+                    ks.push(n_steps / 2);
+                }
+                if !ks.contains(&n_steps) {
+                    ks.push(n_steps);
+                }
+                if contact_monsters.is_none() {
+                    let mut cm_vec = Vec::new();
+                    let mut rem_c = B::zero(core.words);
+                    rem_c.assign_and(&contact_mask, &core.monster_mask);
+                    while let Some(idx) = rem_c.pop_lsb() {
+                        if let EventKindData::Monster(en) = &core.events[idx] {
+                            let magic_bool = match en.magic {
+                                crate::model::MagicKind::None => false,
+                                crate::model::MagicKind::Full => true,
+                                crate::model::MagicKind::Ratio(r) => r != 0.0,
+                            };
+                            let val = (en.hp, en.attack, en.defense, magic_bool, en.solid_gap);
+                            if !cm_vec.contains(&val) {
+                                cm_vec.push(val);
+                                if cm_vec.len() >= 12 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    contact_monsters = Some(cm_vec);
+                }
+                if let Some(cms) = contact_monsters.as_ref() {
+                    if !cms.is_empty() {
+                        let opt = &core.shops[si].options[oi];
+                        if opt.attack > 0 {
+                            for &(e_hp, _, e_def, _, solid_gap) in cms {
+                                if s.attack <= e_def {
+                                    let kb = ((e_def - s.attack).div_euclid(opt.attack) + 1) as usize;
+                                    if (1..=n_steps).contains(&kb) && !ks.contains(&kb) && !extra_ks.contains(&kb) {
+                                        extra_ks.push(kb);
+                                    }
+                                } else if solid_gap == 0 {
+                                    let cur_turns = (e_hp - 1).div_euclid(s.attack - e_def);
+                                    if cur_turns > 0 {
+                                        let need_atk = e_def + (e_hp - 1).div_euclid(cur_turns) + 1;
+                                        if need_atk > s.attack {
+                                            let kt = ((need_atk - s.attack + opt.attack - 1).div_euclid(opt.attack)) as usize;
+                                            if (1..=n_steps).contains(&kt) && !ks.contains(&kt) && !extra_ks.contains(&kt) {
+                                                extra_ks.push(kt);
+                                            }
+                                        }
+                                        if cur_turns >= 2 {
+                                            let half_t = cur_turns.div_euclid(2) + 1;
+                                            let need_atk2 = e_def + (e_hp - 1).div_euclid(half_t) + 1;
+                                            if need_atk2 > s.attack {
+                                                let kh = ((need_atk2 - s.attack + opt.attack - 1).div_euclid(opt.attack)) as usize;
+                                                if (1..=n_steps).contains(&kh) && !ks.contains(&kh) && !extra_ks.contains(&kh) {
+                                                    extra_ks.push(kh);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if opt.defense > 0 {
+                            for pass_solid in [true, false] {
+                                for &(_, e_atk, _, magic, solid_gap) in cms {
+                                    if (solid_gap > 0) != pass_solid || magic || s.defense >= e_atk {
+                                        continue;
+                                    }
+                                    let kz = ((e_atk - s.defense + opt.defense - 1).div_euclid(opt.defense)) as usize;
+                                    if (1..=n_steps).contains(&kz) && !ks.contains(&kz) && !extra_ks.contains(&kz) {
+                                        extra_ks.push(kz);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for ek in extra_ks.into_iter().take(2) {
+                if !ks.contains(&ek) {
+                    ks.push(ek);
+                }
+            }
+            ks.sort_unstable();
+            for k in ks {
+                diag.shop_candidates_generated += 1;
+                let (tid, st) = &steps[k - 1];
+                *next_seq += 1;
+                keep_fn(
+                    &mut dedup,
+                    diag,
+                    BeamEntry {
+                        trace_id: *tid,
+                        seq_id: *next_seq,
+                        state: st.clone(),
+                        vis: entry.vis.clone(),
+                        rc: entry.rc.clone(),
+                        blk: entry.blk.clone(),
+                        spares: entry.spares.clone(),
+                    },
+                );
+            }
+        }
+
+        for (si, oi, origin) in key_cands {
+            let opt = &core.shops[si].options[oi];
+            let mut needed = false;
+            for &(c_i, _) in opt.keys.iter() {
+                let ci = c_i as usize;
+                let rem_doors = core.doors_by_color[ci].count_and_not(&s.done) as i32;
+                if rem_doors == 0 || s.keys.get(ci) >= rem_doors {
+                    continue;
+                }
+                if s.keys.get(ci) == 0 && core.doors_by_color[ci].intersects(&contact_mask) {
+                    needed = true;
+                    break;
+                }
+            }
+            if !needed {
+                diag.shop_options_pruned += 1;
+                continue;
+            }
+            let nxt = match core.resolve_shop(s, si, oi, origin) {
+                Some(ns) => ns,
+                None => continue,
+            };
+            diag.shop_buys += 1;
+            diag.shop_candidates_generated += 1;
+            if let Some(nsp) = core.keys_spare(&nxt) {
+                let tid = traces.len() as u32;
+                traces.push(TraceNode::shop(entry.trace_id, si, oi));
+                *next_seq += 1;
+                keep_fn(
+                    &mut dedup,
+                    diag,
+                    BeamEntry {
+                        trace_id: tid,
+                        seq_id: *next_seq,
+                        state: nxt,
+                        vis: entry.vis.clone(),
+                        rc: entry.rc.clone(),
+                        blk: entry.blk.clone(),
+                        spares: nsp,
+                    },
+                );
+            } else {
+                diag.key_feasibility_pruned += 1;
+                diag.shop_candidates_pruned += 1;
+            }
+        }
+    }
+
+    let mut out: Vec<BeamEntry<B>> = dedup.into_values().flatten().collect();
+    out.sort_by_key(|e| e.seq_id);
+
+    let cap = (width * 2).max(width);
+    if out.len() > cap {
+        let before_cap = out.len();
+        out = select_diverse_beam(
+            core,
+            heur,
+            out,
+            cap,
+            sig_mask,
+            true,
+            allow_hp_buys,
+            0.70,
+            goal_progress_bonus,
+        );
+        let dropped = (before_cap - out.len()) as u64;
+        diag.beam_truncated_count += 1;
+        diag.beam_dropped += dropped;
+        diag.shop_candidates_pruned += dropped;
+    }
+
+    if allow_hp_buys && core.max_pure_hp_buy > 0 {
+        let mut hp_extra: Vec<BeamEntry<B>> = Vec::new();
+        let hp_cap = 4 * core.max_pure_hp_buy;
+        for entry in beam.iter() {
+            let s = &entry.state;
+            if !core.has_shop_funds(s) {
+                continue;
+            }
+            let mut cm = B::zero(core.words);
+            cm.assign_and_not(&entry.rc, &s.done);
+            cm.and_assign(&core.monster_mask);
+            if cm.is_zero() {
+                continue;
+            }
+            let mut has_near_lethal = false;
+            while let Some(idx) = cm.pop_lsb() {
+                if let Some(loss) = core.battle_loss(idx, s.attack, s.defense, s.ward) {
+                    if s.hp <= loss && loss < s.hp + hp_cap {
+                        has_near_lethal = true;
+                        break;
+                    }
+                }
+            }
+            if !has_near_lethal {
+                continue;
+            }
+            for si in 0..core.shops.len() {
+                if !entry.vis.intersects(&core.shop_vis_mask[si]) {
+                    continue;
+                }
+                let sh = &core.shops[si];
+                if core.shop_balance(s, sh.currency) <= 0 {
+                    continue;
+                }
+                let origin = match core.pick_shop_origin(&entry.vis, si, s.at_cell) {
+                    Some(c) => c,
+                    None => continue,
+                };
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if opt.hp <= 0 || !opt.keys.is_empty() || opt.attack > 0 || opt.defense > 0 || opt.ward > 0 {
+                        continue;
+                    }
+                    let mut cur_st = s.clone();
+                    let mut cur_tid = entry.trace_id;
+                    for _ in 0..4 {
+                        let ocell = if sh.remote { cur_st.at_cell } else { origin };
+                        if let Some(nxt) = core.resolve_shop(&cur_st, si, oi, ocell) {
+                            let tid = traces.len() as u32;
+                            traces.push(TraceNode::shop(cur_tid, si, oi));
+                            cur_tid = tid;
+                            cur_st = nxt;
+                            *next_seq += 1;
+                            hp_extra.push(BeamEntry {
+                                trace_id: cur_tid,
+                                seq_id: *next_seq,
+                                state: cur_st.clone(),
+                                vis: entry.vis.clone(),
+                                rc: entry.rc.clone(),
+                                blk: entry.blk.clone(),
+                                spares: entry.spares.clone(),
+                            });
+                            diag.shop_buys += 1;
+                            diag.shop_candidates_generated += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if !hp_extra.is_empty() {
+            out.extend(hp_extra.into_iter().take(width));
+        }
+    }
+
+    out
+}
+
+fn find_breakthrough_macros<B: BitSet>(
+    core: &TowerCore<B>,
+    state: &StateCore<B>,
+    contact_mask: &B,
+    visited: &B,
+    allowed_door_mask: &B,
+) -> Vec<Vec<usize>> {
+    if !core.gem_mask.intersects_not(&state.done)
+        && !core.key_mask.intersects_not(&state.done)
+        && !core.hp_mask.intersects_not(&state.done)
+    {
+        return Vec::new();
+    }
+
+    let mut base_blocked = B::zero(core.words);
+    for (idx, bmask) in core.single_blockers.iter() {
+        if !state.done.test(*idx) {
+            base_blocked.or_assign(bmask);
+        }
+    }
+    for (grp, req) in core.extra_blocked.iter() {
+        if !state.done.contains_all(req) {
+            base_blocked.set(*grp);
+        }
+    }
+
+    struct MacroQ<B: BitSet> {
+        vis: B,
+        added: B,
+        keys: KeyArray,
+        loss: i64,
+        seq: Vec<usize>,
+        extra: Vec<usize>,
+    }
+
+    let mut q: std::collections::VecDeque<MacroQ<B>> = std::collections::VecDeque::new();
+    let mut rem_c = contact_mask.clone();
+    while let Some(idx) = rem_c.pop_lsb() {
+        if core.boss_index == Some(idx) {
+            continue;
+        }
+        let step_loss: i64;
+        let mut keys_next = state.keys.clone();
+        match &core.events[idx] {
+            EventKindData::Door(col) => {
+                if !allowed_door_mask.test(idx) || state.keys.get(*col as usize) <= 0 {
+                    continue;
+                }
+                step_loss = 0;
+                keys_next.add_at(*col as usize, -1);
+            }
+            EventKindData::Monster(_) => {
+                match core.battle_loss(idx, state.attack, state.defense, state.ward) {
+                    Some(l) if l < state.hp => step_loss = l,
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        }
+
+        let g = core.event_group[idx];
+        if g < 0 {
+            continue;
+        }
+        let gu = g as usize;
+        let mut done_next = state.done.clone();
+        done_next.set(idx);
+        let mut blocked_next = base_blocked.clone();
+        if let Some(gg) = core.gate_grp {
+            if done_next.contains_all(&core.sentries) {
+                blocked_next.clear(gg);
+            }
+        }
+        let mut vis_next = visited.clone();
+        let mut frontier = B::zero(core.words);
+        frontier.or_and_not2(&core.edges[gu], &blocked_next, &vis_next);
+        let mut new_contacts = Vec::new();
+        let mut found_reward = false;
+        while let Some(grp) = frontier.pop_lsb() {
+            vis_next.set(grp);
+            frontier.or_and_not2(&core.edges[grp], &blocked_next, &vis_next);
+            for &ciu in core.group_contacts_list[grp].iter() {
+                let ci = ciu as usize;
+                if !done_next.test(ci) && !contact_mask.test(ci) {
+                    let is_reward = match &core.events[ci] {
+                        EventKindData::Stat { .. } | EventKindData::Key(_) => true,
+                        EventKindData::Hp(v) => *v >= 150 || *v > step_loss,
+                        _ => false,
+                    };
+                    if is_reward {
+                        found_reward = true;
+                        break;
+                    }
+                    new_contacts.push(ci);
+                }
+            }
+            if found_reward {
+                break;
+            }
+        }
+        if found_reward || vis_next == *visited || new_contacts.is_empty() {
+            continue;
+        }
+        let mut added = B::zero(core.words);
+        added.set(idx);
+        q.push_back(MacroQ {
+            vis: vis_next,
+            added,
+            keys: keys_next,
+            loss: step_loss,
+            seq: vec![idx],
+            extra: new_contacts,
+        });
+    }
+
+    let mut best_by_reward: Vec<(B, i64, Vec<usize>)> = Vec::new();
+    let mut popped = 0;
+    while popped < 12 {
+        let cur = match q.pop_front() {
+            Some(c) => c,
+            None => break,
+        };
+        popped += 1;
+        let mut done_cur = state.done.clone();
+        done_cur.or_assign(&cur.added);
+
+        for &idx in &cur.extra {
+            if done_cur.test(idx) || core.boss_index == Some(idx) {
+                continue;
+            }
+            let step_loss: i64;
+            let mut keys_next = cur.keys.clone();
+            match &core.events[idx] {
+                EventKindData::Door(col) => {
+                    if !allowed_door_mask.test(idx) || cur.keys.get(*col as usize) <= 0 {
+                        continue;
+                    }
+                    step_loss = 0;
+                    keys_next.add_at(*col as usize, -1);
+                }
+                EventKindData::Monster(_) => {
+                    match core.battle_loss(idx, state.attack, state.defense, state.ward) {
+                        Some(l) if cur.loss + l < state.hp => step_loss = l,
+                        _ => continue,
+                    }
+                }
+                _ => continue,
+            }
+            let g = core.event_group[idx];
+            if g < 0 {
+                continue;
+            }
+            let gu = g as usize;
+            let loss_next = cur.loss + step_loss;
+            let mut added_next = cur.added.clone();
+            added_next.set(idx);
+            let mut done_next = state.done.clone();
+            done_next.or_assign(&added_next);
+
+            let mut blocked_next = base_blocked.clone();
+            if let Some(gg) = core.gate_grp {
+                if done_next.contains_all(&core.sentries) {
+                    blocked_next.clear(gg);
+                }
+            }
+            let mut vis_next = cur.vis.clone();
+            let mut frontier = B::zero(core.words);
+            frontier.or_and_not2(&core.edges[gu], &blocked_next, &vis_next);
+            let mut rewards_hit = B::zero(core.words);
+            let mut next_extra = Vec::new();
+            while let Some(grp) = frontier.pop_lsb() {
+                vis_next.set(grp);
+                frontier.or_and_not2(&core.edges[grp], &blocked_next, &vis_next);
+                for &ciu in core.group_contacts_list[grp].iter() {
+                    let ci = ciu as usize;
+                    if done_next.test(ci) {
+                        continue;
+                    }
+                    match &core.events[ci] {
+                        EventKindData::Stat { .. } | EventKindData::Key(_) => rewards_hit.set(ci),
+                        EventKindData::Hp(v) if *v >= 150 || *v > loss_next => rewards_hit.set(ci),
+                        EventKindData::Door(_) | EventKindData::Monster(_) => next_extra.push(ci),
+                        _ => {}
+                    }
+                }
+            }
+
+            let mut next_seq = cur.seq.clone();
+            next_seq.push(idx);
+            if !rewards_hit.is_zero() {
+                if let Some(entry) = best_by_reward.iter_mut().find(|(rm, _, _)| *rm == rewards_hit) {
+                    if loss_next < entry.1 {
+                        entry.1 = loss_next;
+                        entry.2 = next_seq;
+                    }
+                } else {
+                    best_by_reward.push((rewards_hit, loss_next, next_seq));
+                }
+            } else if next_seq.len() < 2 && !next_extra.is_empty() {
+                q.push_back(MacroQ {
+                    vis: vis_next,
+                    added: added_next,
+                    keys: keys_next,
+                    loss: loss_next,
+                    seq: next_seq,
+                    extra: next_extra,
+                });
+            }
+        }
+    }
+
+    best_by_reward.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.len().cmp(&b.2.len())));
+    best_by_reward.into_iter().take(3).map(|(_, _, s)| s).collect()
+}
+
+fn find_rank_up_macro<B: BitSet>(
+    core: &TowerCore<B>,
+    state: &StateCore<B>,
+    contact_mask: &B,
+    allowed_mask: Option<&B>,
+) -> Option<Vec<usize>> {
+    if (state.rank as usize) >= core.growth.len() {
+        return None;
+    }
+    let need_xp = core.growth[state.rank as usize].0 - state.xp;
+    if need_xp <= 0 {
+        return None;
+    }
+
+    let mut rem = contact_mask.clone();
+    if let Some(am) = allowed_mask {
+        rem.and_assign(am);
+    }
+    let mut options: Vec<(i64, i64, usize)> = Vec::new();
+    let mut xp_sum = 0i64;
+    while let Some(idx) = rem.pop_lsb() {
+        if core.boss_index == Some(idx) {
+            continue;
+        }
+        if let EventKindData::Monster(en) = &core.events[idx] {
+            if en.xp <= 0 || en.xp >= need_xp {
+                continue;
+            }
+            if let Some(loss) = core.battle_loss(idx, state.attack, state.defense, state.ward) {
+                if loss < state.hp {
+                    options.push((loss, en.xp, idx));
+                    xp_sum += en.xp;
+                }
+            }
+        }
+    }
+    if xp_sum < need_xp {
+        return None;
+    }
+    options.sort_by(|a, b| {
+        (a.0 as f64 / a.1 as f64)
+            .total_cmp(&(b.0 as f64 / b.1 as f64))
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    options.truncate(16);
+
+    let mut dp: FxHashMap<i64, (i64, Vec<usize>)> = FxHashMap::default();
+    dp.insert(0, (0, Vec::new()));
+    for (loss, xp, idx) in options {
+        let keys_vals: Vec<(i64, i64, Vec<usize>)> =
+            dp.iter().map(|(&cx, (cl, seq))| (cx, *cl, seq.clone())).collect();
+        for (cur_xp, cur_loss, seq) in keys_vals {
+            let nl = cur_loss + loss;
+            if nl >= state.hp {
+                continue;
+            }
+            let nx = need_xp.min(cur_xp + xp);
+            let mut nseq = seq;
+            nseq.push(idx);
+            match dp.get_mut(&nx) {
+                Some(old) if nl >= old.0 => {}
+                Some(old) => *old = (nl, nseq),
+                None => {
+                    dp.insert(nx, (nl, nseq));
+                }
+            }
+        }
+    }
+    dp.get(&need_xp).and_then(|(_, seq)| {
+        if seq.len() >= 2 {
+            Some(seq.clone())
+        } else {
+            None
+        }
+    })
+}
+
+fn execute_chain<B: BitSet>(
+    core: &TowerCore<B>,
+    traces: &mut Vec<TraceNode>,
+    mut cur_trace: u32,
+    mut cur_st: StateCore<B>,
+    mut vis: B,
+    mut rc: B,
+    mut blk: B,
+    seq: &[usize],
+    allowed_mask: Option<&B>,
+) -> Option<(u32, StateCore<B>, B, B, B)> {
+    for &idx in seq {
+        if cur_st.done.test(idx) {
+            continue;
+        }
+        if !rc.test(idx) {
+            return None;
+        }
+        let origin = core.pick_origin(&vis, idx)?;
+        let nxt = core.resolve(&cur_st, idx, origin)?;
+        if core.keys_spare(&nxt).is_none() {
+            return None;
+        }
+        let (nv, nc, nb) = core.step_reach_inc(&nxt.done, nxt.at_cell, &vis, &rc, &blk, idx);
+        let tid = traces.len() as u32;
+        traces.push(TraceNode::event(cur_trace, idx));
+        let (ctid, cst, cv, crc, cblk) =
+            push_trace_chain(traces, tid, core, nxt, nv, nc, nb, allowed_mask);
+        cur_trace = ctid;
+        cur_st = cst;
+        vis = cv;
+        rc = crc;
+        blk = cblk;
+    }
+    Some((cur_trace, cur_st, vis, rc, blk))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn classify_reach<B: BitSet>(
+    core: &TowerCore<B>,
+    traces: &mut Vec<TraceNode>,
+    entry_trace_id: u32,
+    s: &StateCore<B>,
+    vis: &B,
+    raw_contacts: &B,
+    blocked: &B,
+    contact_mask: &B,
+    use_lazy: bool,
+    allowed_ref: Option<&B>,
+    idx: usize,
+    nxt: StateCore<B>,
+    loss: i64,
+    xp_val: i64,
+    origin: Option<u32>,
+    max_unlocking_loss: &mut i64,
+    unlocking_out: &mut Vec<(u32, StateCore<B>, B, B, B)>,
+    non_unlocking_monsters: &mut Vec<(f64, i64, usize)>,
+    hp_pocket_doors: &mut Vec<(u32, StateCore<B>, B, B, B)>,
+    hp_pocket_monsters: &mut Vec<(f64, i64, i64, i64, u32, StateCore<B>, B, B, B)>,
+    diag: &mut SearchDiag,
+) {
+    let (nv, nc, nb) =
+        core.step_reach_inc(&nxt.done, nxt.at_cell, vis, raw_contacts, blocked, idx);
+    if !core.is_symmetric
+        && core.has_shops
+        && origin.is_some()
+        && vis.intersects_not(&nv)
+        && core.has_shop_funds(s)
+    {
+        let lost_shops: Vec<usize> = (0..core.shops.len())
+            .filter(|&si| {
+                !core.shops[si].remote
+                    && vis.intersects(&core.shop_vis_mask[si])
+                    && !nv.intersects(&core.shop_vis_mask[si])
+            })
+            .collect();
+        if !lost_shops.is_empty() {
+            let orig_u = origin.unwrap();
+            for (cn_tid, cn_st) in
+                cashout_before_oneway(core, traces, entry_trace_id, s, vis, &lost_shops, diag)
+            {
+                if let Some(cnxt) = core.resolve(&cn_st, idx, orig_u) {
+                    let (cnv, cnc, cnb) = core.step_reach_inc(
+                        &cnxt.done,
+                        cnxt.at_cell,
+                        vis,
+                        raw_contacts,
+                        blocked,
+                        idx,
+                    );
+                    let tid = traces.len() as u32;
+                    traces.push(TraceNode::event(cn_tid, idx));
+                    unlocking_out.push(push_trace_chain(
+                        traces,
+                        tid,
+                        core,
+                        cnxt,
+                        cnv,
+                        cnc,
+                        cnb,
+                        allowed_ref,
+                    ));
+                }
+            }
+        }
+    }
+
+    if !use_lazy
+        || core.sentries.test(idx)
+        || core.toll_mask.test(idx)
+        || core.prereq_sources.test(idx)
+    {
+        if loss > *max_unlocking_loss {
+            *max_unlocking_loss = loss;
+        }
+        let tid = traces.len() as u32;
+        traces.push(TraceNode::event(entry_trace_id, idx));
+        unlocking_out.push(push_trace_chain(
+            traces,
+            tid,
+            core,
+            nxt,
+            nv,
+            nc,
+            nb,
+            allowed_ref,
+        ));
+        return;
+    }
+
+    let imm_new_non_hp = nc
+        .words()
+        .iter()
+        .zip(nxt.done.words())
+        .zip(contact_mask.words())
+        .zip(core.hp_mask.words())
+        .any(|(((&a, &b), &c), &hm)| (a & !b & !c & !hm) != 0);
+    let imm_new_any = nc
+        .words()
+        .iter()
+        .zip(nxt.done.words())
+        .zip(contact_mask.words())
+        .any(|((&a, &b), &c)| (a & !b & !c) != 0);
+    let opened_gate = core
+        .gate_grp
+        .map_or(false, |gg| nv.test(gg) && !vis.test(gg));
+    let opened_shop = core.has_shops && nv.xor_intersects(vis, &core.all_shop_vis_mask) && {
+        (0..core.shops.len())
+            .any(|si| nv.intersects(&core.shop_vis_mask[si]) && !vis.intersects(&core.shop_vis_mask[si]))
+    };
+
+    if !imm_new_any && !opened_gate && !opened_shop {
+        if xp_val >= 0 {
+            non_unlocking_monsters.push((loss as f64 / xp_val.max(1) as f64, loss, idx));
+        }
+        return;
+    }
+
+    let init_tid = traces.len() as u32;
+    traces.push(TraceNode::event(entry_trace_id, idx));
+    let (ctid, cst, cv, crc, cblk) =
+        push_trace_chain(traces, init_tid, core, nxt, nv, nc, nb, allowed_ref);
+
+    if !imm_new_non_hp && !opened_gate && !opened_shop {
+        let gained_non_hp = cst
+            .done
+            .words()
+            .iter()
+            .zip(s.done.words())
+            .zip(core.hp_mask.words())
+            .enumerate()
+            .any(|(wi, ((&cd, &sd), &hm))| {
+                let mut diff = cd & !sd & !hm;
+                if (idx >> 6) == wi {
+                    diff &= !(1u64 << (idx & 63));
+                }
+                diff != 0
+            });
+        let gained_any = cst
+            .done
+            .words()
+            .iter()
+            .zip(s.done.words())
+            .enumerate()
+            .any(|(wi, (&cd, &sd))| {
+                let mut diff = cd & !sd;
+                if (idx >> 6) == wi {
+                    diff &= !(1u64 << (idx & 63));
+                }
+                diff != 0
+            });
+        let after_new_any = crc
+            .words()
+            .iter()
+            .zip(cst.done.words())
+            .zip(contact_mask.words())
+            .any(|((&a, &b), &c)| (a & !b & !c) != 0);
+        let after_gate = core
+            .gate_grp
+            .map_or(false, |gg| cv.test(gg) && !vis.test(gg));
+        let after_shop = core.has_shops && cv.xor_intersects(vis, &core.all_shop_vis_mask) && {
+            (0..core.shops.len())
+                .any(|si| cv.intersects(&core.shop_vis_mask[si]) && !vis.intersects(&core.shop_vis_mask[si]))
+        };
+
+        if !gained_non_hp && !after_new_any && !after_gate && !after_shop {
+            if !gained_any {
+                if xp_val >= 0 {
+                    non_unlocking_monsters.push((loss as f64 / xp_val.max(1) as f64, loss, idx));
+                }
+                return;
+            }
+            if xp_val < 0 {
+                hp_pocket_doors.push((ctid, cst, cv, crc, cblk));
+            } else {
+                let gold_val = match &core.events[idx] {
+                    EventKindData::Monster(en) => en.gold,
+                    _ => 0,
+                };
+                let net_hp = cst.hp - s.hp;
+                hp_pocket_monsters.push((
+                    loss as f64 / xp_val.max(1) as f64,
+                    loss,
+                    net_hp,
+                    gold_val,
+                    ctid,
+                    cst,
+                    cv,
+                    crc,
+                    cblk,
+                ));
+            }
+            return;
+        }
+    }
+
+    if loss > *max_unlocking_loss {
+        *max_unlocking_loss = loss;
+    }
+    unlocking_out.push((ctid, cst, cv, crc, cblk));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn expand_node<B: BitSet>(
+    core: &TowerCore<B>,
+    traces: &mut Vec<TraceNode>,
+    entry: &BeamEntry<B>,
+    cfg: &SearchConfig<B>,
+    rem_gems_mask: &B,
+    use_keys_feasible: bool,
+    diag: &mut SearchDiag,
+    out: &mut Vec<(u32, StateCore<B>, B, B, B)>,
+) {
+    out.clear();
+    let s = &entry.state;
+    let vis = &entry.vis;
+    let raw_contacts = &entry.rc;
+    let blocked = &entry.blk;
+
+    let mut contact_mask = B::zero(core.words);
+    contact_mask.assign_and_not(raw_contacts, &s.done);
+    let mut rem = match &cfg.allowed_event_mask {
+        Some(am) => {
+            let mut r = B::zero(core.words);
+            r.assign_and(&contact_mask, am);
+            r
+        }
+        None => contact_mask.clone(),
+    };
+
+    let extra_used = cfg.extra_door_mask.count_and(&s.done);
+    let extra_avail = extra_used < cfg.extra_doors;
+    let can_rank = (s.rank as usize) < core.growth.len();
+    let mut rem_gems_cur = B::zero(core.words);
+    rem_gems_cur.assign_and_not(rem_gems_mask, &s.done);
+
+    let has_gold_sink = core.has_gold_shops || core.has_tolls;
+    let can_spend_gold = has_gold_sink || core.has_xp_shops;
+    let use_lazy = cfg.lazy_hp
+        && core.is_symmetric
+        && (!rem_gems_cur.is_zero() || core.has_shops)
+        && cfg.allowed_event_mask.is_none();
+
+    let mut non_unlocking_monsters: Vec<(f64, i64, usize)> = Vec::new();
+    let mut unlocking_out: Vec<(u32, StateCore<B>, B, B, B)> = Vec::new();
+    let mut hp_pocket_doors: Vec<(u32, StateCore<B>, B, B, B)> = Vec::new();
+    let mut hp_pocket_monsters: Vec<(f64, i64, i64, i64, u32, StateCore<B>, B, B, B)> = Vec::new();
+    let mut has_unaffordable_unlocking = false;
+    let mut reached_goal = false;
+    let mut unaffordable_unlock_monsters: Vec<(i64, usize)> = Vec::new();
+    let mut unbreakable_unlock_monsters: Vec<(i64, usize)> = Vec::new();
+    let mut max_unlocking_loss = 0i64;
+
+    let allowed_ref = cfg.allowed_event_mask.as_ref();
+
+    while let Some(idx) = rem.pop_lsb() {
+        if core.boss_index == Some(idx) {
+            if s.done.contains_all(&core.required) {
+                if let Some(origin) = core.pick_origin(vis, idx) {
+                    if core.has_shops && core.has_shop_funds(s) {
+                        if let Some((btid, bst)) = cashout_before_boss(
+                            core,
+                            traces,
+                            entry.trace_id,
+                            s,
+                            vis,
+                            idx,
+                            origin,
+                            diag,
+                        ) {
+                            reached_goal = true;
+                            out.push((
+                                btid,
+                                bst,
+                                B::zero(core.words),
+                                B::zero(core.words),
+                                B::zero(core.words),
+                            ));
+                        }
+                    } else if let Some(nxt) = core.resolve(s, idx, origin) {
+                        reached_goal = true;
+                        let tid = traces.len() as u32;
+                        traces.push(TraceNode::event(entry.trace_id, idx));
+                        out.push((
+                            tid,
+                            nxt,
+                            B::zero(core.words),
+                            B::zero(core.words),
+                            B::zero(core.words),
+                        ));
+                    }
+                    if !reached_goal {
+                        diag.boss_blocked += 1;
+                    }
+                }
+            }
+            continue;
+        }
+
+        match &core.events[idx] {
+            EventKindData::Door(_) => {
+                if !cfg.allowed_door_mask.test(idx)
+                    && !(extra_avail && cfg.extra_door_mask.test(idx))
+                {
+                    continue;
+                }
+                if !core.is_unlocking(&s.done, vis, &contact_mask, idx) {
+                    continue;
+                }
+                let origin = match core.pick_origin(vis, idx) {
+                    Some(c) => c,
+                    None => continue,
+                };
+                let nxt = match core.resolve(s, idx, origin) {
+                    Some(ns) => ns,
+                    None => continue,
+                };
+                let ok_k = if use_keys_feasible {
+                    core.keys_feasible(&nxt)
+                } else {
+                    core.keys_spare(&nxt).is_some()
+                };
+                if !ok_k {
+                    diag.key_feasibility_pruned += 1;
+                    continue;
+                }
+                classify_reach(
+                    core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
+                    use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                    &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                    &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                );
+            }
+            EventKindData::Toll(val) => {
+                if s.gold >= *val {
+                    if let Some(origin) = core.pick_origin(vis, idx) {
+                        if let Some(nxt) = core.resolve(s, idx, origin) {
+                            classify_reach(
+                                core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
+                                use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                                &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                                &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                            );
+                        }
+                    }
+                }
+            }
+            EventKindData::Monster(en) => {
+                if core.has_shops && core.goal_guard_mask.test(idx) {
+                    if let Some(boss_idx) = core.boss_index {
+                        if s.done.contains_all(&core.required) && core.has_shop_funds(s) {
+                            if let Some(origin) = core.pick_origin(vis, idx) {
+                                if let Some((gtid, gst)) = cashout_before_boss(
+                                    core,
+                                    traces,
+                                    entry.trace_id,
+                                    s,
+                                    vis,
+                                    idx,
+                                    origin,
+                                    diag,
+                                ) {
+                                    let (nv, nc, nb) = core.step_reach_inc(
+                                        &gst.done,
+                                        gst.at_cell,
+                                        vis,
+                                        raw_contacts,
+                                        blocked,
+                                        idx,
+                                    );
+                                    let (ctid, cst, cv, crc, _) = push_trace_chain(
+                                        traces,
+                                        gtid,
+                                        core,
+                                        gst,
+                                        nv,
+                                        nc,
+                                        nb,
+                                        allowed_ref,
+                                    );
+                                    if crc.test(boss_idx)
+                                        && !cst.done.test(boss_idx)
+                                        && cst.done.contains_all(&core.required)
+                                    {
+                                        if let Some(g_orig) = core.pick_origin(&cv, boss_idx) {
+                                            if let Some(g_nxt) = core.resolve(&cst, boss_idx, g_orig) {
+                                                reached_goal = true;
+                                                let bt = traces.len() as u32;
+                                                traces.push(TraceNode::event(ctid, boss_idx));
+                                                out.push((
+                                                    bt,
+                                                    g_nxt,
+                                                    B::zero(core.words),
+                                                    B::zero(core.words),
+                                                    B::zero(core.words),
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let loss = match core.battle_loss(idx, s.attack, s.defense, s.ward) {
+                    Some(l) => l,
+                    None => {
+                        diag.unbreakable += 1;
+                        if core.has_shops && core.is_unlocking(&s.done, vis, &contact_mask, idx) {
+                            unbreakable_unlock_monsters.push((en.defense, idx));
+                        }
+                        continue;
+                    }
+                };
+                if loss >= s.hp {
+                    diag.lethal_loss += 1;
+                    if core.is_unlocking(&s.done, vis, &contact_mask, idx) {
+                        if use_lazy {
+                            has_unaffordable_unlocking = true;
+                        }
+                        if core.has_shops {
+                            unaffordable_unlock_monsters.push((loss, idx));
+                        }
+                    }
+                    continue;
+                }
+                if core.is_unlocking(&s.done, vis, &contact_mask, idx) {
+                    if let Some(origin) = core.pick_origin(vis, idx) {
+                        if let Some(nxt) = core.resolve(s, idx, origin) {
+                            classify_reach(
+                                core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
+                                use_lazy, allowed_ref, idx, nxt, loss, en.xp, Some(origin),
+                                &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                                &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                            );
+                        }
+                    }
+                } else {
+                    non_unlocking_monsters.push((loss as f64 / en.xp.max(1) as f64, loss, idx));
+                }
+            }
+            EventKindData::Goal => {}
+            _ => {
+                if !core.is_symmetric {
+                    if let Some(origin) = core.pick_origin(vis, idx) {
+                        if let Some(nxt) = core.resolve(s, idx, origin) {
+                            classify_reach(
+                                core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
+                                use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                                &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                                &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut has_unlocking = !unlocking_out.is_empty();
+    out.extend(unlocking_out);
+
+    // Shop Rescue 1: buy HP to pass minimum-loss unaffordable unlocking monster.
+    if core.has_shops && !has_unlocking && !unaffordable_unlock_monsters.is_empty() && core.has_shop_funds(s) {
+        let &(_, m_idx) = unaffordable_unlock_monsters
+            .iter()
+            .min_by_key(|&&(l, _)| l)
+            .unwrap();
+        if let Some(m_origin) = core.pick_origin(vis, m_idx) {
+            diag.shop_rescue_calls += 1;
+            'r1_shops: for si in 0..core.shops.len() {
+                if !vis.intersects(&core.shop_vis_mask[si]) {
+                    continue;
+                }
+                let sh = &core.shops[si];
+                if core.shop_balance(s, sh.currency) <= 0 {
+                    continue;
+                }
+                let sh_orig = match core.pick_shop_origin(vis, si, s.at_cell) {
+                    Some(c) => c,
+                    None => continue,
+                };
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if opt.hp <= 0 || !opt.keys.is_empty() {
+                        continue;
+                    }
+                    let mut cur_st = s.clone();
+                    let mut cur_tid = entry.trace_id;
+                    for _ in 0..16 {
+                        let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
+                        let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
+                            Some(ns) => ns,
+                            None => break,
+                        };
+                        let tid = traces.len() as u32;
+                        traces.push(TraceNode::shop(cur_tid, si, oi));
+                        cur_tid = tid;
+                        cur_st = nxt_sh;
+                        diag.shop_buys += 1;
+                        if let Some(nxt_m) = core.resolve(&cur_st, m_idx, m_origin) {
+                            let (nv, nc, nb) = core.step_reach_inc(
+                                &nxt_m.done,
+                                nxt_m.at_cell,
+                                vis,
+                                raw_contacts,
+                                blocked,
+                                m_idx,
+                            );
+                            let mtid = traces.len() as u32;
+                            traces.push(TraceNode::event(cur_tid, m_idx));
+                            out.push(push_trace_chain(
+                                traces,
+                                mtid,
+                                core,
+                                nxt_m,
+                                nv,
+                                nc,
+                                nb,
+                                allowed_ref,
+                            ));
+                            has_unlocking = true;
+                            break 'r1_shops;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Shop Rescue 2a & 2b: buy stat upgrades to reduce loss or break armor.
+    if core.has_shops
+        && !has_unlocking
+        && (!unaffordable_unlock_monsters.is_empty() || !unbreakable_unlock_monsters.is_empty())
+        && core.has_shop_funds(s)
+    {
+        if !unaffordable_unlock_monsters.is_empty() {
+            let &(prev_loss0, m_idx) = unaffordable_unlock_monsters
+                .iter()
+                .min_by_key(|&&(l, _)| l)
+                .unwrap();
+            if let Some(m_origin) = core.pick_origin(vis, m_idx) {
+                diag.shop_rescue_calls += 1;
+                let (magic_nz, solid_gap) = match &core.events[m_idx] {
+                    EventKindData::Monster(en) => {
+                        let m = match en.magic {
+                            crate::model::MagicKind::None => false,
+                            crate::model::MagicKind::Full => true,
+                            crate::model::MagicKind::Ratio(r) => r != 0.0,
+                        };
+                        (m, en.solid_gap)
+                    }
+                    _ => (false, 0),
+                };
+                'r2a_shops: for si in 0..core.shops.len() {
+                    if !vis.intersects(&core.shop_vis_mask[si]) {
+                        continue;
+                    }
+                    let sh = &core.shops[si];
+                    if core.shop_balance(s, sh.currency) <= 0 {
+                        continue;
+                    }
+                    let sh_orig = match core.pick_shop_origin(vis, si, s.at_cell) {
+                        Some(c) => c,
+                        None => continue,
+                    };
+                    for (oi, opt) in sh.options.iter().enumerate() {
+                        if !opt.keys.is_empty()
+                            || !((opt.defense > 0 && !magic_nz)
+                                || (opt.attack > 0 && solid_gap == 0)
+                                || (core.use_ward && opt.ward > 0))
+                        {
+                            continue;
+                        }
+                        let mut cur_st = s.clone();
+                        let mut cur_tid = entry.trace_id;
+                        let mut prev_loss = prev_loss0;
+                        for _ in 0..16 {
+                            let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
+                            let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
+                                Some(ns) => ns,
+                                None => break,
+                            };
+                            let tid = traces.len() as u32;
+                            traces.push(TraceNode::shop(cur_tid, si, oi));
+                            cur_tid = tid;
+                            cur_st = nxt_sh;
+                            diag.shop_buys += 1;
+                            if let Some(nxt_m) = core.resolve(&cur_st, m_idx, m_origin) {
+                                let (nv, nc, nb) = core.step_reach_inc(
+                                    &nxt_m.done,
+                                    nxt_m.at_cell,
+                                    vis,
+                                    raw_contacts,
+                                    blocked,
+                                    m_idx,
+                                );
+                                let mtid = traces.len() as u32;
+                                traces.push(TraceNode::event(cur_tid, m_idx));
+                                out.push(push_trace_chain(
+                                    traces,
+                                    mtid,
+                                    core,
+                                    nxt_m,
+                                    nv,
+                                    nc,
+                                    nb,
+                                    allowed_ref,
+                                ));
+                                has_unlocking = true;
+                                break 'r2a_shops;
+                            }
+                            match core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward) {
+                                Some(nl) if nl < prev_loss => prev_loss = nl,
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+            }
+        } else if !unbreakable_unlock_monsters.is_empty() {
+            let &(e_def, m_idx) = unbreakable_unlock_monsters
+                .iter()
+                .min_by_key(|&&(ed, _)| ed)
+                .unwrap();
+            if let Some(m_origin) = core.pick_origin(vis, m_idx) {
+                diag.shop_rescue_calls += 1;
+                'r2b_shops: for si in 0..core.shops.len() {
+                    if !vis.intersects(&core.shop_vis_mask[si]) {
+                        continue;
+                    }
+                    let sh = &core.shops[si];
+                    if core.shop_balance(s, sh.currency) <= 0 {
+                        continue;
+                    }
+                    let sh_orig = match core.pick_shop_origin(vis, si, s.at_cell) {
+                        Some(c) => c,
+                        None => continue,
+                    };
+                    for (oi, opt) in sh.options.iter().enumerate() {
+                        if !opt.keys.is_empty() || opt.attack <= 0 {
+                            continue;
+                        }
+                        let k_break = (e_def - s.attack).div_euclid(opt.attack) + 1;
+                        if !(1..=16).contains(&k_break) {
+                            continue;
+                        }
+                        let mut cur_st = s.clone();
+                        let mut cur_tid = entry.trace_id;
+                        let mut ok = true;
+                        for _ in 0..k_break {
+                            let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
+                            if let Some(nxt_sh) = core.resolve_shop(&cur_st, si, oi, ocell) {
+                                let tid = traces.len() as u32;
+                                traces.push(TraceNode::shop(cur_tid, si, oi));
+                                cur_tid = tid;
+                                cur_st = nxt_sh;
+                                diag.shop_buys += 1;
+                            } else {
+                                ok = false;
+                                break;
+                            }
+                        }
+                        if !ok {
+                            continue;
+                        }
+                        if let Some(nxt_m) = core.resolve(&cur_st, m_idx, m_origin) {
+                            let (nv, nc, nb) = core.step_reach_inc(
+                                &nxt_m.done,
+                                nxt_m.at_cell,
+                                vis,
+                                raw_contacts,
+                                blocked,
+                                m_idx,
+                            );
+                            let mtid = traces.len() as u32;
+                            traces.push(TraceNode::event(cur_tid, m_idx));
+                            out.push(push_trace_chain(
+                                traces,
+                                mtid,
+                                core,
+                                nxt_m,
+                                nv,
+                                nc,
+                                nb,
+                                allowed_ref,
+                            ));
+                            has_unlocking = true;
+                            break 'r2b_shops;
+                        }
+                        let mut prev_loss =
+                            core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward);
+                        for _ in 0..2 {
+                            let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
+                            let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
+                                Some(ns) => ns,
+                                None => break,
+                            };
+                            let tid = traces.len() as u32;
+                            traces.push(TraceNode::shop(cur_tid, si, oi));
+                            cur_tid = tid;
+                            cur_st = nxt_sh;
+                            diag.shop_buys += 1;
+                            if let Some(nxt_m) = core.resolve(&cur_st, m_idx, m_origin) {
+                                let (nv, nc, nb) = core.step_reach_inc(
+                                    &nxt_m.done,
+                                    nxt_m.at_cell,
+                                    vis,
+                                    raw_contacts,
+                                    blocked,
+                                    m_idx,
+                                );
+                                let mtid = traces.len() as u32;
+                                traces.push(TraceNode::event(cur_tid, m_idx));
+                                out.push(push_trace_chain(
+                                    traces,
+                                    mtid,
+                                    core,
+                                    nxt_m,
+                                    nv,
+                                    nc,
+                                    nb,
+                                    allowed_ref,
+                                ));
+                                has_unlocking = true;
+                                break 'r2b_shops;
+                            }
+                            let nl =
+                                core.battle_loss(m_idx, cur_st.attack, cur_st.defense, cur_st.ward);
+                            match (nl, prev_loss) {
+                                (Some(a), Some(b)) if a < b => prev_loss = Some(a),
+                                (Some(a), None) => prev_loss = Some(a),
+                                _ => break,
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if cfg.enable_macros
+        && (!rem_gems_cur.is_zero() || core.key_mask.intersects_not(&s.done))
+    {
+        let seqs = find_breakthrough_macros(
+            core,
+            s,
+            &contact_mask,
+            vis,
+            &cfg.allowed_door_mask,
+        );
+        for seq in seqs {
+            if let Some(am) = allowed_ref {
+                if seq.iter().any(|&i| !am.test(i)) {
+                    continue;
+                }
+            }
+            if let Some(res) = execute_chain(
+                core,
+                traces,
+                entry.trace_id,
+                s.clone(),
+                vis.clone(),
+                raw_contacts.clone(),
+                blocked.clone(),
+                &seq,
+                allowed_ref,
+            ) {
+                has_unlocking = true;
+                out.push(res);
+            }
+        }
+    }
+
+    if cfg.enable_macros && can_rank {
+        if let Some(rseq) = find_rank_up_macro(core, s, &contact_mask, allowed_ref) {
+            if let Some(res) = execute_chain(
+                core,
+                traces,
+                entry.trace_id,
+                s.clone(),
+                vis.clone(),
+                raw_contacts.clone(),
+                blocked.clone(),
+                &rseq,
+                allowed_ref,
+            ) {
+                out.push(res);
+            }
+        }
+    }
+
+    if !(has_unlocking || reached_goal) {
+        diag.no_unlocking += 1;
+    }
+
+    if !hp_pocket_doors.is_empty()
+        && (!has_unlocking || has_unaffordable_unlocking || s.hp <= max_unlocking_loss)
+    {
+        out.extend(hp_pocket_doors);
+    }
+
+    let mut extra_non_unlock: Vec<(f64, i64, i64, u32, StateCore<B>, B, B, B)> = Vec::new();
+    if !hp_pocket_monsters.is_empty() {
+        let need_hp = !has_unlocking || has_unaffordable_unlocking;
+        for (ratio, loss, net_hp, gold_val, ctid, cst, cv, crc, cblk) in hp_pocket_monsters {
+            let earns_currency =
+                (has_gold_sink && gold_val > 0) || (core.has_xp_shops && cst.xp > s.xp);
+            if !core.is_full_clear && net_hp <= 0 && !can_rank && !earns_currency {
+                continue;
+            }
+            if need_hp || (net_hp > 0 && s.hp <= max_unlocking_loss + loss) {
+                out.push((ctid, cst, cv, crc, cblk));
+            } else {
+                extra_non_unlock.push((ratio, loss, gold_val, ctid, cst, cv, crc, cblk));
+            }
+        }
+    }
+
+    if !non_unlocking_monsters.is_empty() || !extra_non_unlock.is_empty() {
+        if core.is_full_clear && (rem_gems_cur.is_zero() || !has_unlocking) {
+            for (_, _, idx) in non_unlocking_monsters {
+                if let Some(origin) = core.pick_origin(vis, idx) {
+                    if let Some(nxt) = core.resolve(s, idx, origin) {
+                        let (nv, nc, nb) = core.step_reach_inc(
+                            &nxt.done,
+                            nxt.at_cell,
+                            vis,
+                            raw_contacts,
+                            blocked,
+                            idx,
+                        );
+                        let tid = traces.len() as u32;
+                        traces.push(TraceNode::event(entry.trace_id, idx));
+                        out.push(push_trace_chain(
+                            traces,
+                            tid,
+                            core,
+                            nxt,
+                            nv,
+                            nc,
+                            nb,
+                            allowed_ref,
+                        ));
+                    }
+                }
+            }
+            for (_, _, _, ctid, cst, cv, crc, cblk) in extra_non_unlock {
+                out.push((ctid, cst, cv, crc, cblk));
+            }
+        } else if can_rank {
+            enum CombItem<B: BitSet> {
+                Idx(usize),
+                Cached((u32, StateCore<B>, B, B, B)),
+            }
+            let mut comb: Vec<(f64, i64, usize, CombItem<B>)> =
+                Vec::with_capacity(non_unlocking_monsters.len() + extra_non_unlock.len());
+            for (ord, (r, l, idx)) in non_unlocking_monsters.into_iter().enumerate() {
+                comb.push((r, l, ord, CombItem::Idx(idx)));
+            }
+            let off = comb.len();
+            for (ord, (r, l, _, ctid, cst, cv, crc, cblk)) in extra_non_unlock.into_iter().enumerate() {
+                comb.push((r, l, off + ord, CombItem::Cached((ctid, cst, cv, crc, cblk))));
+            }
+            comb.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            for (_, _, _, item) in comb.into_iter().take(2) {
+                match item {
+                    CombItem::Cached(cached) => out.push(cached),
+                    CombItem::Idx(idx) => {
+                        if let Some(origin) = core.pick_origin(vis, idx) {
+                            if let Some(nxt) = core.resolve(s, idx, origin) {
+                                let (nv, nc, nb) = core.step_reach_inc(
+                                    &nxt.done,
+                                    nxt.at_cell,
+                                    vis,
+                                    raw_contacts,
+                                    blocked,
+                                    idx,
+                                );
+                                let tid = traces.len() as u32;
+                                traces.push(TraceNode::event(entry.trace_id, idx));
+                                out.push(push_trace_chain(
+                                    traces,
+                                    tid,
+                                    core,
+                                    nxt,
+                                    nv,
+                                    nc,
+                                    nb,
+                                    allowed_ref,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        } else if can_spend_gold {
+            enum CurItem<B: BitSet> {
+                Idx(usize),
+                Cached((u32, StateCore<B>, B, B, B)),
+            }
+            let mut currency_cands: Vec<(f64, i64, usize, CurItem<B>)> = Vec::new();
+            let low_hp_cap = s.hp.div_euclid(4);
+            let stuck_mode = !has_unlocking || !unaffordable_unlock_monsters.is_empty();
+            for (ord, (_, loss, idx)) in non_unlocking_monsters.into_iter().enumerate() {
+                let (g_drop, xp_drop) = match &core.events[idx] {
+                    EventKindData::Monster(en) => (en.gold, en.xp),
+                    _ => (0, 0),
+                };
+                let reward = (if has_gold_sink { g_drop } else { 0 })
+                    .max(if core.has_xp_shops { xp_drop } else { 0 });
+                if reward <= 0 {
+                    continue;
+                }
+                if stuck_mode || loss == 0 || loss <= low_hp_cap {
+                    currency_cands.push((loss as f64 / reward as f64, loss, ord, CurItem::Idx(idx)));
+                }
+            }
+            let off = currency_cands.len();
+            for (ord, (_, loss, g_drop, ctid, cst, cv, crc, cblk)) in
+                extra_non_unlock.into_iter().enumerate()
+            {
+                let reward = (if has_gold_sink { g_drop } else { 0 })
+                    .max(if core.has_xp_shops { cst.xp - s.xp } else { 0 });
+                if reward <= 0 {
+                    continue;
+                }
+                if stuck_mode || loss == 0 || loss <= low_hp_cap {
+                    currency_cands.push((
+                        loss as f64 / reward as f64,
+                        loss,
+                        off + ord,
+                        CurItem::Cached((ctid, cst, cv, crc, cblk)),
+                    ));
+                }
+            }
+            currency_cands.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+            let limit = if stuck_mode { 3 } else { 2 };
+            for (_, _, _, item) in currency_cands.into_iter().take(limit) {
+                match item {
+                    CurItem::Cached(cached) => out.push(cached),
+                    CurItem::Idx(idx) => {
+                        if let Some(origin) = core.pick_origin(vis, idx) {
+                            if let Some(nxt) = core.resolve(s, idx, origin) {
+                                let (nv, nc, nb) = core.step_reach_inc(
+                                    &nxt.done,
+                                    nxt.at_cell,
+                                    vis,
+                                    raw_contacts,
+                                    blocked,
+                                    idx,
+                                );
+                                let tid = traces.len() as u32;
+                                traces.push(TraceNode::event(entry.trace_id, idx));
+                                out.push(push_trace_chain(
+                                    traces,
+                                    tid,
+                                    core,
+                                    nxt,
+                                    nv,
+                                    nc,
+                                    nb,
+                                    allowed_ref,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn bucketed_beam_search<B: BitSet>(
+    core: &TowerCore<B>,
+    start_state: StateCore<B>,
+    unreachable_hp: &B,
+    cfg: &SearchConfig<B>,
+) -> SearchOutcome<B> {
+    let mut diag = SearchDiag::default();
+    diag.ensure_bucket(core.total_work);
+
+    let deadline = cfg.deadline_secs.map(|s| {
+        if s <= 0.0 {
+            Instant::now()
+        } else {
+            Instant::now() + Duration::from_secs_f64(s)
+        }
+    });
+    if let Some(dl) = deadline {
+        if Instant::now() >= dl {
+            diag.deadline_hit += 1;
+            return SearchOutcome {
+                sol_actions: None,
+                sol_hp: None,
+                near_actions: None,
+                near_hp: None,
+                near_state: None,
+                expanded: 0,
+                diag,
+            };
+        }
+    }
+
+    let mut traces: Vec<TraceNode> = Vec::with_capacity(4096);
+    traces.push(TraceNode::root());
+    let allowed_ref = cfg.allowed_event_mask.as_ref();
+
+    let (vis0_raw, rc0_raw, blk0_raw) = core.init_reach(&start_state.done, start_state.at_cell);
+    let (root_tid, root_st, vis0, rc0, blk0) = push_trace_chain(
+        &mut traces,
+        0,
+        core,
+        start_state,
+        vis0_raw,
+        rc0_raw,
+        blk0_raw,
+        allowed_ref,
+    );
+
+    let mut sig_mask = B::zero(core.words);
+    sig_mask.assign_or(&cfg.allowed_door_mask, &core.item_mask);
+    if cfg.extra_doors > 0 {
+        sig_mask.or_assign(&cfg.extra_door_mask);
+    }
+
+    let use_currency_pareto = core.has_shops || core.has_tolls;
+    let effective_hp_bound_gt: Option<i64> = if cfg.hp_bound_gt.is_some() {
+        cfg.hp_bound_gt
+    } else if cfg.target_done.is_none()
+        && !core.relaxed_keys
+        && !use_currency_pareto
+        && !core.has_nonmonotone_traits
+        && (core.is_full_clear
+            || (core.boss_final_loss < 1_000_000_000
+                && core.exit_hp_bound(&root_st, unreachable_hp) >= 1))
+    {
+        Some(0)
+    } else {
+        None
+    };
+
+    let is_target = |st: &StateCore<B>, visited: &B| -> bool {
+        if let Some(td) = &cfg.target_done {
+            st.done == *td && cfg.target_comp.as_ref().map_or(false, |tc| visited == tc)
+        } else {
+            st.at_cell == core.exit_cell
+        }
+    };
+
+    let use_keys_feasible = !core.is_full_clear;
+    let spares0 = if use_keys_feasible {
+        if !core.keys_feasible(&root_st) {
+            diag.key_feasibility_pruned += 1;
+            return SearchOutcome {
+                sol_actions: None,
+                sol_hp: None,
+                near_actions: None,
+                near_hp: None,
+                near_state: None,
+                expanded: 0,
+                diag,
+            };
+        }
+        KeyArray::from_slice(&[], core.num_keys)
+    } else {
+        match core.keys_spare(&root_st) {
+            Some(sp) => sp,
+            None => {
+                diag.key_feasibility_pruned += 1;
+                return SearchOutcome {
+                    sol_actions: None,
+                    sol_hp: None,
+                    near_actions: None,
+                    near_hp: None,
+                    near_state: None,
+                    expanded: 0,
+                    diag,
+                };
+            }
+        }
+    };
+
+    if is_target(&root_st, &vis0) {
+        let actions = TraceNode::decode_path(&traces, root_tid);
+        return SearchOutcome {
+            sol_actions: Some(actions.clone()),
+            sol_hp: Some(root_st.hp),
+            near_actions: Some(actions),
+            near_hp: Some(root_st.hp),
+            near_state: Some(root_st),
+            expanded: 0,
+            diag,
+        };
+    }
+
+    let mut heur = HeuristicRuntime::from_spec(core, &cfg.heur_spec);
+    let mut prog_mask = B::zero(core.words);
+    if core.is_full_clear {
+        prog_mask = core.required.clone();
+    } else {
+        prog_mask.assign_or(&core.work_mask, &core.gem_mask);
+    }
+
+    let b0 = core.work_mask.count_and(&root_st.done) as usize;
+    let mut best: Option<(u32, i64)> = None;
+    let mut best_near_tid = root_tid;
+    let mut best_near_state = root_st.clone();
+    let mut best_near_req = prog_mask.count_and(&root_st.done);
+    let mut expanded = 0u64;
+    let mut next_seq = 1u64;
+
+    let root_entry = BeamEntry {
+        trace_id: root_tid,
+        seq_id: next_seq,
+        state: root_st.clone(),
+        vis: vis0.clone(),
+        rc: rc0,
+        blk: blk0,
+        spares: spares0,
+    };
+
+    let mut pareto_buckets: FxHashMap<usize, FxHashMap<ParetoKey<B>, Vec<BeamEntry<B>>>> =
+        FxHashMap::default();
+    let mut plain_buckets: FxHashMap<usize, FxHashMap<(B, B), BeamEntry<B>>> = FxHashMap::default();
+    if use_currency_pareto {
+        let rk = ParetoKey {
+            done: root_entry.state.done.clone(),
+            vis: root_entry.vis.clone(),
+            attack: root_entry.state.attack,
+            defense: root_entry.state.defense,
+            ward: root_entry.state.ward,
+            keys: root_entry.state.keys.clone(),
+            shop_counts: root_entry.state.shop_counts.clone(),
+            rank_key: if core.has_xp_shops {
+                root_entry.state.rank
+            } else {
+                0
+            },
+        };
+        let mut hm = FxHashMap::default();
+        hm.insert(rk, vec![root_entry]);
+        pareto_buckets.insert(b0, hm);
+    } else {
+        let mut hm = FxHashMap::default();
+        hm.insert((root_entry.state.done.clone(), root_entry.vis.clone()), root_entry);
+        plain_buckets.insert(b0, hm);
+    }
+
+    let macro_cap_frac = if core.has_shops {
+        0.70
+    } else if !core.perm_src_mask.is_zero() {
+        0.25
+    } else {
+        0.70
+    };
+
+    let mut max_b = core.total_work;
+    let mut b_iter: isize = b0 as isize - 1;
+    let mut expand_buf: Vec<(u32, StateCore<B>, B, B, B)> = Vec::with_capacity(64);
+
+    while b_iter < max_b as isize {
+        b_iter += 1;
+        let b = b_iter as usize;
+        diag.ensure_bucket(b);
+
+        let beam: Vec<BeamEntry<B>>;
+        let drops_before = diag.beam_dropped;
+        if use_currency_pareto {
+            let bucket = match pareto_buckets.remove(&b) {
+                Some(bk) if !bk.is_empty() => bk,
+                _ => continue,
+            };
+            diag.buckets_visited += 1;
+            diag.max_bucket_progress = diag.max_bucket_progress.max(b);
+            let mut raw_entries: Vec<BeamEntry<B>> = Vec::new();
+            for plist in bucket.into_values() {
+                let sz = plist.len().min(5);
+                diag.pareto_group_sizes[sz] += 1;
+                raw_entries.extend(plist);
+            }
+            raw_entries.sort_by_key(|e| e.seq_id);
+            let raw_len = raw_entries.len();
+            let mut selected = select_diverse_beam(
+                core,
+                &mut heur,
+                raw_entries,
+                cfg.width,
+                &sig_mask,
+                core.has_shops,
+                core.has_shops && cfg.allow_hp_buys,
+                macro_cap_frac,
+                cfg.goal_progress_bonus,
+            );
+            let dropped = raw_len - selected.len();
+            if dropped > 0 {
+                diag.beam_truncated_count += 1;
+                diag.beam_dropped += dropped as u64;
+            }
+            if core.has_shops {
+                let t_sh = Instant::now();
+                selected = expand_shop_beam(
+                    core,
+                    &mut heur,
+                    &mut traces,
+                    &mut next_seq,
+                    selected,
+                    cfg.width,
+                    &sig_mask,
+                    cfg.allow_hp_buys,
+                    cfg.goal_progress_bonus,
+                    &mut diag,
+                );
+                diag.shop_beam_ns += t_sh.elapsed().as_nanos() as u64;
+            }
+            beam = selected;
+        } else {
+            let bucket = match plain_buckets.remove(&b) {
+                Some(bk) if !bk.is_empty() => bk,
+                _ => continue,
+            };
+            diag.buckets_visited += 1;
+            diag.max_bucket_progress = diag.max_bucket_progress.max(b);
+            let mut raw_entries: Vec<BeamEntry<B>> = bucket.into_values().collect();
+            raw_entries.sort_by_key(|e| e.seq_id);
+            let raw_len = raw_entries.len();
+            let selected = select_diverse_beam(
+                core,
+                &mut heur,
+                raw_entries,
+                cfg.width,
+                &sig_mask,
+                false,
+                false,
+                macro_cap_frac,
+                cfg.goal_progress_bonus,
+            );
+            let dropped = raw_len - selected.len();
+            if dropped > 0 {
+                diag.beam_truncated_count += 1;
+                diag.beam_dropped += dropped as u64;
+            }
+            beam = selected;
+        }
+        diag.bucket_beam_dropped[b] += diag.beam_dropped - drops_before;
+
+        for (idx_in_beam, entry) in beam.iter().enumerate() {
+            if let Some(dl) = deadline {
+                if (idx_in_beam & 7) == 0 && Instant::now() >= dl {
+                    diag.deadline_hit += 1;
+                    diag.nodes_expanded += idx_in_beam as u64;
+                    diag.bucket_nodes_expanded[b] += idx_in_beam as u64;
+                    return SearchOutcome {
+                        sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
+                        sol_hp: best.map(|(_, hp)| hp),
+                        near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
+                        near_hp: Some(best_near_state.hp),
+                        near_state: Some(best_near_state),
+                        expanded,
+                        diag,
+                    };
+                }
+            }
+
+            let before_node = expanded;
+            expand_node(
+                core,
+                &mut traces,
+                entry,
+                cfg,
+                &core.gem_mask,
+                use_keys_feasible,
+                &mut diag,
+                &mut expand_buf,
+            );
+
+            for (cand_tid, new_st, cand_vis, cand_rc, cand_blk) in expand_buf.drain(..) {
+                expanded += 1;
+                if new_st.at_cell == core.exit_cell && cfg.target_done.is_none() {
+                    if best.map_or(true, |(_, bhp)| new_st.hp > bhp) {
+                        best = Some((cand_tid, new_st.hp));
+                    }
+                    if cfg.stop_on_first {
+                        diag.nodes_expanded += idx_in_beam as u64 + 1;
+                        diag.bucket_nodes_expanded[b] += idx_in_beam as u64 + 1;
+                        return SearchOutcome {
+                            sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
+                            sol_hp: best.map(|(_, hp)| hp),
+                            near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
+                            near_hp: Some(best_near_state.hp),
+                            near_state: Some(best_near_state),
+                            expanded,
+                            diag,
+                        };
+                    }
+                    continue;
+                }
+
+                let req_cnt = prog_mask.count_and(&new_st.done);
+                if req_cnt > best_near_req
+                    || (req_cnt == best_near_req && new_st.hp > best_near_state.hp)
+                {
+                    best_near_tid = cand_tid;
+                    best_near_req = req_cnt;
+                    best_near_state = new_st.clone();
+                }
+
+                if is_target(&new_st, &cand_vis) {
+                    if best.map_or(true, |(_, bhp)| new_st.hp > bhp) {
+                        best = Some((cand_tid, new_st.hp));
+                    }
+                    if cfg.stop_on_first {
+                        diag.nodes_expanded += idx_in_beam as u64 + 1;
+                        diag.bucket_nodes_expanded[b] += idx_in_beam as u64 + 1;
+                        return SearchOutcome {
+                            sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
+                            sol_hp: best.map(|(_, hp)| hp),
+                            near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
+                            near_hp: Some(best_near_state.hp),
+                            near_state: Some(best_near_state),
+                            expanded,
+                            diag,
+                        };
+                    }
+                    continue;
+                }
+
+                if let Some(gt) = effective_hp_bound_gt {
+                    if core.exit_hp_bound(&new_st, unreachable_hp) <= gt {
+                        diag.hp_bound_pruned += 1;
+                        continue;
+                    }
+                }
+
+                let spares = if use_keys_feasible {
+                    if !core.keys_feasible(&new_st) {
+                        diag.key_feasibility_pruned += 1;
+                        continue;
+                    }
+                    KeyArray::from_slice(&[], core.num_keys)
+                } else {
+                    match core.keys_spare(&new_st) {
+                        Some(sp) => sp,
+                        None => {
+                            diag.key_feasibility_pruned += 1;
+                            continue;
+                        }
+                    }
+                };
+
+                let mut dest_b = core.work_mask.count_and(&new_st.done) as usize;
+                if dest_b <= b {
+                    dest_b = b + 1;
+                }
+                if dest_b > max_b {
+                    max_b = dest_b;
+                    diag.ensure_bucket(max_b);
+                }
+                next_seq += 1;
+                let cand_entry = BeamEntry {
+                    trace_id: cand_tid,
+                    seq_id: next_seq,
+                    state: new_st,
+                    vis: cand_vis,
+                    rc: cand_rc,
+                    blk: cand_blk,
+                    spares,
+                };
+
+                if use_currency_pareto {
+                    let k = ParetoKey {
+                        done: cand_entry.state.done.clone(),
+                        vis: cand_entry.vis.clone(),
+                        attack: cand_entry.state.attack,
+                        defense: cand_entry.state.defense,
+                        ward: cand_entry.state.ward,
+                        keys: cand_entry.state.keys.clone(),
+                        shop_counts: cand_entry.state.shop_counts.clone(),
+                        rank_key: if core.has_xp_shops {
+                            cand_entry.state.rank
+                        } else {
+                            0
+                        },
+                    };
+                    let vec_ref = pareto_buckets.entry(dest_b).or_default().entry(k).or_default();
+                    let dropped = retain_currency_pareto(
+                        vec_ref,
+                        cand_entry,
+                        core.has_xp_shops,
+                        core.has_lp_shops,
+                    );
+                    if dropped > 0 {
+                        diag.currency_pareto_dropped += dropped as u64;
+                    }
+                } else {
+                    let k = (cand_entry.state.done.clone(), cand_entry.vis.clone());
+                    let db = plain_buckets.entry(dest_b).or_default();
+                    match db.get_mut(&k) {
+                        Some(old) => {
+                            diag.dominated_pruned += 1;
+                            if old.state.hp < cand_entry.state.hp {
+                                *old = cand_entry;
+                            }
+                        }
+                        None => {
+                            db.insert(k, cand_entry);
+                        }
+                    }
+                }
+            }
+            if before_node == expanded {
+                diag.dead_end_pruned += 1;
+            }
+        }
+        diag.nodes_expanded += beam.len() as u64;
+        diag.bucket_nodes_expanded[b] += beam.len() as u64;
+    }
+
+    SearchOutcome {
+        sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
+        sol_hp: best.map(|(_, hp)| hp),
+        near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
+        near_hp: Some(best_near_state.hp),
+        near_state: Some(best_near_state),
+        expanded,
+        diag,
+    }
+}

@@ -18,6 +18,7 @@ from .lightq_necropolis import Necropolis, load_entry
 from .lightq_sample import DATA, Node, verify_records
 from .paths import REPLAY_DIR
 from .rgss import load, string
+from .rust_core import HAS_RUST_CORE, RustTowerBridge
 
 
 def _event_key_qty(value, color):
@@ -1380,6 +1381,13 @@ def _smooth_stat_priority(analysis, atk_mult=1.0, def_mult=1.0, ward_mult=1.0, k
                         val += key_weight * avg_ad * min(cnt, rem_doors)
         return val
 
+    _priority._rust_heur_spec = (
+        "smooth_stat",
+        float(atk_mult),
+        float(def_mult),
+        float(ward_mult),
+        float(key_weight),
+    )
     return _priority
 
 
@@ -1545,6 +1553,13 @@ def _shop_exchange_priority(analysis, atk_mult=1.8, def_mult=0.75, key_cost_scal
                     score += bal * (live_rate - base_rate)
         return score
 
+    priority._rust_heur_spec = (
+        "shop_exchange",
+        float(atk_mult),
+        float(def_mult),
+        float(key_cost_scale),
+        float(gold_mult),
+    )
     return priority
 
 
@@ -1747,6 +1762,15 @@ class DynamicHeuristic:
             )
             self._req_m_total = max(analysis.req_monster_mask.bit_count(), 1)
             self._boss_is_monster = analysis.tower.events[analysis.boss_index].kind == "monster"
+        self._rust_heur_spec = (
+            "dynamic",
+            float(gamma),
+            float(key_scale),
+            bool(dyn_sort),
+            tuple(float(x) for x in opt_door_penalty) if opt_door_penalty is not None else None,
+            float(gold_discount),
+            float(atk_pref),
+        )
 
     @staticmethod
     def _eval_blend_loss(val, ea, ed, ew, use_ward, easy, diff_scale):
@@ -3525,6 +3549,49 @@ def bucketed_beam_search(
     goal_progress_bonus=0.0,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
+    door_mask = sum(1 << i for i in allowed_doors)
+    extra_mask = (analysis.door_mask & ~door_mask) if extra_doors > 0 else 0
+
+    heur_spec = getattr(priority_fn, "_rust_heur_spec", None)
+    if (
+        HAS_RUST_CORE
+        and heur_spec is not None
+        and hasattr(tower, "parts")
+        and hasattr(analysis, "_collect_skip_mask")
+        and (accept_fn is None or hasattr(accept_fn, "_rust_hp_bound_gt"))
+    ):
+        bridge = getattr(analysis, "_rust_bridge", None)
+        if bridge is None:
+            bridge = RustTowerBridge.from_analysis(tower, analysis)
+            analysis._rust_bridge = bridge
+        unreachable_hp = (
+            (analysis.hp_mask & ~analysis.reachable_hp_mask(door_mask))
+            if extra_doors == 0
+            else 0
+        )
+        root_in = start_node if start_node is not None else Node(tower.initial)
+        hp_bound_gt = getattr(accept_fn, "_rust_hp_bound_gt", None) if accept_fn is not None else None
+        return bridge.bucketed_beam_search(
+            width,
+            door_mask,
+            extra_mask,
+            heur_spec,
+            root_in,
+            hp_bound_gt=hp_bound_gt,
+            deadline=deadline,
+            extra_doors=extra_doors,
+            allowed_event_mask=allowed_event_mask,
+            target_done=target_done,
+            target_comp=target_comp,
+            enable_macros=enable_macros,
+            stop_on_first=stop_on_first,
+            lazy_hp=lazy_hp,
+            diagnostics=diagnostics,
+            allow_hp_buys=allow_hp_buys,
+            goal_progress_bonus=goal_progress_bonus,
+            unreachable_hp=unreachable_hp,
+        )
+
     if deadline is not None and perf_counter() >= deadline:
         if diagnostics is not None:
             diagnostics.deadline_hit += 1
@@ -3535,9 +3602,6 @@ def bucketed_beam_search(
     root, vis0, rc0, blk0 = collect_free(
         tower, analysis, root_in, vis0, rc0, blk0, allowed_event_mask
     )
-
-    door_mask = sum(1 << i for i in allowed_doors)
-    extra_mask = (analysis.door_mask & ~door_mask) if extra_doors > 0 else 0
     item_mask = getattr(analysis, "item_mask", 0)
     sig_mask = door_mask | extra_mask | item_mask
     has_shops = getattr(analysis, "has_shops", False)
@@ -3840,6 +3904,19 @@ def bucketed_beam_search(
     return best, best_near, expanded
 
 
+def _hp_only_priority(n, _):
+    return float(n.state.hp)
+
+
+_hp_only_priority._rust_heur_spec = ("hp_only",)
+
+
+def _make_exit_hp_gt_accept(analysis, target_hp):
+    fn = lambda s, thp=target_hp: analysis.exit_hp_bound(s) > thp
+    fn._rust_hp_bound_gt = int(target_hp)
+    return fn
+
+
 def finish_to_exit(tower, analysis, node, allowed_doors=None, diagnostics=None):
     """Complete any remaining doors/boss from a required-complete node."""
     if node is None:
@@ -3854,7 +3931,7 @@ def finish_to_exit(tower, analysis, node, allowed_doors=None, diagnostics=None):
         analysis,
         width=100,
         allowed_doors=doors,
-        priority_fn=lambda n, _: float(n.state.hp),
+        priority_fn=_hp_only_priority,
         start_node=node,
         enable_macros=False,
         diagnostics=diagnostics,
@@ -4012,7 +4089,7 @@ def cross_door_repair(tower, analysis, best_node, heuristic, deadline, width=400
                 allowed,
                 heuristic,
                 start_node=chain[start_pos],
-                accept_fn=lambda s, target=thp: analysis.exit_hp_bound(s) > target,
+                accept_fn=_make_exit_hp_gt_accept(analysis, thp),
                 deadline=deadline,
                 enable_macros=enable_macros,
                 lazy_hp=True,
@@ -4397,7 +4474,7 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             run_width = min(stage1_width, 60) if rlabel in ("free_conv_k0.2", "shop_narrow_fast") else stage1_width
         accept = (
             None if (analysis.has_shops or getattr(analysis, "has_nonmonotone_traits", False))
-            else ((lambda s, thp=best.state.hp: analysis.exit_hp_bound(s) > thp) if best is not None else None)
+            else (_make_exit_hp_gt_accept(analysis, best.state.hp) if best is not None else None)
         )
         run_diagnostics = new_diagnostics()
         sol, near, expanded = bucketed_beam_search(

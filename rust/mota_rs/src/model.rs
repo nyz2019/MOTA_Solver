@@ -1,4 +1,5 @@
 use crate::bitset::{BitSet, DynBits, FixedBits};
+use crate::combat::battle_loss_enemy;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Difficulty {
@@ -157,6 +158,14 @@ impl KeyArray {
         }
     }
 
+    #[inline]
+    pub fn set(&mut self, idx: usize, val: i32) {
+        match self {
+            KeyArray::Inline(arr) => arr[idx] = val,
+            KeyArray::Heap(slice) => slice[idx] = val,
+        }
+    }
+
     pub fn to_vec(&self, num_keys: usize) -> Vec<i32> {
         match self {
             KeyArray::Inline(arr) => arr[..num_keys].to_vec(),
@@ -226,6 +235,94 @@ impl ShopCountArray {
     }
 }
 
+/// Fast 8-bit chunked lookup table for remaining sum over `done` masks.
+#[derive(Clone, Debug)]
+pub struct ChunkSumTable {
+    pub total: i64,
+    pub tables: Box<[[i64; 256]]>,
+}
+
+impl ChunkSumTable {
+    pub fn from_values(vals: &[i64]) -> Self {
+        let mut total = 0i64;
+        for &v in vals {
+            total += v;
+        }
+        if total == 0 || vals.is_empty() {
+            return Self {
+                total: 0,
+                tables: Box::new([]),
+            };
+        }
+        let mut tables = Vec::with_capacity(vals.len().div_ceil(8));
+        for chunk in vals.chunks(8) {
+            let mut tbl = [0i64; 256];
+            for mask in 1usize..256 {
+                let lsb = mask.trailing_zeros() as usize;
+                let v = if lsb < chunk.len() { chunk[lsb] } else { 0 };
+                tbl[mask] = tbl[mask ^ (1 << lsb)] + v;
+            }
+            tables.push(tbl);
+        }
+        Self {
+            total,
+            tables: tables.into_boxed_slice(),
+        }
+    }
+
+    #[inline]
+    pub fn remaining<B: BitSet>(&self, done: &B) -> i64 {
+        if self.total == 0 {
+            return 0;
+        }
+        let mut rem = self.total;
+        let words = done.words();
+        for (ti, tbl) in self.tables.iter().enumerate() {
+            let wi = ti >> 3;
+            if wi >= words.len() {
+                break;
+            }
+            let b = ((words[wi] >> ((ti & 7) << 3)) & 0xff) as usize;
+            if b != 0 {
+                rem -= tbl[b];
+            }
+        }
+        rem
+    }
+
+    #[inline]
+    pub fn remaining_or<B: BitSet>(&self, done: &B, extra: &B) -> i64 {
+        if self.total == 0 {
+            return 0;
+        }
+        let mut rem = self.total;
+        let dw = done.words();
+        let ew = extra.words();
+        for (ti, tbl) in self.tables.iter().enumerate() {
+            let wi = ti >> 3;
+            if wi >= dw.len() {
+                break;
+            }
+            let combined = dw[wi] | ew[wi];
+            let b = ((combined >> ((ti & 7) << 3)) & 0xff) as usize;
+            if b != 0 {
+                rem -= tbl[b];
+            }
+        }
+        rem
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MonsterTypeData<B: BitSet> {
+    pub enemy: EnemyData,
+    pub mask: B,
+    pub total_count: u32,
+    pub final_loss: i64,
+    pub rank_losses: Box<[i64]>,
+    pub has_mandatory: bool,
+}
+
 /// Pure-Rust Send+Sync search state.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct StateCore<B: BitSet> {
@@ -263,6 +360,33 @@ pub struct TowerCore<B: BitSet> {
     pub boss_index: Option<usize>,
     pub exit_cell: u32,
 
+    pub is_full_clear: bool,
+    pub relaxed_keys: bool,
+    pub has_shops: bool,
+    pub has_tolls: bool,
+    pub has_xp_shops: bool,
+    pub has_gold_shops: bool,
+    pub has_lp_shops: bool,
+    pub has_nonmonotone_traits: bool,
+    pub total_work: usize,
+    pub init_attack: i64,
+    pub init_defense: i64,
+    pub init_ward: i64,
+    pub init_keys: Box<[i32]>,
+    pub init_shop_counts: Box<[u32]>,
+    pub final_stats: (i64, i64, i64),
+    pub boss_final_loss: i64,
+    pub monotone_growth: bool,
+    pub rank_caps: Box<[(i64, i64, i64)]>,
+    pub base_rank: u32,
+    pub best_hp_per_gold: f64,
+    pub best_hp_per_xp: f64,
+    pub best_hp_per_lp: f64,
+    pub max_toll: i64,
+    pub def_scale: f64,
+    pub min_shop_cost: [i64; 3],
+    pub max_pure_hp_buy: i64,
+
     pub events: Box<[EventKindData]>,
     pub event_prereqs: Box<[Option<B>]>,
     pub growth: Box<[(i64, i64, i64, i64)]>,
@@ -272,6 +396,7 @@ pub struct TowerCore<B: BitSet> {
     pub sentries: B,
     pub edges: Box<[B]>,
     pub group_contact_mask: Box<[B]>,
+    pub group_contacts_list: Box<[Box<[u32]>]>,
     pub event_group: Box<[i32]>,
     pub event_block_bit: Box<[B]>,
     pub single_blockers: Box<[(usize, B)]>,
@@ -279,15 +404,293 @@ pub struct TowerCore<B: BitSet> {
     pub gate_grp: Option<usize>,
     pub cell_to_group: Box<[i32]>,
     pub adj_origins: Box<[Box<[(usize, u32)]>]>,
+    pub shop_vis_mask: Box<[B]>,
+    pub all_shop_vis_mask: B,
+    pub shop_adj_origins: Box<[Box<[(usize, u32)]>]>,
+    pub group_shops: Box<[Box<[u16]>]>,
 
     pub asym_src_mask: B,
     pub perm_src_mask: B,
     pub asym_reqs: Box<[(usize, Option<B>)]>,
 
+    pub monster_mask: B,
+    pub req_monster_mask: B,
+    pub gem_mask: B,
+    pub hp_mask: B,
+    pub key_mask: B,
+    pub door_mask: B,
+    pub toll_mask: B,
+    pub item_mask: B,
+    pub work_mask: B,
+    pub prereq_sources: B,
+    pub mandatory_monsters: B,
+    pub goal_guard_mask: B,
+    pub boss_mask: B,
     pub collect_skip_mask: B,
     pub free_item_mask: B,
     pub other_free_mask: B,
+
+    pub doors_by_color: Box<[B]>,
+    pub mandatory_by_color: Box<[B]>,
+    pub opt_door_masks: Box<[B]>,
+    pub disjoint_cuts: Box<[Box<[B]>]>,
+    pub buyable_key_colors: Box<[bool]>,
+    pub check_key_colors: Box<[usize]>,
+    pub unbuyable_scarce_keys: Box<[usize]>,
+
+    pub hp_sum: ChunkSumTable,
+    pub xp_sum: ChunkSumTable,
+    pub loss_sum: ChunkSumTable,
+    pub key_sums: Box<[ChunkSumTable]>,
+
     pub monster_groups: Box<[(EnemyData, B)]>,
+    pub monster_types: Box<[MonsterTypeData<B>]>,
+    pub req_monster_total: u32,
+    pub boss_is_monster: bool,
+
+    pub goal_dist_tiers: Box<[(i32, B)]>,
+    pub goal_d0: i32,
+    pub goal_fallback_d: i32,
+}
+
+impl<B: BitSet> TowerCore<B> {
+    #[inline]
+    pub fn rem_potions(&self, done: &B) -> i64 {
+        self.hp_sum.remaining(done)
+    }
+
+    #[inline]
+    pub fn rem_xp(&self, done: &B) -> i64 {
+        self.xp_sum.remaining(done)
+    }
+
+    #[inline]
+    pub fn rem_keys(&self, done: &B, color: usize) -> i64 {
+        if color < self.key_sums.len() {
+            self.key_sums[color].remaining(done)
+        } else {
+            0
+        }
+    }
+
+    #[inline]
+    pub fn keys_feasible(&self, state: &StateCore<B>) -> bool {
+        if self.relaxed_keys || self.check_key_colors.is_empty() {
+            return true;
+        }
+        for &c in self.check_key_colors.iter() {
+            let mut need = self.mandatory_by_color[c].count_and_not(&state.done) as i64;
+            for cut_mask in self.disjoint_cuts[c].iter() {
+                if !state.done.intersects(cut_mask) {
+                    need += 1;
+                }
+            }
+            let have = state.keys.get(c) as i64;
+            if have >= need {
+                continue;
+            }
+            let avail = have + self.key_sums[c].remaining(&state.done);
+            if avail < need {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[inline]
+    pub fn keys_spare(&self, state: &StateCore<B>) -> Option<KeyArray> {
+        if self.relaxed_keys {
+            return Some(state.keys.clone());
+        }
+        let mut spares = KeyArray::from_slice(&[], self.num_keys);
+        for c in 0..self.num_keys {
+            let avail = state.keys.get(c) as i64 + self.key_sums[c].remaining(&state.done);
+            let mut need = self.mandatory_by_color[c].count_and_not(&state.done) as i64;
+            for cut_mask in self.disjoint_cuts[c].iter() {
+                if !state.done.intersects(cut_mask) {
+                    need += 1;
+                }
+            }
+            let mut spare = avail - need;
+            if spare < 0 {
+                if c < self.buyable_key_colors.len() && self.buyable_key_colors[c] {
+                    spare = 0;
+                } else {
+                    return None;
+                }
+            }
+            spares.set(c, spare as i32);
+        }
+        Some(spares)
+    }
+
+    #[inline]
+    pub fn is_unlocking(&self, done: &B, vis: &B, contact_mask: &B, idx: usize) -> bool {
+        if self.sentries.test(idx) || self.toll_mask.test(idx) || self.prereq_sources.test(idx) {
+            return true;
+        }
+        let g = self.event_group[idx];
+        if g < 0 {
+            return false;
+        }
+        let gu = g as usize;
+        if self.edges[gu].intersects_not(vis) {
+            return true;
+        }
+        if self.has_shops {
+            for &si in self.group_shops[gu].iter() {
+                if !vis.intersects(&self.shop_vis_mask[si as usize]) {
+                    return true;
+                }
+            }
+        }
+        let gcm = self.group_contact_mask[gu].words();
+        let dw = done.words();
+        let cw = contact_mask.words();
+        for i in 0..gcm.len() {
+            if (gcm[i] & !(dw[i] | cw[i])) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
+    pub fn pick_shop_origin(&self, vis: &B, shop_idx: usize, cur_cell: u32) -> Option<u32> {
+        if self.shops[shop_idx].remote {
+            return Some(cur_cell);
+        }
+        for &(grp, cell_id) in self.shop_adj_origins[shop_idx].iter() {
+            if vis.test(grp) {
+                return Some(cell_id);
+            }
+        }
+        None
+    }
+
+    pub fn max_rank_copies(
+        &self,
+        state: &StateCore<B>,
+        rem_xp: i64,
+        mt_xp: i64,
+        cnt: u32,
+        out: &mut Vec<(u32, usize)>,
+    ) {
+        out.clear();
+        let max_r = self.growth.len();
+        let sr = state.rank as usize;
+        if !self.monotone_growth || sr >= max_r {
+            out.push((cnt, max_r));
+            return;
+        }
+        if mt_xp <= 0 {
+            let mut need = 0i64;
+            let mut best_r = sr;
+            for r in (sr + 1)..=max_r {
+                need += self.growth[r - 1].0;
+                if rem_xp < need - state.xp {
+                    break;
+                }
+                best_r = r;
+            }
+            out.push((cnt, best_r));
+            return;
+        }
+        let mut need = 0i64;
+        let mut prev_after = cnt as i64;
+        for r in (sr + 1)..=max_r {
+            need += self.growth[r - 1].0;
+            let slack = rem_xp - (need - state.xp);
+            let after_r = if slack < 0 {
+                0
+            } else {
+                (cnt as i64).min(slack.div_euclid(mt_xp))
+            };
+            let must = prev_after - after_r;
+            if must > 0 {
+                out.push((must as u32, r - 1));
+            }
+            prev_after = after_r;
+            if prev_after == 0 {
+                break;
+            }
+        }
+        if prev_after > 0 {
+            out.push((prev_after as u32, max_r));
+        }
+    }
+
+    pub fn min_rem_loss_state(&self, state: &StateCore<B>) -> i64 {
+        if !self.monotone_growth || self.growth.is_empty() {
+            return self.loss_sum.remaining(&state.done);
+        }
+        let rem_xp = self.rem_xp(&state.done);
+        let mut loss = 0i64;
+        let mut tmp_groups = Vec::with_capacity(self.growth.len() + 1);
+        for mt in self.monster_types.iter() {
+            if !mt.has_mandatory {
+                continue;
+            }
+            let cnt = self.mandatory_monsters.count_and_not2(&mt.mask, &state.done);
+            if cnt == 0 {
+                continue;
+            }
+            self.max_rank_copies(state, rem_xp, mt.enemy.xp, cnt, &mut tmp_groups);
+            for &(c_num, mr) in &tmp_groups {
+                let cap_idx = mr.saturating_sub(self.base_rank as usize);
+                let rl = mt.rank_losses.get(cap_idx).copied().unwrap_or(1_000_000_000);
+                loss += (c_num as i64) * rl;
+            }
+        }
+        if !state.done.intersects(&self.boss_mask) {
+            loss += self.boss_final_loss;
+        }
+        loss
+    }
+
+    #[inline]
+    pub fn exit_hp_bound(&self, state: &StateCore<B>, unreachable_hp: &B) -> i64 {
+        if state.at_cell == self.exit_cell {
+            return state.hp;
+        }
+        state.hp + self.hp_sum.remaining_or(&state.done, unreachable_hp) - self.min_rem_loss_state(state)
+    }
+
+    #[inline]
+    pub fn min_goal_dist(&self, vis: &B) -> i32 {
+        for (d, mask) in self.goal_dist_tiers.iter() {
+            if vis.intersects(mask) {
+                return *d;
+            }
+        }
+        self.goal_fallback_d
+    }
+
+    #[inline]
+    pub fn has_shop_funds(&self, state: &StateCore<B>) -> bool {
+        (self.has_gold_shops && state.gold > 0)
+            || (self.has_xp_shops && state.xp > 0)
+            || (self.has_lp_shops && state.lp > 0)
+    }
+
+    #[inline]
+    pub fn shop_balance(&self, state: &StateCore<B>, currency: ShopCurrency) -> i64 {
+        match currency {
+            ShopCurrency::Gold => state.gold,
+            ShopCurrency::Xp => state.xp,
+            ShopCurrency::Lp => state.lp,
+        }
+    }
+
+    #[inline]
+    pub fn boss_loss_at_stats(&self, atk: i64, def: i64, ward: i64) -> Option<i64> {
+        if let Some(bi) = self.boss_index {
+            if let EventKindData::Monster(enemy) = &self.events[bi] {
+                return battle_loss_enemy(enemy, atk, def, ward, self.use_ward, self.difficulty);
+            }
+        }
+        None
+    }
 }
 
 pub enum TowerEngine {

@@ -46,6 +46,69 @@ pub trait BitSet: Clone + PartialEq + Eq + Hash + Send + Sync + Debug + 'static 
     }
 
     #[inline]
+    fn count_and(&self, rhs: &Self) -> u32 {
+        self.words()
+            .iter()
+            .zip(rhs.words().iter())
+            .map(|(&a, &b)| (a & b).count_ones())
+            .sum()
+    }
+
+    #[inline]
+    fn count_and_not(&self, rhs: &Self) -> u32 {
+        self.words()
+            .iter()
+            .zip(rhs.words().iter())
+            .map(|(&a, &b)| (a & !b).count_ones())
+            .sum()
+    }
+
+    #[inline]
+    fn count_and_not2(&self, rhs: &Self, not1: &Self) -> u32 {
+        let aw = self.words();
+        let rw = rhs.words();
+        let nw = not1.words();
+        let mut tot = 0u32;
+        for i in 0..aw.len() {
+            tot += (aw[i] & rw[i] & !nw[i]).count_ones();
+        }
+        tot
+    }
+
+    #[inline]
+    fn assign_and_not(&mut self, lhs: &Self, rhs: &Self) {
+        let dst = self.words_mut();
+        let lw = lhs.words();
+        let rw = rhs.words();
+        for i in 0..dst.len() {
+            dst[i] = lw[i] & !rw[i];
+        }
+    }
+
+    #[inline]
+    fn assign_or(&mut self, lhs: &Self, rhs: &Self) {
+        let dst = self.words_mut();
+        let lw = lhs.words();
+        let rw = rhs.words();
+        for i in 0..dst.len() {
+            dst[i] = lw[i] | rw[i];
+        }
+    }
+
+    #[inline]
+    fn xor_intersects(&self, rhs: &Self, mask: &Self) -> bool {
+        let aw = self.words();
+        let rw = rhs.words();
+        let mw = mask.words();
+        for i in 0..aw.len() {
+            if ((aw[i] ^ rw[i]) & mw[i]) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[inline]
     fn or_assign(&mut self, rhs: &Self) {
         for (a, &b) in self.words_mut().iter_mut().zip(rhs.words().iter()) {
             *a |= b;

@@ -1,5 +1,6 @@
 """Optional PyO3 Rust acceleration bridge with graceful pure-Python fallback."""
 import os
+from time import perf_counter
 
 from .ir import IRState, _key_pairs
 from .lightq_sample import Node, State
@@ -35,6 +36,10 @@ def int_to_le_bytes(mask: int, nbytes: int) -> bytes:
 def le_bytes_to_int(data: bytes) -> int:
     """Deserialize fixed-length LE bytes back into a Python bitmask integer."""
     return int.from_bytes(data, "little")
+
+
+def _ev_key_qty(val, color: int) -> int:
+    return sum(qty for kc, qty in _key_pairs(val) if kc == color)
 
 
 def encode_enemy_tuple(enemy):
@@ -88,6 +93,22 @@ def encode_enemy_tuple(enemy):
     return (base_tup, extra_tup)
 
 
+def encode_heur_spec(spec):
+    """Convert Python _rust_heur_spec tuple into Rust FFI PyHeurSpecTuple."""
+    kind = spec[0]
+    if kind == "dynamic":
+        _, gamma, key_scale, dyn_sort, opt_pen, gold_discount, atk_pref = spec
+        pen_arg = [float(x) for x in opt_pen] if opt_pen is not None else None
+        return (0, (float(gamma), float(key_scale), float(gold_discount), float(atk_pref)), bool(dyn_sort), pen_arg)
+    if kind == "shop_exchange":
+        _, atk_mult, def_mult, key_cost_scale, gold_mult = spec
+        return (1, (float(atk_mult), float(def_mult), float(key_cost_scale), float(gold_mult)), False, None)
+    if kind == "smooth_stat":
+        _, atk_mult, def_mult, ward_mult, key_weight = spec
+        return (2, (float(atk_mult), float(def_mult), float(ward_mult), float(key_weight)), False, None)
+    return (3, (0.0, 0.0, 0.0, 0.0), False, None)
+
+
 def battle_loss_direct(enemy, attack, defense, ward, use_ward=True, difficulty="hard"):
     """Compute battle HP loss for an arbitrary enemy tuple via Rust kernel."""
     if _EXT is None:
@@ -103,12 +124,13 @@ def battle_loss_direct(enemy, attack, defense, ward, use_ward=True, difficulty="
 
 
 class RustTowerBridge:
-    """One-shot compiled Rust tower tables + bit-exact differential test wrapper."""
+    """One-shot compiled Rust tower tables + Phase R1/R2 execution wrapper."""
 
     def __init__(
         self,
         raw_core,
         tower,
+        analysis,
         cell_to_id,
         id_to_cell,
         event_bytes,
@@ -118,6 +140,7 @@ class RustTowerBridge:
     ):
         self.core = raw_core
         self.tower = tower
+        self.analysis = analysis
         self.cell_to_id = cell_to_id
         self.id_to_cell = id_to_cell
         self.event_bytes = event_bytes
@@ -212,7 +235,8 @@ class RustTowerBridge:
         ]
 
         shop_specs = []
-        for sh in getattr(tower, "shops", ()):
+        shops = getattr(tower, "shops", ())
+        for sh in shops:
             pkind = _PRICING_MAP.get(sh.pricing[0], 0)
             p1 = int(sh.pricing[1]) if len(sh.pricing) > 1 else 0
             p2 = int(sh.pricing[2]) if len(sh.pricing) > 2 else 0
@@ -277,7 +301,8 @@ class RustTowerBridge:
         ]
 
         num_keys = len(tower.initial.keys)
-        num_counters = len(getattr(tower.initial, "shop_counts", ()))
+        init_sc = tuple(getattr(tower.initial, "shop_counts", ()))
+        num_counters = len(init_sc)
         uses_equip_state = bool(getattr(tower, "uses_equip_state", False))
         num_equip_slots = len(getattr(tower.initial, "equips", ()))
         use_ir_state = bool(
@@ -287,6 +312,199 @@ class RustTowerBridge:
             or isinstance(tower.initial, IRState)
         )
         boss_idx = tower.event_at.get(tower.boss_at) if getattr(tower, "boss_at", None) is not None else None
+
+        # Phase R2 static data extraction
+        is_full_clear = bool(getattr(analysis, "is_full_clear", True))
+        has_shops = bool(getattr(analysis, "has_shops", False))
+        has_tolls = bool(getattr(analysis, "has_tolls", False))
+        r2_scalars = (
+            is_full_clear,
+            bool(getattr(analysis, "relaxed_keys", False)),
+            has_shops,
+            has_tolls,
+            bool(getattr(analysis, "has_xp_shops", False)),
+            bool(getattr(analysis, "has_gold_shops", False)),
+            bool(getattr(analysis, "has_lp_shops", False)),
+            bool(getattr(analysis, "has_nonmonotone_traits", False)),
+            int(getattr(analysis, "total_work", 0)),
+            int(tower.initial.rank),
+        )
+
+        r2_stats_a = (
+            int(tower.initial.attack),
+            int(tower.initial.defense),
+            int(tower.initial.ward),
+            tuple(int(x) for x in getattr(analysis, "final_stats", (0, 0, 0))),
+            int(getattr(analysis, "boss_final_loss", 0)),
+            bool(getattr(analysis, "monotone_growth", True)),
+        )
+
+        min_cost = {}
+        atk_rate = 0.0
+        def_rate = 0.0
+        for sh in shops:
+            for oi, opt in enumerate(sh.options):
+                c = sh.price(oi, init_sc)
+                if c > 0:
+                    min_cost[sh.currency] = min(c, min_cost.get(sh.currency, c))
+                    if not getattr(opt, "keys", ()):
+                        if getattr(opt, "attack", 0) > 0 and getattr(opt, "defense", 0) == 0:
+                            atk_rate = max(atk_rate, opt.attack / c)
+                        if getattr(opt, "defense", 0) > 0 and getattr(opt, "attack", 0) == 0:
+                            def_rate = max(def_rate, opt.defense / c)
+        def_scale = (atk_rate / def_rate) if (atk_rate > 0.0 and def_rate > 0.0) else 1.0
+        max_toll = max((int(e.value) for e in tower.events if e.kind == "toll"), default=0) if has_tolls else 0
+        max_pure_hp_buy = max(
+            (int(opt.hp) for sh in shops for opt in sh.options
+             if opt.hp > 0 and not opt.keys and opt.attack == 0 and opt.defense == 0 and opt.ward == 0),
+            default=0,
+        )
+        min_shop_cost = [int(min_cost.get("gold", 0)), int(min_cost.get("xp", 0)), int(min_cost.get("lp", 0))]
+
+        r2_stats_b = (
+            float(getattr(analysis, "best_hp_per_gold", 0.0)),
+            float(getattr(analysis, "best_hp_per_xp", 0.0)),
+            float(getattr(analysis, "best_hp_per_lp", 0.0)),
+            int(max_toll),
+            float(def_scale),
+            int(max_pure_hp_buy),
+            min_shop_cost,
+        )
+
+        rank_caps_dict = getattr(analysis, "rank_caps", {})
+        rank_caps = [
+            tuple(int(x) for x in rank_caps_dict[r])
+            for r in range(tower.initial.rank, len(growth) + 1)
+            if r in rank_caps_dict
+        ]
+        group_contacts_list = [
+            [int(ci) for ci in contacts.keys()]
+            for contacts in getattr(tower, "contacts", ())
+        ]
+        group_shops = [
+            [si for si in range(len(shops)) if sm & (1 << si)]
+            for sm in getattr(analysis, "group_shop_mask", ())
+        ]
+        shop_vis_mask_bytes = [
+            int_to_le_bytes(m, group_bytes)
+            for m in getattr(analysis, "shop_vis_mask", ())
+        ]
+        shop_adj_origins = [
+            [(int(gbit.bit_length() - 1), int(cell_to_id[pos])) for gbit, pos in opts]
+            for opts in getattr(analysis, "shop_adj_origins", ())
+        ]
+        all_shop_vis_bytes = int_to_le_bytes(getattr(analysis, "_all_shop_vis_mask", 0), group_bytes)
+        r2_arrays = (
+            [int(k) for k in tower.initial.keys],
+            [int(c) for c in init_sc],
+            rank_caps,
+            group_contacts_list,
+            group_shops,
+            shop_vis_mask_bytes,
+            shop_adj_origins,
+            all_shop_vis_bytes,
+        )
+
+        r2_masks_a = (
+            int_to_le_bytes(getattr(analysis, "monster_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "req_monster_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "gem_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "hp_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "key_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "door_mask", 0), event_bytes),
+        )
+        r2_masks_b = (
+            int_to_le_bytes(getattr(analysis, "toll_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "item_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "work_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "prereq_sources", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "mandatory_monsters", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "goal_guard_mask", 0), event_bytes),
+            int_to_le_bytes(getattr(analysis, "boss_mask", 0), event_bytes),
+        )
+
+        doors_by_color = getattr(analysis, "doors_by_color", ())
+        mandatory_by_color = getattr(analysis, "mandatory_by_color", ())
+        opt_door_masks_b = [
+            int_to_le_bytes(dm & ~mm, event_bytes)
+            for dm, mm in zip(doors_by_color, mandatory_by_color)
+        ]
+        disjoint_cuts_b = [
+            [int_to_le_bytes(cm, event_bytes) for cm in cuts_c]
+            for cuts_c in getattr(analysis, "disjoint_cuts", ())
+        ]
+        buyable_cols = getattr(analysis, "buyable_key_colors", ())
+        buyable_key_colors = [c in buyable_cols for c in range(num_keys)]
+
+        hp_vals = [int(e.value) if e.kind == "hp" else 0 for e in tower.events]
+        xp_vals = [
+            int(e.value[3]) if (e.kind == "monster" and i != boss_idx) else 0
+            for i, e in enumerate(tower.events)
+        ]
+        fa, fd, fw = r2_stats_a[3]
+        active_loss_mask = getattr(analysis, "mandatory_monsters", 0) | getattr(analysis, "boss_mask", 0)
+        loss_vals = []
+        for i, e in enumerate(tower.events):
+            if e.kind == "monster" and (active_loss_mask & (1 << i)):
+                l_val = tower.battle_loss(e.value, fa, fd, fw)
+                loss_vals.append(int(l_val) if l_val is not None else 10**9)
+            else:
+                loss_vals.append(0)
+        key_val_lists = [
+            [_ev_key_qty(e.value, c) if e.kind == "key" else 0 for e in tower.events]
+            for c in range(num_keys)
+        ]
+        r2_cuts = (
+            [int_to_le_bytes(m, event_bytes) for m in doors_by_color],
+            [int_to_le_bytes(m, event_bytes) for m in mandatory_by_color],
+            opt_door_masks_b,
+            disjoint_cuts_b,
+            buyable_key_colors,
+            [int(c) for c in getattr(analysis, "_check_key_colors", ())],
+            [int(c) for c in getattr(analysis, "unbuyable_scarce_keys", ())],
+            hp_vals,
+            xp_vals,
+            loss_vals,
+            key_val_lists,
+        )
+
+        mand_m = getattr(analysis, "mandatory_monsters", 0)
+        mt_rank_loss = getattr(analysis, "mt_rank_loss", ())
+        monster_types_spec = []
+        for mt, rl_dict in zip(getattr(analysis, "monster_types", ()), mt_rank_loss):
+            rl = [
+                int(rl_dict[r])
+                for r in range(tower.initial.rank, len(growth) + 1)
+                if r in rl_dict
+            ]
+            monster_types_spec.append((
+                encode_enemy_tuple(mt.value),
+                int_to_le_bytes(mt.mask, event_bytes),
+                int(mt.mask.bit_count()),
+                int(mt.final_loss),
+                rl,
+                bool(mand_m & mt.mask),
+            ))
+
+        if not is_full_clear and hasattr(analysis, "goal_distance_table"):
+            dist_tiers, d0, max_d = analysis.goal_distance_table()
+            goal_tiers_b = [(int(d), int_to_le_bytes(mask, group_bytes)) for d, mask in dist_tiers]
+            goal_fallback_d = int(max_d + 1)
+            goal_d0 = int(d0)
+        else:
+            goal_tiers_b = []
+            goal_d0 = 0
+            goal_fallback_d = 1
+
+        boss_is_monster = boss_idx is not None and tower.events[boss_idx].kind == "monster"
+        r2_monsters_goal = (
+            monster_types_spec,
+            int(getattr(analysis, "req_monster_mask", 0).bit_count()),
+            bool(boss_is_monster),
+            goal_tiers_b,
+            goal_d0,
+            goal_fallback_d,
+        )
 
         raw = _EXT.PyRustTowerCore(
             num_events,
@@ -324,10 +542,19 @@ class RustTowerBridge:
             int_to_le_bytes(getattr(analysis, "_free_item_mask", 0), event_bytes),
             int_to_le_bytes(getattr(analysis, "_other_free_mask", 0), event_bytes),
             monster_group_specs,
+            r2_scalars,
+            r2_stats_a,
+            r2_stats_b,
+            r2_arrays,
+            r2_masks_a,
+            r2_masks_b,
+            r2_cuts,
+            r2_monsters_goal,
         )
         return cls(
             raw,
             tower,
+            analysis,
             cell_to_id,
             id_to_cell,
             event_bytes,
@@ -440,6 +667,145 @@ class RustTowerBridge:
             le_bytes_to_int(bb),
             list(taken),
         )
+
+    def eval_heuristic(self, state, spares, heur_spec):
+        args = self._encode_state(state)
+        sp_arg = None if spares is None else [int(x) for x in spares]
+        return self.core.eval_heuristic(*args, sp_arg, encode_heur_spec(heur_spec))
+
+    def _replay_actions(self, start_node, actions):
+        if actions is None:
+            return None
+        node = start_node
+        if not actions:
+            return node
+        st = node.state
+        vis, rc, blk = self.analysis.init_reach(st.done, st.at)
+        for kind, a, b in actions:
+            if kind == 0:
+                origin = self.analysis.pick_origin(vis, a)
+                if origin is None:
+                    raise RuntimeError(f"Rust trace event {a} unreachable during node replay")
+                nxt = self.tower.resolve(st, a, origin)
+                if nxt is None:
+                    raise RuntimeError(f"Rust trace event {a} failed resolve during node replay")
+                if nxt.at != self.tower.exit_at and nxt.at in self.tower.parts:
+                    vis, rc, blk = self.analysis._step_reach_inc(nxt.done, nxt.at, vis, rc, blk, a)
+                node = Node(nxt, node, a)
+                st = nxt
+            else:
+                origin = self.analysis.pick_shop_origin(vis, a, st.at)
+                if origin is None:
+                    raise RuntimeError(f"Rust trace shop ({a}, {b}) unreachable during node replay")
+                nxt = self.tower.resolve_shop(st, a, b, origin)
+                if nxt is None:
+                    raise RuntimeError(f"Rust trace shop ({a}, {b}) failed resolve during node replay")
+                node = Node(nxt, node, ("shop", a, b))
+                st = nxt
+        return node
+
+    def bucketed_beam_search(
+        self,
+        width,
+        door_mask,
+        extra_mask,
+        heur_spec,
+        start_node,
+        *,
+        hp_bound_gt=None,
+        deadline=None,
+        extra_doors=0,
+        allowed_event_mask=None,
+        target_done=None,
+        target_comp=None,
+        enable_macros=False,
+        stop_on_first=False,
+        lazy_hp=True,
+        diagnostics=None,
+        allow_hp_buys=False,
+        goal_progress_bonus=0.0,
+        unreachable_hp=0,
+    ):
+        deadline_secs = None if deadline is None else max(0.0, deadline - perf_counter())
+        args = self._encode_state(start_node.state)
+        opts = (
+            int(width),
+            int(extra_doors),
+            bool(enable_macros),
+            bool(stop_on_first),
+            bool(lazy_hp),
+            bool(allow_hp_buys),
+            float(goal_progress_bonus),
+            None if hp_bound_gt is None else int(hp_bound_gt),
+            deadline_secs,
+        )
+        masks = (
+            int_to_le_bytes(door_mask, self.event_bytes),
+            int_to_le_bytes(extra_mask, self.event_bytes),
+            None if allowed_event_mask is None else int_to_le_bytes(allowed_event_mask, self.event_bytes),
+            None if target_done is None else int_to_le_bytes(target_done, self.event_bytes),
+            None if target_comp is None else int_to_le_bytes(target_comp, self.group_bytes),
+            int_to_le_bytes(unreachable_hp, self.event_bytes),
+        )
+        (
+            sol_actions,
+            _sol_hp,
+            near_actions,
+            _near_hp,
+            expanded,
+            ds,
+            dbe,
+            dbd,
+            dpg,
+        ) = self.core.bucketed_beam_search(*args, opts, masks, encode_heur_spec(heur_spec))
+
+        if diagnostics is not None:
+            (
+                max_bp, bv, ne, btc, bd, se, sge, sxe, sle, scg, scp, sop, sb_ns, sb,
+                src, scc, scp_p, cpd, dp, kfp, hbp, dep, nu, ub, ll, bb, dlh,
+            ) = ds
+            diagnostics.max_bucket_progress = max(diagnostics.max_bucket_progress, max_bp)
+            diagnostics.buckets_visited += bv
+            diagnostics.nodes_expanded += ne
+            diagnostics.beam_truncated_count += btc
+            diagnostics.beam_dropped += bd
+            diagnostics.shop_expansions += se
+            diagnostics.shop_gold_expansions += sge
+            diagnostics.shop_xp_expansions += sxe
+            diagnostics.shop_lp_expansions += sle
+            diagnostics.shop_candidates_generated += scg
+            diagnostics.shop_candidates_pruned += scp
+            diagnostics.shop_options_pruned += sop
+            diagnostics.shop_beam_ns += sb_ns
+            diagnostics.shop_buys += sb
+            diagnostics.shop_rescue_calls += src
+            diagnostics.shop_cashout_calls += scc
+            diagnostics.shop_cashout_pops += scp_p
+            diagnostics.currency_pareto_dropped += cpd
+            diagnostics.dominated_pruned += dp
+            diagnostics.key_feasibility_pruned += kfp
+            diagnostics.hp_bound_pruned += hbp
+            diagnostics.dead_end_pruned += dep
+            diagnostics.no_unlocking += nu
+            diagnostics.unbreakable += ub
+            diagnostics.lethal_loss += ll
+            diagnostics.boss_blocked += bb
+            diagnostics.deadline_hit += dlh
+            if len(diagnostics.bucket_nodes_expanded) < len(dbe):
+                ext = len(dbe) - len(diagnostics.bucket_nodes_expanded)
+                diagnostics.bucket_nodes_expanded.extend([0] * ext)
+                diagnostics.bucket_beam_dropped.extend([0] * ext)
+            for bi, cnt in enumerate(dbe):
+                diagnostics.bucket_nodes_expanded[bi] += cnt
+            for bi, cnt in enumerate(dbd):
+                diagnostics.bucket_beam_dropped[bi] += cnt
+            for si, cnt in enumerate(dpg):
+                if si < len(diagnostics.pareto_group_sizes):
+                    diagnostics.pareto_group_sizes[si] += cnt
+
+        sol_node = self._replay_actions(start_node, sol_actions)
+        near_node = self._replay_actions(start_node, near_actions)
+        return sol_node, near_node, int(expanded)
 
     def bench_trajectory(self, state, actions, iterations):
         """Run pure-Rust no-GIL trajectory benchmark returning (elapsed_s, ops, checksum)."""

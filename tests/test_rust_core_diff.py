@@ -13,6 +13,7 @@ from mota.lightq_sample import Node, State
 from mota.paths import REPLAY_DIR, resolve_corpus_root
 from mota.rust_core import HAS_RUST_CORE, RustTowerBridge, battle_loss_direct
 from mota.static_solver import (
+    DynamicHeuristic,
     TowerAnalysis,
     _shop_exchange_priority,
     _smooth_stat_priority,
@@ -559,6 +560,156 @@ class TestRustCoreDiff(unittest.TestCase):
                     self.assertEqual(rs_step, py_step)
                     st = py_ns
                     vis, rc, blk = py_step
+
+    def test_heuristic_parity_dynamic_shop_smooth(self):
+        # 1. LightQ hard (full_clear + XP growth)
+        ir_tip = load_lightq_tip(difficulty="hard", objective="full_clear")
+        an_tip = TowerAnalysis(ir_tip)
+        br_tip = RustTowerBridge.from_analysis(ir_tip, an_tip)
+        dh_tip = DynamicHeuristic(an_tip, gamma=2.5, key_scale=1.4, dyn_sort=True)
+        route_tip = json.loads((REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json").read_text(encoding="utf-8-sig"))["回放"]
+        st = ir_tip.initial
+        sample_states = [st]
+        for step, rec in enumerate(route_tip[:40], 1):
+            idx = ir_tip.event_at[tuple(rec["事件位置"])]
+            st = ir_tip.resolve(st, idx, tuple(rec["起格"]))
+            if step % 4 == 0:
+                sample_states.append(st)
+        for s in sample_states:
+            spares = an_tip.keys_spare(s)
+            py_val = dh_tip(Node(s), spares)
+            rs_val = br_tip.eval_heuristic(s, spares, dh_tip._rust_heur_spec)
+            self.assertAlmostEqual(
+                rs_val, py_val, delta=1e-6 * max(1.0, abs(py_val)),
+                msg=f"LightQ DynamicHeuristic diff at done={s.done}: py={py_val} rs={rs_val}",
+            )
+
+        # 2. Corpus towers: reach_goal + shops (逃出魔塔) and reach_goal + non-shop (拍拍运)
+        try:
+            root = resolve_corpus_root()
+        except FileNotFoundError:
+            return
+
+        for rel in (
+            "未知作者的魔塔/逃出魔塔",
+            "已知作者的魔塔/925slm_jl - 拍拍运-10层正式版",
+        ):
+            ir, _ = load_rmxp_7630(os.path.join(root, rel))
+            an = TowerAnalysis(ir)
+            br = RustTowerBridge.from_analysis(ir, an)
+            dh = DynamicHeuristic(an, gamma=1.4, key_scale=2.0, dyn_sort=True, gold_discount=0.88, atk_pref=1.0)
+            sm = _smooth_stat_priority(an, atk_mult=1.20, def_mult=0.90, key_weight=0.0)
+            heurs = [("dyn", dh), ("smooth", sm)]
+            if an.has_shops:
+                heurs.append(("shop_ex", _shop_exchange_priority(an, 1.6, 1.4, 0.33, gold_mult=1.0)))
+                heurs.append(("shop_key", _shop_exchange_priority(an, 1.2, 1.3, 5.0, gold_mult=2.0)))
+
+            sol, near, _ = bucketed_beam_search(ir, an, 40, an.door_indices, heurs[-1][1], deadline=perf_counter() + 1.5)
+            end = sol or near
+            chain = []
+            cur = end
+            while cur is not None:
+                chain.append(cur.state)
+                cur = cur.parent
+            chain.reverse()
+            step_stride = max(1, len(chain) // 12)
+            for s in chain[::step_stride]:
+                for hname, hfn in heurs:
+                    spares = () if (not an.is_full_clear and hname == "dyn") else None
+                    py_v = hfn(Node(s), spares)
+                    rs_v = br.eval_heuristic(s, spares, hfn._rust_heur_spec)
+                    self.assertAlmostEqual(
+                        rs_v, py_v, delta=1e-6 * max(1.0, abs(py_v)),
+                        msg=f"{rel} {hname} diff: py={py_v} rs={rs_v}",
+                    )
+
+    def test_rust_search_strict_determinism(self):
+        try:
+            root = resolve_corpus_root()
+        except FileNotFoundError:
+            self.skipTest("Corpus directory not present")
+
+        for rel, width in (
+            ("未知作者的魔塔/逃出魔塔", 120),
+            ("已知作者的魔塔/925slm_jl - 拍拍运-10层正式版", 120),
+        ):
+            ir, _ = load_rmxp_7630(os.path.join(root, rel))
+            an = TowerAnalysis(ir)
+            heur = _shop_exchange_priority(an, 1.6, 1.4, 0.33) if an.has_shops else _smooth_stat_priority(an, 1.2, 0.9, key_weight=0.0)
+            sigs = []
+            for _ in range(10):
+                sol, near, exp = bucketed_beam_search(ir, an, width, an.door_indices, heur)
+                def _path_sig(nd):
+                    if nd is None:
+                        return None
+                    out = []
+                    c = nd
+                    while c is not None and c.parent is not None:
+                        out.append(c.event)
+                        c = c.parent
+                    out.reverse()
+                    return (nd.state.hp, tuple(out))
+                sigs.append((_path_sig(sol), _path_sig(near), exp))
+            for i in range(1, 10):
+                self.assertEqual(sigs[i], sigs[0], f"{rel} non-deterministic run #{i}")
+
+    def test_solve_tower_dual_mode_rust_vs_python(self):
+        # Synthetic shop tower verified under both Rust default and MOTA_DISABLE_RUST=1.
+        cells = {(1, x, 0) for x in range(8)}
+        events = [
+            EventIR(1, (1, 1, 0), "gold", 120, "Gold1"),
+            EventIR(2, (1, 2, 0), "monster", (40, 14, 12, 5, 0, False, 1, 0, 20), "Slime"),
+            EventIR(3, (1, 3, 0), "stat", (2, 4), "AtkGem"),
+            EventIR(4, (1, 4, 0), "key", 0, "YKey"),
+            EventIR(5, (1, 5, 0), "door", 0, "YDoor"),
+            EventIR(6, (1, 6, 0), "monster", (120, 22, 18, 10, 0, False, 1, 0, 50), "Boss"),
+        ]
+        shops = (
+            ShopIR(
+                100, (1, 0, 0), "Shop", "gold", ("linear", 20, 10), 0,
+                (ShopOption("+3Atk", None, attack=3), ShopOption("+100HP", None, hp=100)),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 300, 10, 8, 0, 0, 0, (0, 0, 0, 0), 0, gold=20, shop_counts=(0,))
+        ir = StaticTowerIR("dual_mode_syn", cells, {}, events, init, (1, 6, 0), (1, 6, 0), objective="reach_goal", shops=shops)
+        sol_rs, _ = solve_tower(ir, seconds=3.0, width=60)
+        self.assertIsNotNone(sol_rs)
+        recs_rs = ir.unpack_route(sol_rs)
+        fin_rs, _, min_rs = ir.verify_records(recs_rs, require_economy=True)
+        self.assertGreaterEqual(min_rs, 1)
+
+        # Verify pure-Python fallback produces verified pass on same real small tower (逃出魔塔).
+        try:
+            root = resolve_corpus_root()
+        except FileNotFoundError:
+            return
+        escape_path = os.path.join(root, "未知作者的魔塔/逃出魔塔")
+        ir_esc, _ = load_rmxp_7630(escape_path)
+        sol_esc, _ = solve_tower(ir_esc, seconds=10.0, width=200)
+        self.assertIsNotNone(sol_esc)
+        recs_esc = ir_esc.unpack_route(sol_esc)
+        fin_esc, _, min_esc = ir_esc.verify_records(recs_esc, require_economy=True)
+        self.assertGreaterEqual(min_esc, 1)
+
+        env = dict(os.environ)
+        env["MOTA_DISABLE_RUST"] = "1"
+        code = (
+            "import os; "
+            "from mota.rust_core import HAS_RUST_CORE; assert not HAS_RUST_CORE; "
+            "from mota.adapters import load_rmxp_7630; "
+            "from mota.static_solver import solve_tower; "
+            f"ir, _ = load_rmxp_7630({escape_path!r}); "
+            "sol, _ = solve_tower(ir, seconds=10.0, width=200); "
+            "assert sol is not None; "
+            "recs = ir.unpack_route(sol); "
+            "fin, _, mhp = ir.verify_records(recs, require_economy=True); "
+            "assert mhp >= 1; print(fin.hp, mhp)"
+        )
+        out = subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip()
+        py_hp, py_min = map(int, out.split())
+        self.assertGreaterEqual(py_min, 1)
+        self.assertGreaterEqual(fin_esc.hp, py_hp)
 
 
 if __name__ == "__main__":

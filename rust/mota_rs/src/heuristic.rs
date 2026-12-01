@@ -1,0 +1,1266 @@
+use crate::bitset::BitSet;
+use crate::model::{
+    EnemyData, EventKindData, KeyArray, MagicKind, ShopCountArray, ShopCurrency, ShopPricing,
+    StateCore, TowerCore,
+};
+use rustc_hash::FxHashMap;
+
+#[derive(Clone, Debug)]
+pub enum HeuristicSpec {
+    Dynamic {
+        gamma: f64,
+        key_scale: f64,
+        dyn_sort: bool,
+        opt_door_penalty: Option<Vec<f64>>,
+        gold_discount: f64,
+        atk_pref: f64,
+    },
+    ShopExchange {
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+    },
+    SmoothStat {
+        atk_mult: f64,
+        def_mult: f64,
+        ward_mult: f64,
+        key_weight: f64,
+    },
+    HpOnly,
+}
+
+#[inline]
+pub fn eval_blend_loss(
+    enemy: &EnemyData,
+    ea: f64,
+    ed: f64,
+    ew: f64,
+    use_ward: bool,
+    easy: bool,
+    diff_scale: f64,
+) -> f64 {
+    let eval_int = |a: i64, d: i64, w: i64| -> i128 {
+        let eff_w = if use_ward { w } else { 0 };
+        let w_eval: i128 = if easy {
+            (eff_w as i128) + (eff_w as i128).div_euclid(2)
+        } else {
+            eff_w as i128
+        };
+        let mut strike = a - enemy.defense;
+        let breakable = strike > 0;
+        let hero_turns: i128;
+        let hits_taken: i128;
+        if breakable {
+            if enemy.solid_gap > 0 && strike > enemy.solid_gap {
+                strike = enemy.solid_gap;
+            }
+            if easy {
+                strike = ((strike as f64) * 1.12) as i64;
+            }
+            hero_turns = (enemy.hp as i128 - 1).div_euclid(strike as i128) + 1;
+            hits_taken = hero_turns - 1 + enemy.first as i128;
+        } else {
+            hero_turns = enemy.hp as i128;
+            hits_taken = enemy.hp as i128 - 1 + enemy.first as i128;
+        }
+        let def_eff: i128 = match enemy.magic {
+            MagicKind::Full => 0,
+            MagicKind::None => d as i128,
+            MagicKind::Ratio(r) => (d as i128) - (((d as f64) * r) as i128),
+        };
+        let mut counter_atk: i128 = 0;
+        let mut extra_dmg: i128 = 0;
+        if enemy.has_extra {
+            if enemy.counter_ratio != 0.0 && enemy.counter_mode == 2 {
+                counter_atk = ((a as f64) * enemy.counter_ratio) as i128;
+            }
+            let counter_flat: i128 =
+                if enemy.counter_ratio != 0.0 && (enemy.counter_mode == 1 || enemy.counter_mode == 3)
+                {
+                    ((a as f64) * enemy.counter_ratio) as i128
+                } else {
+                    0
+                };
+            let counter_turns = if enemy.counter_mode == 3 {
+                hero_turns
+            } else {
+                hits_taken + 1
+            };
+            let break_dmg = if enemy.break_armor != 0.0 {
+                ((d as f64) * enemy.break_armor) as i128
+            } else {
+                0
+            };
+            let purge_dmg = if enemy.purge_ratio != 0.0 && w_eval > 0 {
+                ((w_eval as f64) * enemy.purge_ratio) as i128
+            } else {
+                0
+            };
+            extra_dmg = break_dmg + purge_dmg + counter_flat * counter_turns;
+        }
+        let ret = (enemy.attack as i128 + counter_atk - def_eff).max(0);
+        let mut loss = (hits_taken * (enemy.hits as i128) * ret + extra_dmg - w_eval).max(0);
+        if diff_scale != 1.0 {
+            loss = ((loss as f64) * diff_scale) as i128;
+        }
+        if breakable {
+            loss
+        } else {
+            loss + 40 * (1 - strike as i128)
+        }
+    };
+
+    let ia = ea as i64;
+    let id_ = ed as i64;
+    let iw = ew as i64;
+    let l0 = eval_int(ia, id_, iw);
+    let ca = if ea > ia as f64 { ia + 1 } else { ia };
+    let cd = if ed > id_ as f64 { id_ + 1 } else { id_ };
+    let cw = if ew > iw as f64 { iw + 1 } else { iw };
+    if ca == ia && cd == id_ && cw == iw {
+        return l0 as f64;
+    }
+    let l1 = eval_int(ca, cd, cw);
+    if l1 == l0 {
+        return l0 as f64;
+    }
+    let mut parts = 0i32;
+    let mut fsum = 0.0f64;
+    if ca != ia {
+        parts += 1;
+        fsum += ea - ia as f64;
+    }
+    if cd != id_ {
+        parts += 1;
+        fsum += ed - id_ as f64;
+    }
+    if cw != iw {
+        parts += 1;
+        fsum += ew - iw as f64;
+    }
+    l0 as f64 + (fsum / parts as f64) * ((l1 - l0) as f64)
+}
+
+#[derive(Clone, Debug)]
+pub struct SmoothStatRuntime {
+    pub aw: f64,
+    pub dw: f64,
+    pub ww: f64,
+    pub avg_ad: f64,
+    pub key_weight: f64,
+    pub use_ward: bool,
+}
+
+impl SmoothStatRuntime {
+    pub fn new<B: BitSet>(
+        core: &TowerCore<B>,
+        atk_mult: f64,
+        def_mult: f64,
+        ward_mult: f64,
+        key_weight: f64,
+    ) -> Self {
+        let (fa, fd, fw) = core.final_stats;
+        let ia = core.init_attack;
+        let id_ = core.init_defense;
+        let use_ward = core.use_ward;
+        let iw = if use_ward { core.init_ward } else { 0 };
+        let easy = core.difficulty as u8 == 2;
+        let diff_scale = match core.difficulty as u8 {
+            1 => 0.96,
+            2 => 0.90,
+            _ => 1.0,
+        };
+
+        let mut aw = 0.0f64;
+        let mut dw = 0.0f64;
+        let mut ww = 0.0f64;
+
+        for mt in core.monster_types.iter() {
+            let cnt = mt.total_count as f64;
+            let m_def = mt.enemy.defense as f64;
+            let ea = ((ia as f64) + 0.55 * ((fa - ia) as f64))
+                .max(m_def + (3.0f64).max(0.45 * ((fa - mt.enemy.defense).max(1) as f64)));
+            let ed = (id_ as f64) + 0.55 * ((fd - id_) as f64);
+            let ew = if use_ward {
+                (iw as f64) + 0.55 * ((fw - iw) as f64)
+            } else {
+                0.0
+            };
+            let l0 = eval_blend_loss(&mt.enemy, ea, ed, ew, use_ward, easy, diff_scale);
+            if l0 <= 0.0 {
+                continue;
+            }
+            let mut da = (l0 - eval_blend_loss(&mt.enemy, ea + 1.0, ed, ew, use_ward, easy, diff_scale)).max(0.0);
+            let dd = (l0 - eval_blend_loss(&mt.enemy, ea, ed + 1.0, ew, use_ward, easy, diff_scale)).max(0.0);
+            if dd > 0.0 {
+                da = da.min(2.5 * dd);
+            }
+            aw += cnt * da;
+            dw += cnt * dd;
+            if use_ward {
+                ww += cnt * (l0 - eval_blend_loss(&mt.enemy, ea, ed, ew + 1.0, use_ward, easy, diff_scale)).max(0.0);
+            }
+        }
+
+        if let Some(bi) = core.boss_index {
+            if let EventKindData::Monster(bval) = &core.events[bi] {
+                let ea = (fa as f64).max(bval.defense as f64 + 2.0);
+                let bw = if use_ward { fw as f64 } else { 0.0 };
+                let l0 = eval_blend_loss(bval, ea, fd as f64, bw, use_ward, easy, diff_scale);
+                let mut da = (l0 - eval_blend_loss(bval, ea + 1.0, fd as f64, bw, use_ward, easy, diff_scale)).max(0.0);
+                let dd = (l0 - eval_blend_loss(bval, ea, fd as f64 + 1.0, bw, use_ward, easy, diff_scale)).max(0.0);
+                if dd > 0.0 {
+                    da = da.min(2.5 * dd);
+                }
+                aw += da;
+                dw += dd;
+                if use_ward {
+                    ww += (l0 - eval_blend_loss(bval, ea, fd as f64, bw + 1.0, use_ward, easy, diff_scale)).max(0.0);
+                }
+            }
+        }
+
+        aw = aw * 0.30 * atk_mult;
+        dw = dw * 0.30 * def_mult;
+        ww = ww * 0.30 * ward_mult;
+        let avg_ad = 0.5 * (aw + dw);
+        if avg_ad > 0.0 {
+            aw = 0.5 * aw + 0.5 * avg_ad * atk_mult;
+            dw = 0.5 * dw + 0.5 * avg_ad * def_mult;
+        }
+        Self {
+            aw,
+            dw,
+            ww,
+            avg_ad,
+            key_weight,
+            use_ward,
+        }
+    }
+
+    #[inline]
+    pub fn score<B: BitSet>(&self, core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
+        let mut val = state.hp as f64
+            + core.rem_potions(&state.done) as f64
+            + self.aw * state.attack as f64
+            + self.dw * state.defense as f64;
+        if self.use_ward {
+            val += self.ww * state.ward as f64;
+        }
+        if self.key_weight > 0.0 && self.avg_ad > 0.0 {
+            for c in 0..core.num_keys {
+                let cnt = state.keys.get(c);
+                if cnt > 0 {
+                    let rem_doors = core.doors_by_color[c].count_and_not(&state.done) as i32;
+                    if rem_doors > 0 {
+                        val += self.key_weight * self.avg_ad * (cnt.min(rem_doors) as f64);
+                    }
+                }
+            }
+        }
+        val
+    }
+}
+
+#[derive(Clone, Debug)]
+struct EscGroup {
+    currency: ShopCurrency,
+    base_rate: f64,
+    opts: Vec<(usize, usize, i64)>, // (shop_idx, opt_idx, hp_gain)
+}
+
+#[derive(Clone, Debug)]
+pub struct ShopExchangeRuntime {
+    attack_weight: f64,
+    defense_weight: f64,
+    ward_weight: f64,
+    gold_rate: f64,
+    xp_rate: f64,
+    lp_rate: f64,
+    kw: [f64; 4],
+    key_cost_scale: f64,
+    esc_items: Vec<EscGroup>,
+}
+
+impl ShopExchangeRuntime {
+    pub fn new<B: BitSet>(
+        core: &TowerCore<B>,
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+    ) -> Self {
+        let mut hp_rates = [core.best_hp_per_gold, core.best_hp_per_xp, core.best_hp_per_lp];
+        let counts = ShopCountArray::from_slice(&core.init_shop_counts, core.num_counters);
+        let mut atk_rates = Vec::new();
+        let mut def_rates = Vec::new();
+        let mut ward_rates = Vec::new();
+        let mut kw = [50.0f64; 4];
+
+        for sh in core.shops.iter() {
+            let hp_rate = hp_rates[sh.currency as usize];
+            if hp_rate <= 0.0 {
+                continue;
+            }
+            for (oi, opt) in sh.options.iter().enumerate() {
+                let price = sh.price(oi, &counts);
+                if price <= 0 {
+                    continue;
+                }
+                let net_hp_cost = (hp_rate * price as f64 - opt.hp as f64).max(1.0);
+                if opt.attack > 0 {
+                    atk_rates.push(net_hp_cost / opt.attack as f64);
+                }
+                if opt.defense > 0 {
+                    def_rates.push(net_hp_cost / opt.defense as f64);
+                }
+                if opt.ward > 0 {
+                    ward_rates.push(net_hp_cost / opt.ward as f64);
+                }
+                if key_cost_scale > 0.0 {
+                    for &(kc, kg) in opt.keys.iter() {
+                        let kcu = kc as usize;
+                        if kcu < 4 && kg > 0 {
+                            let cand = key_cost_scale * hp_rate * price as f64 / kg as f64;
+                            if cand > kw[kcu] {
+                                kw[kcu] = cand;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut atk_unit = atk_rates.iter().copied().fold(f64::INFINITY, f64::min);
+        if !atk_unit.is_finite() {
+            atk_unit = 10.0;
+        }
+        let mut def_unit = def_rates.iter().copied().fold(f64::INFINITY, f64::min);
+        if !def_unit.is_finite() {
+            def_unit = 10.0;
+        }
+        let mut ward_unit = ward_rates.iter().copied().fold(f64::INFINITY, f64::min);
+        if !ward_unit.is_finite() {
+            ward_unit = 10.0;
+        }
+
+        if hp_rates.iter().any(|&r| r > 0.0) {
+            for c_idx in 0..3 {
+                if hp_rates[c_idx] > 0.0 {
+                    continue;
+                }
+                let mut best_implied = 0.0f64;
+                for sh in core.shops.iter() {
+                    if sh.currency as usize != c_idx {
+                        continue;
+                    }
+                    for (oi, opt) in sh.options.iter().enumerate() {
+                        if !opt.keys.is_empty() {
+                            continue;
+                        }
+                        let price = sh.price(oi, &counts);
+                        if price <= 0 {
+                            continue;
+                        }
+                        let val = opt.hp as f64
+                            + opt.attack as f64 * atk_unit
+                            + opt.defense as f64 * def_unit
+                            + opt.ward as f64 * ward_unit;
+                        best_implied = best_implied.max(val / price as f64);
+                    }
+                }
+                if best_implied > 0.0 {
+                    hp_rates[c_idx] = best_implied * 0.95;
+                }
+            }
+        } else if key_cost_scale > 0.0 {
+            let mut min_key_price = [None::<f64>; 3];
+            let mut min_color_price = [None::<(f64, usize)>; 4];
+            for sh in core.shops.iter() {
+                let ci = sh.currency as usize;
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if opt.keys.is_empty() {
+                        continue;
+                    }
+                    let price = sh.price(oi, &counts);
+                    if price <= 0 {
+                        continue;
+                    }
+                    for &(kc, kg) in opt.keys.iter() {
+                        let kcu = kc as usize;
+                        if kcu < 4 && kg > 0 {
+                            let unit = price as f64 / kg as f64;
+                            if min_key_price[ci].map_or(true, |cur| unit < cur) {
+                                min_key_price[ci] = Some(unit);
+                            }
+                            if min_color_price[kcu].map_or(true, |(cur, _)| unit < cur) {
+                                min_color_price[kcu] = Some((unit, ci));
+                            }
+                        }
+                    }
+                }
+            }
+            if min_key_price.iter().any(|x| x.is_some()) {
+                for ci in 0..3 {
+                    if let Some(mp) = min_key_price[ci] {
+                        hp_rates[ci] = 30.0 / mp;
+                    }
+                }
+                for kcu in 0..4 {
+                    if let Some((unit, ci)) = min_color_price[kcu] {
+                        kw[kcu] = key_cost_scale * hp_rates[ci] * unit;
+                    }
+                }
+                if atk_rates.is_empty() {
+                    atk_unit = 15.0;
+                }
+                if def_rates.is_empty() {
+                    def_unit = 15.0;
+                }
+            }
+        }
+
+        if key_cost_scale > 1.0 && hp_rates.iter().any(|&r| r > 0.0) {
+            if !core.unbuyable_scarce_keys.is_empty() {
+                let stat_anchor = atk_unit.max(def_unit);
+                for &c in core.unbuyable_scarce_keys.iter() {
+                    if c < 4 {
+                        let dc = core.doors_by_color[c].count_ones() as f64;
+                        let ac = (core.init_keys[c] as i64 + core.key_sums[c].total).max(1) as f64;
+                        let scarcity = (dc / ac).min(3.0);
+                        kw[c] = kw[c].max(key_cost_scale * stat_anchor * scarcity);
+                    }
+                }
+            }
+        }
+
+        let mut esc_by_cur: [Vec<(usize, usize, i64)>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for (si, sh) in core.shops.iter().enumerate() {
+            let ci = sh.currency as usize;
+            if hp_rates[ci] <= 0.0 || sh.counter_id < 0 {
+                continue;
+            }
+            let step = match sh.pricing {
+                ShopPricing::Linear(_, s) | ShopPricing::Quadratic(_, s) => s,
+                _ => 0,
+            };
+            if step <= 0 {
+                continue;
+            }
+            for (oi, opt) in sh.options.iter().enumerate() {
+                if opt.cost.is_none()
+                    && opt.hp > 0
+                    && opt.attack == 0
+                    && opt.defense == 0
+                    && opt.ward == 0
+                    && opt.keys.is_empty()
+                {
+                    esc_by_cur[ci].push((si, oi, opt.hp));
+                }
+            }
+        }
+        let mut esc_items = Vec::new();
+        for ci in 0..3 {
+            if !esc_by_cur[ci].is_empty() {
+                esc_items.push(EscGroup {
+                    currency: ShopCurrency::from_u8(ci as u8),
+                    base_rate: hp_rates[ci],
+                    opts: std::mem::take(&mut esc_by_cur[ci]),
+                });
+            }
+        }
+
+        Self {
+            attack_weight: atk_mult * atk_unit,
+            defense_weight: def_mult * def_unit,
+            ward_weight: 0.5 * ward_unit,
+            gold_rate: hp_rates[0] * gold_mult,
+            xp_rate: hp_rates[1],
+            lp_rate: hp_rates[2],
+            kw,
+            key_cost_scale,
+            esc_items,
+        }
+    }
+
+    #[inline]
+    pub fn score<B: BitSet>(&self, core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
+        let mut key_score = 0.0f64;
+        if self.key_cost_scale > 0.0 {
+            for c in 0..core.num_keys.min(4) {
+                key_score += state.keys.get(c) as f64 * self.kw[c];
+            }
+            if core.num_keys > 4 {
+                let extra: i64 = (4..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
+                key_score += 50.0 * extra as f64;
+            }
+        } else {
+            let sum_k: i64 = (0..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
+            key_score = 50.0 * sum_k as f64;
+        }
+        let mut score = state.hp as f64
+            + state.gold as f64 * self.gold_rate
+            + state.lp as f64 * self.lp_rate
+            + state.xp as f64 * self.xp_rate
+            + state.attack as f64 * self.attack_weight
+            + state.defense as f64 * self.defense_weight
+            + state.ward as f64 * self.ward_weight
+            + key_score;
+
+        if !self.esc_items.is_empty() {
+            for grp in &self.esc_items {
+                let bal = core.shop_balance(state, grp.currency);
+                if bal <= 0 {
+                    continue;
+                }
+                let mut live_rate = 0.0f64;
+                for &(si, oi, hp_gain) in &grp.opts {
+                    let sh = &core.shops[si];
+                    if (sh.counter_id as usize) < core.num_counters {
+                        let p = sh.price(oi, &state.shop_counts);
+                        if p > 0 {
+                            let r = hp_gain as f64 / p as f64;
+                            if r > live_rate {
+                                live_rate = r;
+                            }
+                        }
+                    }
+                }
+                if live_rate > 0.0 && live_rate < grp.base_rate {
+                    score += bal as f64 * (live_rate - grp.base_rate);
+                }
+            }
+        }
+        score
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DynamicHeuristicRuntime {
+    pub gamma: f64,
+    pub key_scale: f64,
+    pub dyn_sort: bool,
+    pub opt_door_penalty: Option<Vec<f64>>,
+    pub gold_discount: f64,
+    pub atk_pref: f64,
+    pub use_ward: bool,
+    pub easy: bool,
+    pub diff_scale: f64,
+    pub inv_sqrt: [f64; 256],
+    pub shop_mt_eff: Vec<f64>,
+    pub shop_boss_eff: f64,
+    pub mand_mts: Vec<usize>,
+    pub req_m_total: u32,
+    shop_reach_cache: FxHashMap<(i64, i64, i64), (Vec<(f64, f64, f64, f64)>, Option<(f64, f64, f64, f64)>)>,
+    reach_stat_cache: FxHashMap<(i64, i64, i64), (Vec<f64>, f64, f64)>,
+}
+
+impl DynamicHeuristicRuntime {
+    pub fn new<B: BitSet>(
+        core: &TowerCore<B>,
+        gamma: f64,
+        key_scale: f64,
+        dyn_sort: bool,
+        opt_door_penalty: Option<Vec<f64>>,
+        gold_discount: f64,
+        atk_pref: f64,
+    ) -> Self {
+        let mut inv_sqrt = [0.0f64; 256];
+        for k in 1..256 {
+            inv_sqrt[k] = 1.0 / (k as f64).sqrt();
+        }
+        let diff_code = core.difficulty as u8;
+        let diff_scale = match diff_code {
+            1 => 0.96,
+            2 => 0.90,
+            _ => 1.0,
+        };
+        let easy = diff_code == 2;
+
+        let mut shop_mt_eff = Vec::new();
+        let mut shop_boss_eff = 0.0;
+        let mut mand_mts = Vec::new();
+        let req_m_total = core.req_monster_total.max(1);
+
+        if core.has_shops {
+            let total_m: u32 = core.monster_types.iter().map(|mt| mt.total_count).sum::<u32>().max(1);
+            let mut seen = 0u32;
+            for mt in core.monster_types.iter() {
+                let cnt = mt.total_count;
+                let avg_pos = (seen as f64 + 0.5 * (cnt + 1) as f64) / (total_m + 1) as f64;
+                seen += cnt;
+                shop_mt_eff.push(if gamma == 1.0 { avg_pos } else { avg_pos.powf(gamma) });
+            }
+            shop_boss_eff = if gamma == 1.0 { 0.90 } else { 0.90f64.powf(gamma) };
+        } else {
+            for (idx, mt) in core.monster_types.iter().enumerate() {
+                if mt.has_mandatory {
+                    mand_mts.push(idx);
+                }
+            }
+        }
+
+        Self {
+            gamma,
+            key_scale,
+            dyn_sort,
+            opt_door_penalty,
+            gold_discount,
+            atk_pref,
+            use_ward: core.use_ward,
+            easy,
+            diff_scale,
+            inv_sqrt,
+            shop_mt_eff,
+            shop_boss_eff,
+            mand_mts,
+            req_m_total,
+            shop_reach_cache: FxHashMap::default(),
+            reach_stat_cache: FxHashMap::default(),
+        }
+    }
+
+    #[inline]
+    fn fast_blend_loss(&self, enemy: &EnemyData, ea: f64, ed: f64, ew: f64) -> f64 {
+        eval_blend_loss(enemy, ea, ed, ew, self.use_ward, self.easy, self.diff_scale)
+    }
+
+    fn get_shop_reach_table<B: BitSet>(
+        &mut self,
+        core: &TowerCore<B>,
+        sa: i64,
+        sd: i64,
+        sw: i64,
+    ) -> &(Vec<(f64, f64, f64, f64)>, Option<(f64, f64, f64, f64)>) {
+        let key = (sa, sd, sw);
+        if !self.shop_reach_cache.contains_key(&key) {
+            if self.shop_reach_cache.len() > 16384 {
+                self.shop_reach_cache.clear();
+            }
+            let (fa, fd, fw) = core.final_stats;
+            let use_ward = self.use_ward;
+            let eval_at = |enemy: &EnemyData, eff: f64, a0: i64, d0: i64, w0: i64| -> f64 {
+                let ea = if fa > a0 {
+                    a0 as f64 + eff * (fa - a0) as f64
+                } else {
+                    a0 as f64
+                };
+                let ed = if fd > d0 {
+                    d0 as f64 + eff * (fd - d0) as f64
+                } else {
+                    d0 as f64
+                };
+                let ew = if use_ward {
+                    if fw > w0 {
+                        w0 as f64 + eff * (fw - w0) as f64
+                    } else {
+                        w0 as f64
+                    }
+                } else {
+                    0.0
+                };
+                eval_blend_loss(enemy, ea, ed, ew, use_ward, self.easy, self.diff_scale)
+            };
+
+            let mut mt_rows = Vec::with_capacity(core.monster_types.len());
+            for (mt, &eff) in core.monster_types.iter().zip(self.shop_mt_eff.iter()) {
+                let l0 = eval_at(&mt.enemy, eff, sa, sd, sw);
+                let d_atk = ((l0 - eval_at(&mt.enemy, eff, sa + 2, sd, sw)) * 0.5).max(0.0);
+                let d_def = ((l0 - eval_at(&mt.enemy, eff, sa, sd + 2, sw)) * 0.5).max(0.0);
+                let d_ward = if use_ward {
+                    ((l0 - eval_at(&mt.enemy, eff, sa, sd, sw + 4)) * 0.25).max(0.0)
+                } else {
+                    0.0
+                };
+                mt_rows.push((l0, d_atk, d_def, d_ward));
+            }
+            let mut boss_row = None;
+            if let Some(bi) = core.boss_index {
+                if let EventKindData::Monster(bval) = &core.events[bi] {
+                    let beff = self.shop_boss_eff;
+                    let l0 = eval_at(bval, beff, sa, sd, sw);
+                    let d_atk = ((l0 - eval_at(bval, beff, sa + 2, sd, sw)) * 0.5).max(0.0);
+                    let d_def = ((l0 - eval_at(bval, beff, sa, sd + 2, sw)) * 0.5).max(0.0);
+                    let d_ward = if use_ward {
+                        ((l0 - eval_at(bval, beff, sa, sd, sw + 4)) * 0.25).max(0.0)
+                    } else {
+                        0.0
+                    };
+                    boss_row = Some((l0, d_atk, d_def, d_ward));
+                }
+            }
+            self.shop_reach_cache.insert(key, (mt_rows, boss_row));
+        }
+        self.shop_reach_cache.get(&key).unwrap()
+    }
+
+    fn currency_shadow<B: BitSet>(
+        &self,
+        core: &TowerCore<B>,
+        s: &StateCore<B>,
+        base_loss: f64,
+        atk_save: f64,
+        def_save: f64,
+        ward_save: f64,
+    ) -> f64 {
+        let mut bonus = 0.0f64;
+        let specs = [
+            (ShopCurrency::Gold, core.has_gold_shops, core.best_hp_per_gold),
+            (ShopCurrency::Xp, core.has_xp_shops, core.best_hp_per_xp),
+            (ShopCurrency::Lp, core.has_lp_shops, core.best_hp_per_lp),
+        ];
+        for &(currency, enabled, mut hp_rate) in &specs {
+            if !enabled {
+                continue;
+            }
+            let funds = core.shop_balance(s, currency);
+            if funds <= 0 {
+                continue;
+            }
+            if currency == ShopCurrency::Lp
+                && core.req_monster_mask.count_and_not(&s.done) * 4 > core.req_monster_total
+            {
+                hp_rate = 0.0;
+            }
+            let mut best_rate = 0.0f64;
+            for sh in core.shops.iter() {
+                if sh.currency != currency {
+                    continue;
+                }
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if !opt.keys.is_empty() {
+                        continue;
+                    }
+                    let cost = sh.price(oi, &s.shop_counts).max(1) as f64;
+                    let hp_value = if currency == ShopCurrency::Lp && hp_rate == 0.0 {
+                        0.0
+                    } else {
+                        opt.hp as f64
+                    };
+                    let mut value = hp_value
+                        + opt.attack as f64 * atk_save
+                        + opt.defense as f64 * def_save;
+                    if core.use_ward {
+                        value += opt.ward as f64 * ward_save;
+                    }
+                    best_rate = best_rate.max(value / cost);
+                }
+            }
+            let ffunds = funds as f64;
+            let opt1 = ffunds * hp_rate * 0.98;
+            let opt2 = self.gold_discount * (ffunds * best_rate).min(base_loss + ffunds * hp_rate);
+            bonus += opt1.max(opt2);
+        }
+        bonus
+    }
+
+    fn shop_shadow_bonus<B: BitSet>(&self, core: &TowerCore<B>, s: &StateCore<B>) -> f64 {
+        let sa = s.attack;
+        let sd = s.defense;
+        let sw = if core.use_ward { s.ward } else { 0 };
+        let mut base_loss = 0.0f64;
+        let mut atk_save = 0.0f64;
+        let mut def_save = 0.0f64;
+        let mut ward_save = 0.0f64;
+
+        for mt in core.monster_types.iter() {
+            let rcnt = core.req_monster_mask.count_and_not2(&mt.mask, &s.done);
+            if rcnt == 0 {
+                continue;
+            }
+            let w = rcnt as f64;
+            let l0 = self.fast_blend_loss(&mt.enemy, sa as f64, sd as f64, sw as f64);
+            base_loss += w * l0;
+            let la = self.fast_blend_loss(&mt.enemy, (sa + 2) as f64, sd as f64, sw as f64);
+            if l0 > la {
+                atk_save += w * (l0 - la) * 0.5;
+            }
+            let ld = self.fast_blend_loss(&mt.enemy, sa as f64, (sd + 2) as f64, sw as f64);
+            if l0 > ld {
+                def_save += w * (l0 - ld) * 0.5;
+            }
+            if core.use_ward {
+                let lw = self.fast_blend_loss(&mt.enemy, sa as f64, sd as f64, (sw + 4) as f64);
+                if l0 > lw {
+                    ward_save += w * (l0 - lw) * 0.25;
+                }
+            }
+        }
+        if !s.done.intersects(&core.boss_mask) {
+            if let Some(bi) = core.boss_index {
+                if let EventKindData::Monster(bval) = &core.events[bi] {
+                    let l0 = self.fast_blend_loss(bval, sa as f64, sd as f64, sw as f64);
+                    base_loss += l0;
+                    let la = self.fast_blend_loss(bval, (sa + 2) as f64, sd as f64, sw as f64);
+                    if l0 > la {
+                        atk_save += (l0 - la) * 0.5;
+                    }
+                    let ld = self.fast_blend_loss(bval, sa as f64, (sd + 2) as f64, sw as f64);
+                    if l0 > ld {
+                        def_save += (l0 - ld) * 0.5;
+                    }
+                    if core.use_ward {
+                        let lw = self.fast_blend_loss(bval, sa as f64, sd as f64, (sw + 4) as f64);
+                        if l0 > lw {
+                            ward_save += (l0 - lw) * 0.25;
+                        }
+                    }
+                }
+            }
+        }
+        let rem_cnt = core.req_monster_mask.count_and_not(&s.done);
+        if rem_cnt * 2 >= core.req_monster_total.max(1) {
+            atk_save *= 1.05;
+        }
+        self.currency_shadow(core, s, base_loss, atk_save, def_save, ward_save)
+    }
+
+    fn score_reach_goal<B: BitSet>(&mut self, core: &TowerCore<B>, s: &StateCore<B>) -> f64 {
+        let sa = s.attack;
+        let sd = s.defense;
+        let sw = if core.use_ward { s.ward } else { 0 };
+
+        if core.has_shops {
+            let total_rem = core.req_monster_mask.count_and_not(&s.done);
+            let mand_rem_cnt_non_mand = core
+                .req_monster_mask
+                .count_and_not2(&core.req_monster_mask, &or_masks(&core.mandatory_monsters, &s.done));
+            // Compute non_mand_total accurately: (rem_m & ~mand_rem).bit_count() == ((req_monster_mask & ~mandatory_monsters) & ~done).bit_count().
+            let non_mand_total = core
+                .req_monster_mask
+                .words()
+                .iter()
+                .zip(core.mandatory_monsters.words().iter())
+                .zip(s.done.words().iter())
+                .map(|((&rm, &mm), &dw)| (rm & !mm & !dw).count_ones())
+                .sum::<u32>();
+            let _ = mand_rem_cnt_non_mand;
+            let non_mand_w =
+                (0.25 * non_mand_total as f64).min(6.0) / (non_mand_total.max(1) as f64);
+
+            // Populate cache and borrow safely.
+            self.get_shop_reach_table(core, sa, sd, sw);
+            let (mt_rows, boss_row) = self.shop_reach_cache.get(&(sa, sd, sw)).unwrap();
+
+            let mut est_loss = 0.0f64;
+            let mut atk_save = 0.0f64;
+            let mut def_save = 0.0f64;
+            let mut ward_save = 0.0f64;
+
+            for (mt, &(l0, d_atk, d_def, d_ward)) in core.monster_types.iter().zip(mt_rows.iter()) {
+                let rcnt = core.req_monster_mask.count_and_not2(&mt.mask, &s.done);
+                if rcnt == 0 {
+                    continue;
+                }
+                let mcnt = if mt.has_mandatory {
+                    core.mandatory_monsters.count_and_not2(&mt.mask, &s.done)
+                } else {
+                    0
+                };
+                let w = mcnt as f64 + non_mand_w * ((rcnt - mcnt) as f64);
+                est_loss += w * l0;
+                atk_save += w * d_atk;
+                def_save += w * d_def;
+                if self.use_ward {
+                    ward_save += w * d_ward;
+                }
+            }
+            if !s.done.intersects(&core.boss_mask) {
+                if let Some((l0, d_atk, d_def, d_ward)) = *boss_row {
+                    est_loss += l0;
+                    atk_save += d_atk;
+                    def_save += d_def;
+                    if self.use_ward {
+                        ward_save += d_ward;
+                    }
+                }
+            }
+
+            let mut key_bonus = 0.0f64;
+            if self.key_scale > 0.0 {
+                let min_loss = core.min_rem_loss_state(s) as f64;
+                let scale = (est_loss - min_loss).max(40.0)
+                    / (core.door_mask.count_ones().max(1) as f64);
+                for c in 0..core.num_keys {
+                    let cnt = s.keys.get(c);
+                    if cnt <= 0 {
+                        continue;
+                    }
+                    let rem_doors = core.doors_by_color[c].count_and_not(&s.done) as i32;
+                    if rem_doors == 0 {
+                        continue;
+                    }
+                    let useful = cnt.min(rem_doors) as f64;
+                    let avail = cnt as i64 + core.rem_keys(&s.done, c);
+                    let scarcity = 1.0 + 0.5 * ((rem_doors as f64) / (avail.max(1) as f64)).min(2.0);
+                    key_bonus += 0.5 * self.key_scale * scale * useful * scarcity;
+                }
+            }
+            if total_rem * 2 >= core.req_monster_total.max(1) {
+                atk_save *= 1.05;
+            }
+            let spend_bonus = self.currency_shadow(core, s, est_loss, atk_save, def_save, ward_save);
+            let mut score = s.hp as f64 - est_loss + key_bonus + spend_bonus;
+            if self.atk_pref != 1.0 {
+                score += (self.atk_pref - 1.0)
+                    * ((sa - core.init_attack) - (sd - core.init_defense)) as f64
+                    * 8.0;
+            }
+            if let Some(pens) = &self.opt_door_penalty {
+                for (c, &pen) in pens.iter().enumerate() {
+                    if pen != 0.0 && c < core.opt_door_masks.len() {
+                        score -= pen * core.opt_door_masks[c].count_and(&s.done) as f64;
+                    }
+                }
+            }
+            return score;
+        }
+
+        let stat_key = (sa, sd, sw);
+        if !self.reach_stat_cache.contains_key(&stat_key) {
+            if self.reach_stat_cache.len() >= 16384 {
+                self.reach_stat_cache.clear();
+            }
+            let (fa, fd, fw) = core.final_stats;
+            let pa = sa as f64 + 0.35 * (fa - sa) as f64;
+            let pd = sd as f64 + 0.35 * (fd - sd) as f64;
+            let pw = if core.use_ward {
+                sw as f64 + 0.35 * (fw - sw) as f64
+            } else {
+                0.0
+            };
+            let mut mt_ests = Vec::with_capacity(core.monster_types.len());
+            let mut weighted_all = 0.0f64;
+            for mt in core.monster_types.iter() {
+                let est_mt = 0.5 * self.fast_blend_loss(&mt.enemy, sa as f64, sd as f64, sw as f64)
+                    + 0.5 * self.fast_blend_loss(&mt.enemy, pa, pd, pw);
+                weighted_all += mt.total_count as f64 * est_mt;
+                mt_ests.push(est_mt);
+            }
+            let mut boss_est = 0.0f64;
+            if core.boss_is_monster {
+                if let Some(bi) = core.boss_index {
+                    if let EventKindData::Monster(bval) = &core.events[bi] {
+                        boss_est = 0.5 * self.fast_blend_loss(bval, sa as f64, sd as f64, sw as f64)
+                            + 0.5 * self.fast_blend_loss(bval, pa, pd, pw);
+                    }
+                }
+            }
+            let frontier_pot = 0.25 * (weighted_all / self.req_m_total as f64);
+            self.reach_stat_cache
+                .insert(stat_key, (mt_ests, frontier_pot, boss_est));
+        }
+
+        let (mt_ests, frontier_pot, boss_est) = self.reach_stat_cache.get(&stat_key).unwrap();
+        let mut mand_loss = 0.0f64;
+        if core.mandatory_monsters.intersects_not(&s.done) {
+            for &mt_idx in &self.mand_mts {
+                let mcnt = core
+                    .mandatory_monsters
+                    .count_and_not2(&core.monster_types[mt_idx].mask, &s.done);
+                if mcnt > 0 {
+                    mand_loss += mcnt as f64 * mt_ests[mt_idx];
+                }
+            }
+        }
+        if !s.done.intersects(&core.boss_mask) {
+            mand_loss += *boss_est;
+        }
+        let frontier_pot = *frontier_pot;
+
+        let mut key_bonus = 0.0f64;
+        if self.key_scale > 0.0 {
+            let min_loss = core.min_rem_loss_state(s) as f64;
+            let scale = (mand_loss + frontier_pot - min_loss).max(40.0)
+                / (core.door_mask.count_ones().max(1) as f64);
+            for c in 0..core.num_keys {
+                let cnt = s.keys.get(c);
+                if cnt <= 0 {
+                    continue;
+                }
+                let rem_doors = core.doors_by_color[c].count_and_not(&s.done) as i32;
+                if rem_doors == 0 {
+                    continue;
+                }
+                let useful = cnt.min(rem_doors) as f64;
+                let avail = cnt as i64 + core.rem_keys(&s.done, c);
+                let scarcity = 1.0 + 0.5 * ((rem_doors as f64) / (avail.max(1) as f64)).min(2.0);
+                key_bonus += 0.5 * self.key_scale * scale * useful * scarcity;
+            }
+        }
+
+        let mut score = s.hp as f64 - mand_loss - frontier_pot + key_bonus;
+        if let Some(pens) = &self.opt_door_penalty {
+            for (c, &pen) in pens.iter().enumerate() {
+                if pen != 0.0 && c < core.opt_door_masks.len() {
+                    score -= pen * core.opt_door_masks[c].count_and(&s.done) as f64;
+                }
+            }
+        }
+        score
+    }
+
+    pub fn score<B: BitSet>(
+        &mut self,
+        core: &TowerCore<B>,
+        s: &StateCore<B>,
+        spares_opt: Option<&KeyArray>,
+    ) -> f64 {
+        if s.at_cell == core.exit_cell {
+            return (s.hp + 10_000_000) as f64;
+        }
+        let computed_spares;
+        let spares = match spares_opt {
+            Some(sp) => sp,
+            None => match core.keys_spare(s) {
+                Some(sp) => {
+                    computed_spares = sp;
+                    &computed_spares
+                }
+                None => return -1e12,
+            },
+        };
+        if !core.is_full_clear {
+            return self.score_reach_goal(core, s);
+        }
+
+        let total_rem = core.req_monster_mask.count_and_not(&s.done);
+        let rem_xp = core.rem_xp(&s.done);
+        let (fa, fd, fw) = core.final_stats;
+        let sa = s.attack;
+        let sd = s.defense;
+        let sw = s.ward;
+        let use_rank = core.monotone_growth && !core.growth.is_empty();
+        let next_growth = core.growth.get(s.rank as usize).copied();
+
+        let mut active: Vec<(f64, i64, usize, u32)> = Vec::with_capacity(core.monster_types.len());
+        for (mt_idx, mt) in core.monster_types.iter().enumerate() {
+            let cnt = core.req_monster_mask.count_and_not2(&mt.mask, &s.done);
+            if cnt > 0 {
+                let cur_l = if self.dyn_sort {
+                    self.fast_blend_loss(&mt.enemy, sa as f64, sd as f64, sw as f64)
+                } else {
+                    0.0
+                };
+                active.push((cur_l, mt.final_loss, mt_idx, cnt));
+            }
+        }
+        if self.dyn_sort && active.len() > 1 {
+            active.sort_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| a.1.cmp(&b.1))
+                    .then_with(|| a.2.cmp(&b.2))
+            });
+        }
+
+        let mut est_rem_loss = 0.0f64;
+        let mut rank_up_gain = 0.0f64;
+        let mut seen = 0u32;
+        let denom = (total_rem + 1) as f64;
+        let gamma = self.gamma;
+        let mut tmp_groups = Vec::with_capacity(core.growth.len() + 1);
+
+        for &(_, _, mt_idx, cnt) in &active {
+            let mt = &core.monster_types[mt_idx];
+            let avg_pos = (seen as f64 + 0.5 * (cnt + 1) as f64) / denom;
+            seen += cnt;
+            let eff_f = if gamma == 1.0 {
+                avg_pos
+            } else {
+                avg_pos.powf(gamma)
+            };
+
+            if use_rank {
+                core.max_rank_copies(s, rem_xp, mt.enemy.xp, cnt, &mut tmp_groups);
+                for &(c_num, mr) in &tmp_groups {
+                    let cap_idx = mr.saturating_sub(core.base_rank as usize);
+                    let (ca, cd, cw) = core.rank_caps.get(cap_idx).copied().unwrap_or(core.final_stats);
+                    let ea = (ca as f64).min(sa as f64 + eff_f * (ca - sa) as f64);
+                    let ed = (cd as f64).min(sd as f64 + eff_f * (cd - sd) as f64);
+                    let ew = (cw as f64).min(sw as f64 + eff_f * (cw - sw) as f64);
+                    let loss_tier = self.fast_blend_loss(&mt.enemy, ea, ed, ew);
+                    est_rem_loss += (c_num as f64) * loss_tier;
+
+                    if let Some((_, ga, gd, gw)) = next_growth {
+                        if mr > s.rank as usize {
+                            let shift = 1.0 - eff_f;
+                            let pa = (ca as f64).min(ea + shift * ga as f64);
+                            let pd = (cd as f64).min(ed + shift * gd as f64);
+                            let pw = (cw as f64).min(ew + shift * gw as f64);
+                            let loss_rank = self.fast_blend_loss(&mt.enemy, pa, pd, pw);
+                            if loss_tier > loss_rank {
+                                rank_up_gain += (c_num as f64) * (loss_tier - loss_rank);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let ea = sa as f64 + eff_f * (fa - sa) as f64;
+                let ed = sd as f64 + eff_f * (fd - sd) as f64;
+                let ew = sw as f64 + eff_f * (fw - sw) as f64;
+                let loss_tier = self.fast_blend_loss(&mt.enemy, ea, ed, ew);
+                est_rem_loss += (cnt as f64) * loss_tier;
+
+                if let Some((_, ga, gd, gw)) = next_growth {
+                    let shift = 1.0 - eff_f;
+                    let pa = (fa as f64).min(ea + shift * ga as f64);
+                    let pd = (fd as f64).min(ed + shift * gd as f64);
+                    let pw = (fw as f64).min(ew + shift * gw as f64);
+                    let loss_rank = self.fast_blend_loss(&mt.enemy, pa, pd, pw);
+                    if loss_tier > loss_rank {
+                        rank_up_gain += (cnt as f64) * (loss_tier - loss_rank);
+                    }
+                }
+            }
+        }
+
+        if !s.done.intersects(&core.boss_mask) {
+            est_rem_loss += core.boss_final_loss as f64;
+        }
+
+        let mut xp_bonus = 0.0f64;
+        if let Some((thresh, _, _, _)) = next_growth {
+            if rank_up_gain > 0.0 && thresh > 0 {
+                let xp_frac = (s.xp as f64 / thresh as f64).min(1.0);
+                xp_bonus = 0.7 * xp_frac * rank_up_gain;
+            }
+        }
+
+        let mut key_bonus = 0.0f64;
+        if self.key_scale > 0.0 {
+            let min_loss = core.min_rem_loss_state(s) as f64;
+            let excess = (est_rem_loss - min_loss).max(0.0);
+            let avg_excess = excess / (total_rem.max(1) as f64);
+            if avg_excess > 0.0 {
+                for c in 0..core.num_keys {
+                    let sp = spares.get(c);
+                    let rem_opt = core.opt_door_masks[c].count_and_not(&s.done) as i32;
+                    if rem_opt == 0 || sp <= 0 {
+                        continue;
+                    }
+                    let eff_sp = sp.min(rem_opt);
+                    let inv_r = 1.0 / rem_opt as f64;
+                    let mut u_sum = 0.0f64;
+                    for k in 1..=eff_sp {
+                        let ku = k as usize;
+                        let w = if ku < self.inv_sqrt.len() {
+                            self.inv_sqrt[ku]
+                        } else {
+                            1.0 / (k as f64).sqrt()
+                        };
+                        u_sum += (0.5 + (rem_opt - k) as f64 * inv_r) * w;
+                    }
+                    key_bonus += self.key_scale * avg_excess * u_sum;
+                }
+
+                for c in 0..core.num_keys {
+                    let cnt = s.keys.get(c);
+                    if cnt <= 0 {
+                        continue;
+                    }
+                    let rem_doors = core.doors_by_color[c].count_and_not(&s.done) as i32;
+                    if rem_doors == 0 {
+                        continue;
+                    }
+                    let rem_pickups = core.rem_keys(&s.done, c);
+                    let need_left = (rem_doors as i64 - rem_pickups).max(0);
+                    let useful_hand = (cnt as i64).min(need_left);
+                    if useful_hand > 0 {
+                        key_bonus += 0.2 * self.key_scale * avg_excess * (useful_hand.min(3) as f64);
+                    }
+                }
+            }
+        }
+
+        let mut score = s.hp as f64 + core.rem_potions(&s.done) as f64 - est_rem_loss + xp_bonus + key_bonus;
+        if core.has_shops && core.has_shop_funds(s) {
+            score += self.shop_shadow_bonus(core, s);
+        }
+        if let Some(pens) = &self.opt_door_penalty {
+            for (c, &pen) in pens.iter().enumerate() {
+                if pen != 0.0 && c < core.opt_door_masks.len() {
+                    score -= pen * core.opt_door_masks[c].count_and(&s.done) as f64;
+                }
+            }
+        }
+        score
+    }
+}
+
+#[inline]
+fn or_masks<B: BitSet>(a: &B, b: &B) -> B {
+    let mut out = a.clone();
+    out.or_assign(b);
+    out
+}
+
+pub enum HeuristicRuntime {
+    Dynamic(DynamicHeuristicRuntime),
+    ShopExchange(ShopExchangeRuntime),
+    SmoothStat(SmoothStatRuntime),
+    HpOnly,
+}
+
+impl HeuristicRuntime {
+    pub fn from_spec<B: BitSet>(core: &TowerCore<B>, spec: &HeuristicSpec) -> Self {
+        match spec {
+            HeuristicSpec::Dynamic {
+                gamma,
+                key_scale,
+                dyn_sort,
+                opt_door_penalty,
+                gold_discount,
+                atk_pref,
+            } => HeuristicRuntime::Dynamic(DynamicHeuristicRuntime::new(
+                core,
+                *gamma,
+                *key_scale,
+                *dyn_sort,
+                opt_door_penalty.clone(),
+                *gold_discount,
+                *atk_pref,
+            )),
+            HeuristicSpec::ShopExchange {
+                atk_mult,
+                def_mult,
+                key_cost_scale,
+                gold_mult,
+            } => HeuristicRuntime::ShopExchange(ShopExchangeRuntime::new(
+                core,
+                *atk_mult,
+                *def_mult,
+                *key_cost_scale,
+                *gold_mult,
+            )),
+            HeuristicSpec::SmoothStat {
+                atk_mult,
+                def_mult,
+                ward_mult,
+                key_weight,
+            } => HeuristicRuntime::SmoothStat(SmoothStatRuntime::new(
+                core,
+                *atk_mult,
+                *def_mult,
+                *ward_mult,
+                *key_weight,
+            )),
+            HeuristicSpec::HpOnly => HeuristicRuntime::HpOnly,
+        }
+    }
+
+    #[inline]
+    pub fn score<B: BitSet>(
+        &mut self,
+        core: &TowerCore<B>,
+        state: &StateCore<B>,
+        spares_opt: Option<&KeyArray>,
+    ) -> f64 {
+        match self {
+            HeuristicRuntime::Dynamic(r) => r.score(core, state, spares_opt),
+            HeuristicRuntime::ShopExchange(r) => r.score(core, state),
+            HeuristicRuntime::SmoothStat(r) => r.score(core, state),
+            HeuristicRuntime::HpOnly => state.hp as f64,
+        }
+    }
+}
