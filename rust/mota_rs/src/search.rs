@@ -1,6 +1,8 @@
 use crate::bitset::BitSet;
 use crate::heuristic::{HeuristicRuntime, HeuristicSpec};
-use crate::model::{EventKindData, KeyArray, ShopCountArray, ShopCurrency, StateCore, TowerCore};
+use crate::model::{
+    EventKindData, KeyArray, ShopCountArray, ShopCurrency, StateCore, TowerCore,
+};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
@@ -207,7 +209,44 @@ pub struct SearchConfig<B: BitSet> {
     pub deadline_secs: Option<f64>,
     pub macro_cap_frac_override: Option<f64>,
     pub diversity_mode: u8,
+    pub score_mode: u8,
     pub heur_spec: HeuristicSpec,
+}
+
+#[inline]
+fn exit_rank<B: BitSet>(_core: &TowerCore<B>, st: &StateCore<B>, score_mode: u8) -> (i64, i64) {
+    if score_mode == 1 {
+        (st.attack + st.defense, st.hp)
+    } else {
+        (st.hp, 0)
+    }
+}
+
+#[inline]
+fn better_exit<B: BitSet>(
+    core: &TowerCore<B>,
+    st: &StateCore<B>,
+    score_mode: u8,
+    cur: Option<(u32, i64, (i64, i64))>,
+) -> bool {
+    let rk = exit_rank(core, st, score_mode);
+    cur.map_or(true, |(_, _, crk)| rk > crk)
+}
+
+#[inline]
+fn better_near<B: BitSet>(
+    score_mode: u8,
+    req_cnt: u32,
+    st: &StateCore<B>,
+    best_req: u32,
+    best_st: &StateCore<B>,
+) -> bool {
+    if score_mode == 1 {
+        (req_cnt, st.attack + st.defense, st.hp)
+            > (best_req, best_st.attack + best_st.defense, best_st.hp)
+    } else {
+        (req_cnt, st.hp) > (best_req, best_st.hp)
+    }
 }
 
 pub struct SearchOutcome<B: BitSet> {
@@ -479,7 +518,26 @@ fn select_diverse_beam<B: BitSet>(
                             && core.shop_balance(&item.state, ShopCurrency::from_u8(ci as u8))
                                 >= 2 * core.min_shop_cost[ci]
                     });
-                    key = (((tilt as i32 + 10) as u64) << 1) | u64::from(hoard);
+                    let mut trade_hoard = false;
+                    if !core.paid_trade_mask.is_zero() {
+                        let mut pt = core.paid_trade_mask.clone();
+                        while let Some(ti) = pt.pop_lsb() {
+                            if !item.state.done.test(ti) {
+                                if let EventKindData::Trade { currency, cost, .. } = core.events[ti]
+                                {
+                                    if cost > 0
+                                        && core.shop_balance(&item.state, currency) >= cost / 2
+                                    {
+                                        trade_hoard = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    key = (((tilt as i32 + 10) as u64) << 2)
+                        | (u64::from(hoard) << 1)
+                        | u64::from(trade_hoard);
                 }
                 if !core.perm_src_mask.is_zero() {
                     let pd = item.vis.count_and(&core.perm_src_mask) as u64;
@@ -611,6 +669,136 @@ fn select_diverse_beam<B: BitSet>(
     out
 }
 
+fn liquidate_surplus_keys<B: BitSet, T: TraceSink>(
+    core: &TowerCore<B>,
+    traces: &mut T,
+    start_tid: u32,
+    s0: &StateCore<B>,
+    vis: &B,
+    max_future_doors: &[i32],
+    diag: &mut SearchDiag,
+) -> (u32, StateCore<B>) {
+    let mut cur_st = s0.clone();
+    let mut cur_tid = start_tid;
+    if !core.has_key_sell_shops {
+        return (cur_tid, cur_st);
+    }
+    for c in 0..core.num_keys {
+        let keep = max_future_doors.get(c).copied().unwrap_or(0).max(0);
+        while cur_st.keys.get(c) > keep {
+            let mut best_opt: Option<(usize, usize, u32, f64)> = None;
+            for si in 0..core.shops.len() {
+                if !vis.intersects(&core.shop_vis_mask[si]) {
+                    continue;
+                }
+                let sh = &core.shops[si];
+                let orig = match core.pick_shop_origin(vis, si, cur_st.at_cell) {
+                    Some(v) => v,
+                    None => continue,
+                };
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if opt.keys.len() != 1 || opt.keys[0].0 as usize != c || opt.keys[0].1 >= 0 {
+                        continue;
+                    }
+                    let req_q = -opt.keys[0].1;
+                    if cur_st.keys.get(c) - req_q < keep {
+                        continue;
+                    }
+                    let cost = sh.price(oi, &cur_st.shop_counts);
+                    if cost >= 0 {
+                        continue;
+                    }
+                    let rate = (-cost) as f64 / req_q as f64;
+                    if best_opt.map_or(true, |(_, _, _, br)| rate > br) {
+                        best_opt = Some((si, oi, orig, rate));
+                    }
+                }
+            }
+            let (si, oi, orig, _) = match best_opt {
+                Some(v) => v,
+                None => break,
+            };
+            let ocell = if core.shops[si].remote { cur_st.at_cell } else { orig };
+            match core.resolve_shop(&cur_st, si, oi, ocell) {
+                Some(ns) => {
+                    cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
+                    cur_st = ns;
+                    diag.shop_buys += 1;
+                }
+                None => break,
+            }
+        }
+    }
+    (cur_tid, cur_st)
+}
+
+fn greedy_ad_drain<B: BitSet, T: TraceSink>(
+    core: &TowerCore<B>,
+    traces: &mut T,
+    start_tid: u32,
+    s0: &StateCore<B>,
+    vis: &B,
+    allowed_shops: Option<&[usize]>,
+    atk_bias: f64,
+    diag: &mut SearchDiag,
+) -> (u32, StateCore<B>) {
+    let mut cur_st = s0.clone();
+    let mut cur_tid = start_tid;
+    for _ in 0..160 {
+        let mut best_pick: Option<(usize, usize, u32, f64, i64)> = None;
+        for si in 0..core.shops.len() {
+            if let Some(allowed) = allowed_shops {
+                if !allowed.contains(&si) {
+                    continue;
+                }
+            } else if !vis.intersects(&core.shop_vis_mask[si]) {
+                continue;
+            }
+            let sh = &core.shops[si];
+            let funds = core.shop_balance(&cur_st, sh.currency);
+            if funds <= 0 {
+                continue;
+            }
+            let orig = match core.pick_shop_origin(vis, si, cur_st.at_cell) {
+                Some(v) => v,
+                None => continue,
+            };
+            for (oi, opt) in sh.options.iter().enumerate() {
+                if !opt.keys.is_empty() || opt.attack + opt.defense <= 0 {
+                    continue;
+                }
+                let cost = sh.price(oi, &cur_st.shop_counts);
+                if cost <= 0 || cost > funds {
+                    continue;
+                }
+                let val =
+                    opt.attack as f64 * (1.0 + atk_bias) + opt.defense as f64 * (1.0 - atk_bias);
+                let rate = val / cost as f64;
+                if best_pick.map_or(true, |(_, _, _, br, bhp)| {
+                    rate > br + 1e-12 || ((rate - br).abs() <= 1e-12 && opt.hp > bhp)
+                }) {
+                    best_pick = Some((si, oi, orig, rate, opt.hp));
+                }
+            }
+        }
+        let (si, oi, orig, _, _) = match best_pick {
+            Some(v) => v,
+            None => break,
+        };
+        let ocell = if core.shops[si].remote { cur_st.at_cell } else { orig };
+        match core.resolve_shop(&cur_st, si, oi, ocell) {
+            Some(ns) => {
+                cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
+                cur_st = ns;
+                diag.shop_buys += 1;
+            }
+            None => break,
+        }
+    }
+    (cur_tid, cur_st)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn cashout_before_boss<B: BitSet, T: TraceSink>(
     core: &TowerCore<B>,
     traces: &mut T,
@@ -619,6 +807,8 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
     vis: &B,
     boss_idx: usize,
     boss_origin: u32,
+    score_mode: u8,
+    is_final_boss: bool,
     diag: &mut SearchDiag,
 ) -> Option<(u32, StateCore<B>)> {
     let mut best_exit = core
@@ -628,38 +818,73 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
             (tid, ns)
         });
 
-    if !core.has_shop_funds(s0) {
+    let update_exit = |best_exit: &mut Option<(u32, StateCore<B>)>, tid: u32, cand_st: StateCore<B>| {
+        let rk = exit_rank(core, &cand_st, score_mode);
+        if best_exit.as_ref().map_or(true, |(_, bs)| rk > exit_rank(core, bs, score_mode)) {
+            *best_exit = Some((tid, cand_st));
+        }
+    };
+
+    let has_keys = core.has_key_sell_shops && (0..core.num_keys).any(|c| s0.keys.get(c) > 0);
+    let (start_tid, start_st) = if has_keys {
+        let future_doors: Vec<i32> = if is_final_boss {
+            vec![0; core.num_keys]
+        } else {
+            (0..core.num_keys)
+                .map(|c| core.doors_by_color[c].count_and_not(&s0.done) as i32)
+                .collect()
+        };
+        let (ltid, lst) = liquidate_surplus_keys(core, traces, parent_trace, s0, vis, &future_doors, diag);
+        if ltid != parent_trace {
+            if let Some(b_liq) = core.resolve(&lst, boss_idx, boss_origin) {
+                let tid = traces.push_trace(TraceNode::event(ltid, boss_idx));
+                update_exit(&mut best_exit, tid, b_liq);
+            }
+        }
+        (ltid, lst)
+    } else {
+        (parent_trace, s0.clone())
+    };
+
+    if !core.has_shop_funds(&start_st) {
         return best_exit;
     }
 
     let mut shop_opts: Vec<(usize, usize, u32)> = Vec::new();
     let mut best_hp_opts: [Option<(f64, usize, usize, u32)>; 3] = [None, None, None];
+    let mut best_ad_rate = [0.0f64; 3];
     for si in 0..core.shops.len() {
         if !vis.intersects(&core.shop_vis_mask[si]) {
             continue;
         }
         let sh = &core.shops[si];
-        if core.shop_balance(s0, sh.currency) <= 0 {
+        let funds = core.shop_balance(&start_st, sh.currency);
+        if funds <= 0 {
             continue;
         }
-        let orig = match core.pick_shop_origin(vis, si, s0.at_cell) {
+        let orig = match core.pick_shop_origin(vis, si, start_st.at_cell) {
             Some(c) => c,
             None => continue,
         };
+        let ci = sh.currency as usize;
         for (oi, opt) in sh.options.iter().enumerate() {
             if !opt.keys.is_empty() {
                 continue;
             }
             shop_opts.push((si, oi, orig));
-            if opt.hp > 0 && opt.attack == 0 && opt.defense == 0 && opt.ward == 0 {
-                let cost = sh.price(oi, &s0.shop_counts);
-                if cost > core.shop_balance(s0, sh.currency) {
-                    continue;
+            let cost = sh.price(oi, &start_st.shop_counts);
+            if cost > 0 && cost <= funds {
+                if opt.hp > 0 && opt.attack == 0 && opt.defense == 0 && opt.ward == 0 {
+                    let rate = opt.hp as f64 / cost as f64;
+                    if best_hp_opts[ci].map_or(true, |(r, _, _, _)| rate > r) {
+                        best_hp_opts[ci] = Some((rate, si, oi, orig));
+                    }
                 }
-                let rate = opt.hp as f64 / cost.max(1) as f64;
-                let ci = sh.currency as usize;
-                if best_hp_opts[ci].map_or(true, |(r, _, _, _)| rate > r) {
-                    best_hp_opts[ci] = Some((rate, si, oi, orig));
+                if opt.attack + opt.defense > 0 {
+                    let rate = (opt.attack + opt.defense) as f64 / cost as f64;
+                    if rate > best_ad_rate[ci] {
+                        best_ad_rate[ci] = rate;
+                    }
                 }
             }
         }
@@ -673,6 +898,21 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
     let boss_is_monster = matches!(core.events[boss_idx], EventKindData::Monster(_));
 
     let est_score = |st: &StateCore<B>| -> f64 {
+        if score_mode == 1 {
+            let mut ad = (st.attack + st.defense) as f64
+                + st.gold as f64 * best_ad_rate[0]
+                + st.xp as f64 * best_ad_rate[1];
+            if core.has_lp_shops {
+                ad += st.lp as f64 * best_ad_rate[2];
+            }
+            ad += st.hp as f64 * 0.0001;
+            if boss_is_monster {
+                if core.battle_loss(boss_idx, st.attack, st.defense, st.ward, st.hp, Some(&st.done)).is_none() {
+                    return ad - 1_000_000.0 + st.attack as f64;
+                }
+            }
+            return ad;
+        }
         let mut hp = st.hp as f64
             + st.gold as f64 * core.best_hp_per_gold
             + st.xp as f64 * core.best_hp_per_xp;
@@ -691,54 +931,66 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
     let mut pq = BinaryHeap::new();
     let mut uid = 0u64;
     pq.push(CashoutNode {
-        score: est_score(s0),
+        score: est_score(&start_st),
         uid,
         last_pair_idx: -1,
-        state: s0.clone(),
-        trace_id: parent_trace,
+        state: start_st,
+        trace_id: start_tid,
     });
     let mut visited: FxHashMap<(i64, i64, i64, ShopCountArray, i64, i64, usize), (i64, i64)> =
         FxHashMap::default();
     let mut pops = 0u64;
+    let pop_limit = if score_mode == 1 { 400 } else { 200 };
 
-    while pops < 200 {
+    while pops < pop_limit {
         let cur = match pq.pop() {
             Some(c) => c,
             None => break,
         };
         pops += 1;
 
-        if let Some(b_try) = core.resolve(&cur.state, boss_idx, boss_origin) {
-            if best_exit.as_ref().map_or(true, |(_, bs)| b_try.hp > bs.hp) {
-                let tid = traces.push_trace(TraceNode::event(cur.trace_id, boss_idx));
-                best_exit = Some((tid, b_try));
-            }
-        }
+        let cur_survives = if let Some(b_try) = core.resolve(&cur.state, boss_idx, boss_origin) {
+            let tid = traces.push_trace(TraceNode::event(cur.trace_id, boss_idx));
+            update_exit(&mut best_exit, tid, b_try);
+            true
+        } else {
+            false
+        };
 
-        let mut hp_state = cur.state.clone();
-        let mut hp_trace = cur.trace_id;
-        for entry_opt in best_hp_opts.iter().flatten() {
-            let (_, h_si, h_oi, h_orig) = *entry_opt;
-            for _ in 0..200 {
-                let orig = if core.shops[h_si].remote {
-                    hp_state.at_cell
-                } else {
-                    h_orig
-                };
-                if let Some(nxt_hp) = core.resolve_shop(&hp_state, h_si, h_oi, orig) {
-                    hp_trace = traces.push_trace(TraceNode::shop(hp_trace, h_si, h_oi));
-                    hp_state = nxt_hp;
-                    diag.shop_buys += 1;
-                } else {
-                    break;
+        if score_mode == 1 {
+            for &bias in &[0.0f64, -0.05, 0.05] {
+                let (dtid, dst) = greedy_ad_drain(core, traces, cur.trace_id, &cur.state, vis, None, bias, diag);
+                if dtid != cur.trace_id {
+                    if let Some(b_ad) = core.resolve(&dst, boss_idx, boss_origin) {
+                        let tid = traces.push_trace(TraceNode::event(dtid, boss_idx));
+                        update_exit(&mut best_exit, tid, b_ad);
+                    }
                 }
             }
-        }
-        if hp_trace != cur.trace_id {
-            if let Some(b_hp) = core.resolve(&hp_state, boss_idx, boss_origin) {
-                if best_exit.as_ref().map_or(true, |(_, bs)| b_hp.hp > bs.hp) {
+        } else {
+            let mut hp_state = cur.state.clone();
+            let mut hp_trace = cur.trace_id;
+            for entry_opt in best_hp_opts.iter().flatten() {
+                let (_, h_si, h_oi, h_orig) = *entry_opt;
+                for _ in 0..200 {
+                    let orig = if core.shops[h_si].remote {
+                        hp_state.at_cell
+                    } else {
+                        h_orig
+                    };
+                    if let Some(nxt_hp) = core.resolve_shop(&hp_state, h_si, h_oi, orig) {
+                        hp_trace = traces.push_trace(TraceNode::shop(hp_trace, h_si, h_oi));
+                        hp_state = nxt_hp;
+                        diag.shop_buys += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            if hp_trace != cur.trace_id {
+                if let Some(b_hp) = core.resolve(&hp_state, boss_idx, boss_origin) {
                     let tid = traces.push_trace(TraceNode::event(hp_trace, boss_idx));
-                    best_exit = Some((tid, b_hp));
+                    update_exit(&mut best_exit, tid, b_hp);
                 }
             }
         }
@@ -747,8 +999,15 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
         for p_idx in start_p..shop_opts.len() {
             let (si, oi, orig_base) = shop_opts[p_idx];
             let opt = &core.shops[si].options[oi];
+            if score_mode == 0 && !boss_is_monster && opt.hp <= 0 {
+                continue;
+            }
             if opt.hp > 0 && opt.attack == 0 && opt.defense == 0 && opt.ward == 0 {
-                if best_exit.is_some() || !boss_is_monster {
+                if score_mode == 1 {
+                    if cur_survives {
+                        continue;
+                    }
+                } else if best_exit.is_some() || !boss_is_monster {
                     continue;
                 }
             }
@@ -800,6 +1059,7 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
     best_exit
 }
 
+#[allow(clippy::too_many_arguments)]
 fn cashout_before_oneway<B: BitSet, T: TraceSink>(
     core: &TowerCore<B>,
     traces: &mut T,
@@ -807,86 +1067,112 @@ fn cashout_before_oneway<B: BitSet, T: TraceSink>(
     s0: &StateCore<B>,
     vis: &B,
     lost_shops: &[usize],
+    max_future_doors: &[i32],
+    score_mode: u8,
     diag: &mut SearchDiag,
 ) -> Vec<(u32, StateCore<B>)> {
     let mut results = Vec::new();
     let mut seen: FxHashSet<(i64, i64, i64, i64, i64, i64, i64)> = FxHashSet::default();
-    for prof in 0..3 {
-        let mut cur_state = s0.clone();
-        let mut cur_trace = parent_trace;
-        for _ in 0..80 {
-            let mut best_opt: Option<(usize, usize, u32)> = None;
-            let mut best_score = -1.0f64;
-            for &si in lost_shops {
-                let sh = &core.shops[si];
-                if sh.remote {
-                    continue;
-                }
-                let funds = core.shop_balance(&cur_state, sh.currency);
-                if funds <= 0 {
-                    continue;
-                }
-                let orig = match core.pick_shop_origin(vis, si, cur_state.at_cell) {
-                    Some(c) => c,
-                    None => continue,
-                };
-                for (oi, opt) in sh.options.iter().enumerate() {
-                    if !opt.keys.is_empty() {
-                        continue;
-                    }
-                    let cost = sh.price(oi, &cur_state.shop_counts);
-                    if cost <= 0 || cost > funds {
-                        continue;
-                    }
-                    let w_val = if core.use_ward { opt.ward as f64 } else { 0.0 };
-                    let val = match prof {
-                        0 => {
-                            opt.attack as f64 * 1000.0
-                                + w_val * 200.0
-                                + opt.defense as f64 * 10.0
-                                + opt.hp as f64 * 0.1
-                        }
-                        1 => {
-                            (opt.attack as f64 + opt.defense as f64 + w_val * 0.5) * 500.0
-                                + opt.hp as f64 * 0.1
-                        }
-                        _ => {
-                            opt.hp as f64
-                                + (opt.attack as f64 + opt.defense as f64 + w_val) * 0.01
-                        }
-                    };
-                    let sc = val / cost as f64;
-                    if sc > best_score {
-                        best_score = sc;
-                        best_opt = Some((si, oi, orig));
-                    }
-                }
-            }
-            let (si, oi, orig) = match best_opt {
-                Some(v) => v,
-                None => break,
-            };
-            let nxt = match core.resolve_shop(&cur_state, si, oi, orig) {
-                Some(ns) => ns,
-                None => break,
-            };
-            cur_trace = traces.push_trace(TraceNode::shop(cur_trace, si, oi));
-            cur_state = nxt;
-            diag.shop_buys += 1;
-        }
-        if cur_trace != parent_trace {
-            let sig = (
-                cur_state.attack,
-                cur_state.defense,
-                cur_state.ward,
-                cur_state.hp,
-                cur_state.gold,
-                cur_state.xp,
-                cur_state.lp,
-            );
+    let (liq_tid, liq_st) =
+        liquidate_surplus_keys(core, traces, parent_trace, s0, vis, max_future_doors, diag);
+
+    let push_unique = |tid: u32,
+                       st: StateCore<B>,
+                       seen: &mut FxHashSet<(i64, i64, i64, i64, i64, i64, i64)>,
+                       results: &mut Vec<(u32, StateCore<B>)>| {
+        if tid != parent_trace {
+            let sig = (st.attack, st.defense, st.ward, st.hp, st.gold, st.xp, st.lp);
             if seen.insert(sig) {
-                results.push((cur_trace, cur_state));
+                results.push((tid, st));
             }
+        }
+    };
+
+    if score_mode == 1 {
+        for &bias in &[0.0f64, -0.08, 0.08] {
+            let (dtid, dst) = greedy_ad_drain(
+                core,
+                traces,
+                liq_tid,
+                &liq_st,
+                vis,
+                Some(lost_shops),
+                bias,
+                diag,
+            );
+            push_unique(dtid, dst, &mut seen, &mut results);
+        }
+    }
+
+    let prof_starts: &[(u32, &StateCore<B>)] = if liq_tid != parent_trace {
+        &[(liq_tid, &liq_st), (parent_trace, s0)]
+    } else {
+        &[(parent_trace, s0)]
+    };
+
+    for &(base_tid, base_st) in prof_starts {
+        for prof in 0..3 {
+            let mut cur_state = base_st.clone();
+            let mut cur_trace = base_tid;
+            for _ in 0..120 {
+                let mut best_opt: Option<(usize, usize, u32)> = None;
+                let mut best_score = -1.0f64;
+                for &si in lost_shops {
+                    let sh = &core.shops[si];
+                    let funds = core.shop_balance(&cur_state, sh.currency);
+                    if funds <= 0 {
+                        continue;
+                    }
+                    let orig = match core.pick_shop_origin(vis, si, cur_state.at_cell) {
+                        Some(c) => c,
+                        None => continue,
+                    };
+                    for (oi, opt) in sh.options.iter().enumerate() {
+                        if !opt.keys.is_empty() {
+                            continue;
+                        }
+                        let cost = sh.price(oi, &cur_state.shop_counts);
+                        if cost <= 0 || cost > funds {
+                            continue;
+                        }
+                        let w_val = if core.use_ward { opt.ward as f64 } else { 0.0 };
+                        let val = match prof {
+                            0 => {
+                                opt.attack as f64 * 1000.0
+                                    + w_val * 200.0
+                                    + opt.defense as f64 * 10.0
+                                    + opt.hp as f64 * 0.1
+                            }
+                            1 => {
+                                (opt.attack as f64 + opt.defense as f64 + w_val * 0.5) * 500.0
+                                    + opt.hp as f64 * 0.1
+                            }
+                            _ => {
+                                opt.hp as f64
+                                    + (opt.attack as f64 + opt.defense as f64 + w_val) * 0.01
+                            }
+                        };
+                        let sc = val / cost as f64;
+                        if sc > best_score {
+                            best_score = sc;
+                            best_opt = Some((si, oi, orig));
+                        }
+                    }
+                }
+                let (si, oi, orig) = match best_opt {
+                    Some(v) => v,
+                    None => break,
+                };
+                let ocell = if core.shops[si].remote { cur_state.at_cell } else { orig };
+                let nxt = match core.resolve_shop(&cur_state, si, oi, ocell) {
+                    Some(ns) => ns,
+                    None => break,
+                };
+                cur_trace = traces.push_trace(TraceNode::shop(cur_trace, si, oi));
+                cur_state = nxt;
+                diag.shop_buys += 1;
+            }
+            push_unique(cur_trace, cur_state, &mut seen, &mut results);
         }
     }
     results
@@ -896,6 +1182,7 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
     core: &TowerCore<B>,
     traces: &mut T,
     entry: &BeamEntry<B>,
+    score_mode: u8,
     diag: &mut SearchDiag,
     out_cands: &mut Vec<BeamEntry<B>>,
 ) {
@@ -977,6 +1264,7 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
     let mut contact_monsters: Option<Vec<(i64, i64, i64, bool, i64)>> = None;
 
     for (si, oi, cost, origin, price_group, rewards) in stat_cands.iter().copied() {
+        let is_fixed_opt = price_group.2 == 255 || price_group.2 == 0;
         if core.is_symmetric
             && stat_cands.iter().any(|&(si2, oi2, cost2, _, g2, r2)| {
                 g2 == price_group
@@ -986,6 +1274,23 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
                     && r2.2 >= rewards.2
                     && r2.3 >= rewards.3
                     && (cost2 < cost || r2 != rewards || (si2, oi2) < (si, oi))
+            })
+        {
+            diag.shop_options_pruned += 1;
+            continue;
+        }
+        if score_mode == 1
+            && is_fixed_opt
+            && rewards.1 + rewards.2 > 0
+            && stat_cands.iter().any(|&(si2, _, cost2, _, g2, r2)| {
+                (si2 != si || g2 != price_group)
+                    && g2.0 == price_group.0
+                    && (g2.2 == 255 || g2.2 == 0)
+                    && cost2 > 0
+                    && (r2.1 > 0) == (rewards.1 > 0)
+                    && (r2.2 > 0) == (rewards.2 > 0)
+                    && ((r2.1 + r2.2) as i128 * cost as i128)
+                        > ((rewards.1 + rewards.2) as i128 * cost2 as i128)
             })
         {
             diag.shop_options_pruned += 1;
@@ -1288,6 +1593,7 @@ fn expand_shop_beam<B: BitSet>(
     macro_cap_frac: f64,
     goal_progress_bonus: f64,
     diversity_mode: u8,
+    score_mode: u8,
     diag: &mut SearchDiag,
 ) -> Vec<BeamEntry<B>> {
     let mut dedup: FxHashMap<ParetoKey<B>, Vec<BeamEntry<B>>> = FxHashMap::default();
@@ -1326,7 +1632,14 @@ fn expand_shop_beam<B: BitSet>(
                 for entry in sub {
                     cands.push((true, entry.clone()));
                     scratch.clear();
-                    expand_shop_stat_key_for_entry(core, &mut lt, entry, &mut ld, &mut scratch);
+                    expand_shop_stat_key_for_entry(
+                        core,
+                        &mut lt,
+                        entry,
+                        score_mode,
+                        &mut ld,
+                        &mut scratch,
+                    );
                     for c in scratch.drain(..) {
                         cands.push((false, c));
                     }
@@ -1351,7 +1664,7 @@ fn expand_shop_beam<B: BitSet>(
         for entry in beam.iter() {
             keep_fn(&mut dedup, diag, entry.clone());
             local_cands.clear();
-            expand_shop_stat_key_for_entry(core, traces, entry, diag, &mut local_cands);
+            expand_shop_stat_key_for_entry(core, traces, entry, score_mode, diag, &mut local_cands);
             for mut c in local_cands.drain(..) {
                 *next_seq += 1;
                 c.seq_id = *next_seq;
@@ -1760,6 +2073,63 @@ fn execute_chain<B: BitSet, T: TraceSink>(
     Some((cur_trace, cur_st, vis, rc, blk))
 }
 
+fn cashout_before_scale<B: BitSet, T: TraceSink>(
+    core: &TowerCore<B>,
+    traces: &mut T,
+    parent_trace: u32,
+    s0: &StateCore<B>,
+    vis: &B,
+    diag: &mut SearchDiag,
+) -> Vec<(u32, StateCore<B>)> {
+    let mut results = Vec::new();
+    let mut seen: FxHashSet<(i64, i64, i64, i64, i64, i64)> = FxHashSet::default();
+    let keep_all: Vec<i32> = (0..core.num_keys)
+        .map(|c| core.doors_by_color[c].count_and_not(&s0.done) as i32)
+        .collect();
+    let keep_mand: Vec<i32> = (0..core.num_keys)
+        .map(|c| {
+            let mand = core.mandatory_by_color[c].count_and_not(&s0.done) as i32;
+            let cuts = core.disjoint_cuts[c]
+                .iter()
+                .filter(|cm| !s0.done.intersects(cm))
+                .count() as i32;
+            mand + cuts
+        })
+        .collect();
+    let mut starts: Vec<(u32, StateCore<B>)> = Vec::new();
+    if keep_mand != keep_all {
+        let (mtid, mst) =
+            liquidate_surplus_keys(core, traces, parent_trace, s0, vis, &keep_mand, diag);
+        if mtid != parent_trace {
+            starts.push((mtid, mst));
+        }
+    }
+    let (atid, ast) =
+        liquidate_surplus_keys(core, traces, parent_trace, s0, vis, &keep_all, diag);
+    if atid != parent_trace {
+        starts.push((atid, ast));
+    }
+    starts.push((parent_trace, s0.clone()));
+    for (btid, bst) in &starts {
+        if *btid != parent_trace {
+            let sig = (bst.attack, bst.defense, bst.hp, bst.gold, bst.xp, bst.lp);
+            if seen.insert(sig) {
+                results.push((*btid, bst.clone()));
+            }
+        }
+        for &bias in &[0.0f64, -0.08, 0.08] {
+            let (dtid, dst) = greedy_ad_drain(core, traces, *btid, bst, vis, None, bias, diag);
+            if dtid != parent_trace {
+                let sig = (dst.attack, dst.defense, dst.hp, dst.gold, dst.xp, dst.lp);
+                if seen.insert(sig) {
+                    results.push((dtid, dst));
+                }
+            }
+        }
+    }
+    results
+}
+
 #[allow(clippy::too_many_arguments)]
 fn classify_reach<B: BitSet, T: TraceSink>(
     core: &TowerCore<B>,
@@ -1771,6 +2141,7 @@ fn classify_reach<B: BitSet, T: TraceSink>(
     blocked: &B,
     contact_mask: &B,
     use_lazy: bool,
+    score_mode: u8,
     allowed_ref: Option<&B>,
     idx: usize,
     nxt: StateCore<B>,
@@ -1786,25 +2157,60 @@ fn classify_reach<B: BitSet, T: TraceSink>(
 ) {
     let (nv, nc, nb) =
         core.step_reach_inc(&nxt.done, nxt.at_cell, vis, raw_contacts, blocked, idx);
+    let has_keys_to_sell =
+        core.has_key_sell_shops && (0..core.num_keys).any(|c| s.keys.get(c) > 0);
     if !core.is_symmetric
         && core.has_shops
         && origin.is_some()
         && vis.intersects_not(&nv)
-        && core.has_shop_funds(s)
+        && (core.has_shop_funds(s) || has_keys_to_sell)
     {
         let lost_shops: Vec<usize> = (0..core.shops.len())
-            .filter(|&si| {
-                !core.shops[si].remote
-                    && vis.intersects(&core.shop_vis_mask[si])
-                    && !nv.intersects(&core.shop_vis_mask[si])
-            })
+            .filter(|&si| vis.intersects(&core.shop_vis_mask[si]) && !nv.intersects(&core.shop_vis_mask[si]))
             .collect();
         if !lost_shops.is_empty() {
+            let (fut_vis, fut_contacts) = {
+                let s_idx = nxt.at_cell as usize;
+                let grp = if s_idx < core.cell_to_group.len() {
+                    core.cell_to_group[s_idx]
+                } else {
+                    -1
+                };
+                if grp >= 0 {
+                    let zero_blk = B::zero(core.words);
+                    core.fill_from_blocked(&zero_blk, grp as usize)
+                } else {
+                    (nv.clone(), nc.clone())
+                }
+            };
+            let no_future_shops = !fut_vis.intersects(&core.all_shop_vis_mask);
+            let mut fut_rem = fut_contacts.clone();
+            fut_rem.and_not_assign(&nxt.done);
+            let has_future_spend =
+                fut_rem.intersects(&core.toll_mask) || fut_rem.intersects(&core.paid_trade_mask);
+            let future_doors: Vec<i32> = (0..core.num_keys)
+                .map(|c| {
+                    let mut dm = core.doors_by_color[c].clone();
+                    dm.and_not_assign(&nxt.done);
+                    dm.and_assign(&fut_contacts);
+                    dm.count_ones() as i32
+                })
+                .collect();
             let orig_u = origin.unwrap();
-            for (cn_tid, cn_st) in
-                cashout_before_oneway(core, traces, entry_trace_id, s, vis, &lost_shops, diag)
-            {
+            let mut cashed_resolved = false;
+            for (cn_tid, cn_st) in cashout_before_oneway(
+                core,
+                traces,
+                entry_trace_id,
+                s,
+                vis,
+                &lost_shops,
+                &future_doors,
+                score_mode,
+                diag,
+            ) {
                 if let Some(cnxt) = core.resolve(&cn_st, idx, orig_u) {
+                    cashed_resolved = true;
                     let (cnv, cnc, cnb) = core.step_reach_inc(
                         &cnxt.done,
                         cnxt.at_cell,
@@ -1825,6 +2231,9 @@ fn classify_reach<B: BitSet, T: TraceSink>(
                         allowed_ref,
                     ));
                 }
+            }
+            if cashed_resolved && no_future_shops && !has_future_spend {
+                return;
             }
         }
     }
@@ -2018,7 +2427,9 @@ fn expand_node<B: BitSet, T: TraceSink>(
         if core.boss_index == Some(idx) {
             if s.done.contains_all(&core.required) {
                 if let Some(origin) = core.pick_origin(vis, idx) {
-                    if core.has_shops && core.has_shop_funds(s) {
+                    let has_keys_to_sell =
+                        core.has_key_sell_shops && (0..core.num_keys).any(|c| s.keys.get(c) > 0);
+                    if core.has_shops && (core.has_shop_funds(s) || has_keys_to_sell) {
                         if let Some((btid, bst)) = cashout_before_boss(
                             core,
                             traces,
@@ -2027,6 +2438,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
                             vis,
                             idx,
                             origin,
+                            cfg.score_mode,
+                            true,
                             diag,
                         ) {
                             reached_goal = true;
@@ -2086,7 +2499,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                 }
                 classify_reach(
                     core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
-                    use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                    use_lazy, cfg.score_mode, allowed_ref, idx, nxt, 0, -1, Some(origin),
                     &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
                     &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
                 );
@@ -2097,7 +2510,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         if let Some(nxt) = core.resolve(s, idx, origin) {
                             classify_reach(
                                 core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
-                                use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                                use_lazy, cfg.score_mode, allowed_ref, idx, nxt, 0, -1, Some(origin),
                                 &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
                                 &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
                             );
@@ -2105,12 +2518,40 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     }
                 }
             }
-            EventKindData::Scale { .. } | EventKindData::Trade { .. } => {
+            EventKindData::Scale { atk_n, atk_d, def_n, def_d, .. } => {
+                if let Some(origin) = core.pick_origin(vis, idx) {
+                    if core.has_shops && (*atk_n > *atk_d || *def_n > *def_d) {
+                        let has_keys_to_sell =
+                            core.has_key_sell_shops && (0..core.num_keys).any(|c| s.keys.get(c) > 0);
+                        if core.has_shop_funds(s) || has_keys_to_sell {
+                            for (ctid, cst) in cashout_before_scale(core, traces, entry.trace_id, s, vis, diag) {
+                                if let Some(cnxt) = core.resolve(&cst, idx, origin) {
+                                    classify_reach(
+                                        core, traces, ctid, &cst, vis, raw_contacts, blocked, &contact_mask,
+                                        use_lazy, cfg.score_mode, allowed_ref, idx, cnxt, 0, -1, Some(origin),
+                                        &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                                        &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    if let Some(nxt) = core.resolve(s, idx, origin) {
+                        classify_reach(
+                            core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
+                            use_lazy, cfg.score_mode, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                            &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
+                            &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
+                        );
+                    }
+                }
+            }
+            EventKindData::Trade { .. } => {
                 if let Some(origin) = core.pick_origin(vis, idx) {
                     if let Some(nxt) = core.resolve(s, idx, origin) {
                         classify_reach(
                             core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
-                            use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                            use_lazy, cfg.score_mode, allowed_ref, idx, nxt, 0, -1, Some(origin),
                             &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
                             &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
                         );
@@ -2121,7 +2562,9 @@ fn expand_node<B: BitSet, T: TraceSink>(
                 let en = core.effective_enemy(idx, &s.done).unwrap();
                 if core.has_shops && core.goal_guard_mask.test(idx) {
                     if let Some(boss_idx) = core.boss_index {
-                        if s.done.contains_all(&core.required) && core.has_shop_funds(s) {
+                        let has_keys_to_sell =
+                            core.has_key_sell_shops && (0..core.num_keys).any(|c| s.keys.get(c) > 0);
+                        if s.done.contains_all(&core.required) && (core.has_shop_funds(s) || has_keys_to_sell) {
                             if let Some(origin) = core.pick_origin(vis, idx) {
                                 if let Some((gtid, gst)) = cashout_before_boss(
                                     core,
@@ -2131,6 +2574,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
                                     vis,
                                     idx,
                                     origin,
+                                    cfg.score_mode,
+                                    false,
                                     diag,
                                 ) {
                                     let (nv, nc, nb) = core.step_reach_inc(
@@ -2202,7 +2647,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         if let Some(nxt) = core.resolve(s, idx, origin) {
                             classify_reach(
                                 core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
-                                use_lazy, allowed_ref, idx, nxt, loss, en.xp, Some(origin),
+                                use_lazy, cfg.score_mode, allowed_ref, idx, nxt, loss, en.xp, Some(origin),
                                 &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
                                 &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
                             );
@@ -2219,7 +2664,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         if let Some(nxt) = core.resolve(s, idx, origin) {
                             classify_reach(
                                 core, traces, entry.trace_id, s, vis, raw_contacts, blocked, &contact_mask,
-                                use_lazy, allowed_ref, idx, nxt, 0, -1, Some(origin),
+                                use_lazy, cfg.score_mode, allowed_ref, idx, nxt, 0, -1, Some(origin),
                                 &mut max_unlocking_loss, &mut unlocking_out, &mut non_unlocking_monsters,
                                 &mut hp_pocket_doors, &mut hp_pocket_monsters, diag,
                             );
@@ -2885,7 +3330,7 @@ pub fn bucketed_beam_search<B: BitSet>(
     }
 
     let b0 = core.work_mask.count_and(&root_st.done) as usize;
-    let mut best: Option<(u32, i64)> = None;
+    let mut best: Option<(u32, i64, (i64, i64))> = None;
     let mut best_near_tid = root_tid;
     let mut best_near_state = root_st.clone();
     let mut best_near_req = prog_mask.count_and(&root_st.done);
@@ -2961,7 +3406,7 @@ pub fn bucketed_beam_search<B: BitSet>(
         max_b: &mut usize,
         expanded: &mut u64,
         next_seq: &mut u64,
-        best: &mut Option<(u32, i64)>,
+        best: &mut Option<(u32, i64, (i64, i64))>,
         best_near_tid: &mut u32,
         best_near_req: &mut u32,
         best_near_state: &mut StateCore<B>,
@@ -2976,8 +3421,8 @@ pub fn bucketed_beam_search<B: BitSet>(
             };
             *expanded += 1;
             if new_st.at_cell == core.exit_cell && cfg.target_done.is_none() {
-                if best.map_or(true, |(_, bhp)| new_st.hp > bhp) {
-                    *best = Some((cand_tid, new_st.hp));
+                if better_exit(core, &new_st, cfg.score_mode, *best) {
+                    *best = Some((cand_tid, new_st.hp, exit_rank(core, &new_st, cfg.score_mode)));
                 }
                 if cfg.stop_on_first {
                     return true;
@@ -2986,9 +3431,7 @@ pub fn bucketed_beam_search<B: BitSet>(
             }
 
             let req_cnt = prog_mask.count_and(&new_st.done);
-            if req_cnt > *best_near_req
-                || (req_cnt == *best_near_req && new_st.hp > best_near_state.hp)
-            {
+            if better_near(cfg.score_mode, req_cnt, &new_st, *best_near_req, best_near_state) {
                 *best_near_tid = cand_tid;
                 *best_near_req = req_cnt;
                 *best_near_state = new_st.clone();
@@ -3000,8 +3443,8 @@ pub fn bucketed_beam_search<B: BitSet>(
                 new_st.at_cell == core.exit_cell
             };
             if hit_target {
-                if best.map_or(true, |(_, bhp)| new_st.hp > bhp) {
-                    *best = Some((cand_tid, new_st.hp));
+                if better_exit(core, &new_st, cfg.score_mode, *best) {
+                    *best = Some((cand_tid, new_st.hp, exit_rank(core, &new_st, cfg.score_mode)));
                 }
                 if cfg.stop_on_first {
                     return true;
@@ -3148,6 +3591,7 @@ pub fn bucketed_beam_search<B: BitSet>(
                     eff_macro_cap_frac,
                     cfg.goal_progress_bonus,
                     cfg.diversity_mode,
+                    cfg.score_mode,
                     &mut diag,
                 );
                 diag.shop_beam_ns += t_sh.elapsed().as_nanos() as u64;
@@ -3203,7 +3647,7 @@ pub fn bucketed_beam_search<B: BitSet>(
                 lt: LocalTraceBuf,
                 ld: SearchDiag,
                 local_expanded: u64,
-                local_best: Option<(u32, i64)>,
+                local_best: Option<(u32, i64, (i64, i64))>,
                 local_best_near: Option<(u32, u32, StateCore<B>)>,
                 filtered: Vec<FilteredCand<B>>,
             }
@@ -3216,8 +3660,8 @@ pub fn bucketed_beam_search<B: BitSet>(
                         diag.nodes_expanded += processed_in_beam as u64;
                         diag.bucket_nodes_expanded[b] += processed_in_beam as u64;
                         return SearchOutcome {
-                            sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
-                            sol_hp: best.map(|(_, hp)| hp),
+                            sol_actions: best.map(|(tid, _, _)| TraceNode::decode_path(&traces, tid)),
+                            sol_hp: best.map(|(_, hp, _)| hp),
                             near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
                             near_hp: Some(best_near_state.hp),
                             near_state: Some(best_near_state),
@@ -3238,7 +3682,7 @@ pub fn bucketed_beam_search<B: BitSet>(
                         let mut filtered: Vec<FilteredCand<B>> =
                             Vec::with_capacity(sub.len() * 4);
                         let mut local_expanded = 0u64;
-                        let mut local_best: Option<(u32, i64)> = None;
+                        let mut local_best: Option<(u32, i64, (i64, i64))> = None;
                         let mut local_best_near: Option<(u32, u32, StateCore<B>)> = None;
 
                         for entry in sub {
@@ -3258,15 +3702,19 @@ pub fn bucketed_beam_search<B: BitSet>(
                             {
                                 local_expanded += 1;
                                 if new_st.at_cell == core.exit_cell && cfg.target_done.is_none() {
-                                    if local_best.map_or(true, |(_, bhp)| new_st.hp > bhp) {
-                                        local_best = Some((cand_tid, new_st.hp));
+                                    if better_exit(core, &new_st, cfg.score_mode, local_best) {
+                                        local_best = Some((
+                                            cand_tid,
+                                            new_st.hp,
+                                            exit_rank(core, &new_st, cfg.score_mode),
+                                        ));
                                     }
                                     continue;
                                 }
 
                                 let req_cnt = prog_mask.count_and(&new_st.done);
                                 if local_best_near.as_ref().map_or(true, |(_, nr, nst)| {
-                                    req_cnt > *nr || (req_cnt == *nr && new_st.hp > nst.hp)
+                                    better_near(cfg.score_mode, req_cnt, &new_st, *nr, nst)
                                 }) {
                                     local_best_near = Some((cand_tid, req_cnt, new_st.clone()));
                                 }
@@ -3281,8 +3729,12 @@ pub fn bucketed_beam_search<B: BitSet>(
                                     new_st.at_cell == core.exit_cell
                                 };
                                 if hit_target {
-                                    if local_best.map_or(true, |(_, bhp)| new_st.hp > bhp) {
-                                        local_best = Some((cand_tid, new_st.hp));
+                                    if better_exit(core, &new_st, cfg.score_mode, local_best) {
+                                        local_best = Some((
+                                            cand_tid,
+                                            new_st.hp,
+                                            exit_rank(core, &new_st, cfg.score_mode),
+                                        ));
                                     }
                                     continue;
                                 }
@@ -3359,14 +3811,13 @@ pub fn bucketed_beam_search<B: BitSet>(
                     let base = sub.lt.flush_into(&mut traces);
                     diag.merge_from(&sub.ld);
                     expanded += sub.local_expanded;
-                    if let Some((btid, bhp)) = sub.local_best {
-                        if best.map_or(true, |(_, cur)| bhp > cur) {
-                            best = Some((remap_tid(btid, base), bhp));
+                    if let Some((btid, bhp, brk)) = sub.local_best {
+                        if best.map_or(true, |(_, _, crk)| brk > crk) {
+                            best = Some((remap_tid(btid, base), bhp, brk));
                         }
                     }
                     if let Some((ntid, nr, nst)) = sub.local_best_near {
-                        if nr > best_near_req || (nr == best_near_req && nst.hp > best_near_state.hp)
-                        {
+                        if better_near(cfg.score_mode, nr, &nst, best_near_req, &best_near_state) {
                             best_near_tid = remap_tid(ntid, base);
                             best_near_req = nr;
                             best_near_state = nst;
@@ -3429,8 +3880,8 @@ pub fn bucketed_beam_search<B: BitSet>(
                         diag.nodes_expanded += idx_in_beam as u64;
                         diag.bucket_nodes_expanded[b] += idx_in_beam as u64;
                         return SearchOutcome {
-                            sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
-                            sol_hp: best.map(|(_, hp)| hp),
+                            sol_actions: best.map(|(tid, _, _)| TraceNode::decode_path(&traces, tid)),
+                            sol_hp: best.map(|(_, hp, _)| hp),
                             near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
                             near_hp: Some(best_near_state.hp),
                             near_state: Some(best_near_state),
@@ -3477,8 +3928,8 @@ pub fn bucketed_beam_search<B: BitSet>(
                     diag.nodes_expanded += idx_in_beam as u64 + 1;
                     diag.bucket_nodes_expanded[b] += idx_in_beam as u64 + 1;
                     return SearchOutcome {
-                        sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
-                        sol_hp: best.map(|(_, hp)| hp),
+                        sol_actions: best.map(|(tid, _, _)| TraceNode::decode_path(&traces, tid)),
+                        sol_hp: best.map(|(_, hp, _)| hp),
                         near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
                         near_hp: Some(best_near_state.hp),
                         near_state: Some(best_near_state),
@@ -3496,8 +3947,8 @@ pub fn bucketed_beam_search<B: BitSet>(
     }
 
     SearchOutcome {
-        sol_actions: best.map(|(tid, _)| TraceNode::decode_path(&traces, tid)),
-        sol_hp: best.map(|(_, hp)| hp),
+        sol_actions: best.map(|(tid, _, _)| TraceNode::decode_path(&traces, tid)),
+        sol_hp: best.map(|(_, hp, _)| hp),
         near_actions: Some(TraceNode::decode_path(&traces, best_near_tid)),
         near_hp: Some(best_near_state.hp),
         near_state: Some(best_near_state),

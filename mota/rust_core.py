@@ -111,6 +111,9 @@ def encode_heur_spec(spec):
     if kind == "smooth_stat":
         _, atk_mult, def_mult, ward_mult, key_weight = spec
         return (2, (float(atk_mult), float(def_mult), float(ward_mult), float(key_weight)), False, None)
+    if kind == "max_ad_exchange":
+        _, atk_bias, key_val_scale, hp_frac, cash_discount = spec
+        return (4, (float(atk_bias), float(key_val_scale), float(hp_frac), float(cash_discount)), False, None)
     return (3, (0.0, 0.0, 0.0, 0.0), False, None)
 
 
@@ -766,6 +769,7 @@ class RustTowerBridge:
         unreachable_hp=0,
         macro_cap_frac=None,
         diversity_mode=0,
+        score_mode="hp",
     ):
         deadline_secs = None if deadline is None else max(0.0, deadline - perf_counter())
         args = self._encode_state(start_node.state)
@@ -781,6 +785,7 @@ class RustTowerBridge:
             deadline_secs,
             None if macro_cap_frac is None else float(macro_cap_frac),
             int(diversity_mode),
+            1 if score_mode == "max_ad" else 0,
         )
         masks = (
             int_to_le_bytes(door_mask, self.event_bytes),

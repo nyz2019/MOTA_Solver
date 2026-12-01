@@ -917,6 +917,67 @@ print(json.dumps(results, sort_keys=True))
         self.assertGreaterEqual(py_min, 1)
         self.assertEqual(fin_rs.hp, py_hp)
 
+    def test_max_ad_exchange_and_terminal_cashout_parity(self):
+        from mota.static_solver import _max_ad_exchange_priority
+
+        script = (
+            "from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR; "
+            "from mota.static_solver import solve_tower; "
+            "cells={(1,x,0) for x in range(7)}|{(1,0,1),(1,0,2),(2,0,0),(2,1,0),(2,2,0)}; "
+            "events=[EventIR(1,(1,1,0),'door',0,'OptY'),"
+            "EventIR(2,(1,2,0),'stat',(2,1),'OptGem'),"
+            "EventIR(3,(1,3,0),'scale',(2,1,1,1,1,1,1,1),'HpScale'),"
+            "EventIR(4,(1,4,0),'scale',(1,1,2,1,2,1,1,1),'AdScale'),"
+            "EventIR(5,(1,5,0),'monster',(20,4,2,0,0,False,1,0,10),'Guard'),"
+            "EventIR(6,(2,1,0),'monster',(20,4,2,0,0,False,1,0,0),'Boss'),"
+            "EventIR(7,(2,2,0),'goal',1,'Win')]; "
+            "shops=(ShopIR(100,(1,0,1),'Shop','gold',('fixed',10,0),-1,"
+            "(ShopOption('HP+200',10,hp=200),ShopOption('ATK+2',5,attack=2),ShopOption('ATK+5',10,attack=5),ShopOption('DEF+5',10,defense=5)),"
+            "remote=True,remote_floors=frozenset({1})),"
+            "ShopIR(101,(1,0,2),'KeySell','gold',('fixed',-10,0),-1,"
+            "(ShopOption('SellY',-10,keys=((0,-1),)),),remote=True,remote_floors=frozenset({1}))); "
+            "init=IRState((1,0,0),100,10,10,0,0,0,(2,0,0,0),0,gold=20); "
+            "ir=StaticTowerIR('max_ad_parity',cells,{(1,6,0):(2,0,0)},events,init,(2,2,0),(2,2,0),shops=shops,objective='reach_goal'); "
+        )
+        ns = {}
+        exec(script, ns)
+        ir = ns["ir"]
+
+        an = TowerAnalysis(ir)
+        heur = _max_ad_exchange_priority(an)
+        self.assertEqual(heur._rust_heur_spec[0], "max_ad_exchange")
+
+        rs_vals = {}
+        for mode in ("hp", "max_ad"):
+            sol_rs, _ = solve_tower(ir, seconds=3.0, width=80, score_mode=mode)
+            self.assertIsNotNone(sol_rs)
+            fin_rs, _, min_rs = ir.verify_records(ir.unpack_route(sol_rs), require_economy=True)
+            self.assertGreaterEqual(min_rs, 1)
+            self.assertEqual(fin_rs.keys[:3], (0, 0, 0))
+            rs_vals[mode] = (fin_rs.hp, fin_rs.attack, fin_rs.defense, fin_rs.keys)
+
+            out = subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script
+                    + f"sol,_=solve_tower(ir,seconds=3.0,width=80,score_mode={mode!r}); "
+                    "fin,_,m=ir.verify_records(ir.unpack_route(sol),require_economy=True); "
+                    "print(fin.hp,fin.attack,fin.defense,m,*fin.keys)",
+                ],
+                env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+                text=True,
+            ).strip()
+            vals = [int(x) for x in out.split()]
+            py_hp, py_a, py_d, py_min, *py_k = vals
+            self.assertGreaterEqual(py_min, 1)
+            self.assertEqual((py_hp, py_a, py_d, tuple(py_k)), rs_vals[mode], f"mode={mode}")
+
+        self.assertGreater(
+            rs_vals["max_ad"][1] + rs_vals["max_ad"][2],
+            rs_vals["hp"][1] + rs_vals["hp"][2],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

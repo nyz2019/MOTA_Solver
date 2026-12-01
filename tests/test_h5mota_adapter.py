@@ -1331,3 +1331,60 @@ class H5motaAdapterTests(unittest.TestCase):
         fin, _, min_hp = tower.verify_records(tower.unpack_route(sol), require_economy=True)
         self.assertGreaterEqual(min_hp, 1)
         self.assertEqual(fin.at, tower.exit_at)
+
+    def test_terminal_oneway_key_liquidation_hp_scale_not_deferred_and_max_ad(self):
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.static_solver import TowerAnalysis, _ad_scale_mask
+
+        # F1 has shops (remote on F1 only), optional door + 2 yellow keys, HP-only scale, ATK/DEF scale,
+        # one-way jump (1,6,0)->(2,0,0) to 0-shop/0-door terminal F2 with weak boss.
+        cells = {(1, x, 0) for x in range(7)} | {(1, 0, 1), (1, 0, 2), (2, 0, 0), (2, 1, 0), (2, 2, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "door", 0, "OptYellowDoor"),
+            EventIR(2, (1, 2, 0), "stat", (2, 1), "OptGem"),
+            EventIR(3, (1, 3, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HpPotionScale"),
+            EventIR(4, (1, 4, 0), "scale", (1, 1, 2, 1, 2, 1, 1, 1), "CrossScale"),
+            EventIR(5, (1, 5, 0), "monster", (20, 4, 2, 0, 0, False, 1, 0, 20), "GateGuard"),
+            EventIR(6, (2, 1, 0), "monster", (20, 4, 2, 0, 0, False, 1, 0, 0), "FinalBoss"),
+            EventIR(7, (2, 2, 0), "goal", 1, "Win"),
+        ]
+        shops = (
+            ShopIR(
+                100, (1, 0, 1), "GoldShop", "gold", ("fixed", 10, 0), -1,
+                (
+                    ShopOption("HP+200", 10, hp=200),
+                    ShopOption("ATK+5", 10, attack=5),
+                    ShopOption("DEF+5", 10, defense=5),
+                ),
+                remote=True, remote_floors=frozenset({1}),
+            ),
+            ShopIR(
+                101, (1, 0, 2), "KeySell", "gold", ("fixed", -10, 0), -1,
+                (ShopOption("SellY", -10, keys=((0, -1),)),),
+                remote=True, remote_floors=frozenset({1}),
+            ),
+        )
+        init = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (2, 0, 0, 0), 0, gold=20)
+        ir = StaticTowerIR(
+            "terminal_oneway_scale_modes", cells, {(1, 6, 0): (2, 0, 0)},
+            events, init, (2, 2, 0), (2, 2, 0), shops=shops, objective="reach_goal",
+        )
+        an = TowerAnalysis(ir)
+        ad_mask = _ad_scale_mask(ir, an)
+        self.assertEqual(ad_mask, 1 << 3)  # CrossScale only, NOT HpPotionScale (1 << 2)
+
+        sol_hp, meta_hp = solve_tower(ir, seconds=3.0, width=80, score_mode="hp")
+        self.assertIsNotNone(sol_hp)
+        fin_hp, _, min_hp = ir.verify_records(ir.unpack_route(sol_hp), require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(fin_hp.keys[:3], (0, 0, 0))
+        self.assertEqual(meta_hp["score_mode"], "hp")
+
+        sol_ad, meta_ad = solve_tower(ir, seconds=3.0, width=80, score_mode="max_ad")
+        self.assertIsNotNone(sol_ad)
+        fin_ad, _, min_ad = ir.verify_records(ir.unpack_route(sol_ad), require_economy=True)
+        self.assertGreaterEqual(min_ad, 1)
+        self.assertEqual(fin_ad.keys[:3], (0, 0, 0))
+        self.assertGreater(fin_ad.attack + fin_ad.defense, fin_hp.attack + fin_hp.defense)
+        self.assertGreater(fin_hp.hp, fin_ad.hp)
+        self.assertEqual(meta_ad["best_ad"], fin_ad.attack + fin_ad.defense)

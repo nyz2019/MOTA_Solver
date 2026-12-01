@@ -27,6 +27,12 @@ pub enum HeuristicSpec {
         ward_mult: f64,
         key_weight: f64,
     },
+    MaxAdExchange {
+        atk_bias: f64,
+        key_val_scale: f64,
+        hp_frac: f64,
+        cash_discount: f64,
+    },
     HpOnly,
 }
 
@@ -1216,10 +1222,119 @@ fn or_masks<B: BitSet>(a: &B, b: &B) -> B {
     out
 }
 
+#[derive(Clone, Debug)]
+pub struct MaxAdExchangeRuntime {
+    pub atk_bias: f64,
+    pub hp_weight: f64,
+    pub eff_ad_rate: [f64; 3],
+    pub key_ad_val: Vec<f64>,
+}
+
+impl MaxAdExchangeRuntime {
+    pub fn new<B: BitSet>(
+        core: &TowerCore<B>,
+        atk_bias: f64,
+        key_val_scale: f64,
+        hp_frac: f64,
+        cash_discount: f64,
+    ) -> Self {
+        let init_counts = ShopCountArray::from_slice(&core.init_shop_counts, core.num_counters);
+        let mut best_ad_rate = [0.0f64; 3];
+        for sh in core.shops.iter() {
+            let ci = sh.currency as usize;
+            for (oi, opt) in sh.options.iter().enumerate() {
+                if !opt.keys.is_empty() {
+                    continue;
+                }
+                let cost = sh.price(oi, &init_counts);
+                let ad = opt.attack + opt.defense;
+                if cost > 0 && ad > 0 {
+                    let rate = ad as f64 / cost as f64;
+                    if rate > best_ad_rate[ci] {
+                        best_ad_rate[ci] = rate;
+                    }
+                }
+            }
+        }
+        let best_hp_rate = [core.best_hp_per_gold, core.best_hp_per_xp, core.best_hp_per_lp];
+        let mut hp_to_ad = (0..3)
+            .filter(|&ci| best_hp_rate[ci] > 0.0 && best_ad_rate[ci] > 0.0)
+            .map(|ci| best_ad_rate[ci] / best_hp_rate[ci])
+            .fold(0.0f64, f64::max);
+        if hp_to_ad <= 0.0 {
+            hp_to_ad = 0.001;
+        }
+        let hp_weight = hp_frac * hp_to_ad;
+        let disc = if cash_discount > 0.0 { cash_discount } else { 1.0 };
+
+        let mut key_ad_val = vec![1.0f64; core.num_keys];
+        for (c, val_slot) in key_ad_val.iter_mut().enumerate() {
+            let mut best_sell = 0.0f64;
+            let mut best_buy = f64::INFINITY;
+            for sh in core.shops.iter() {
+                let ci = sh.currency as usize;
+                let rate = best_ad_rate[ci];
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if opt.keys.len() != 1 || opt.keys[0].0 as usize != c {
+                        continue;
+                    }
+                    let q = opt.keys[0].1;
+                    let cost = sh.price(oi, &init_counts);
+                    if cost < 0 && q < 0 {
+                        let v = ((-cost) as f64 / (-q) as f64) * rate;
+                        if v > best_sell {
+                            best_sell = v;
+                        }
+                    } else if cost > 0 && q > 0 {
+                        let v = (cost as f64 / q as f64) * rate;
+                        if v < best_buy {
+                            best_buy = v;
+                        }
+                    }
+                }
+            }
+            let base = if best_sell > 0.0 {
+                best_sell
+            } else if best_buy.is_finite() {
+                best_buy
+            } else {
+                1.0
+            };
+            *val_slot = base * key_val_scale;
+        }
+        let eff_ad_rate = [
+            best_ad_rate[0] * disc,
+            best_ad_rate[1] * disc,
+            best_ad_rate[2] * disc,
+        ];
+        Self {
+            atk_bias,
+            hp_weight,
+            eff_ad_rate,
+            key_ad_val,
+        }
+    }
+
+    #[inline]
+    pub fn score<B: BitSet>(&self, _core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
+        let mut s = state.attack as f64 * (1.0 + self.atk_bias)
+            + state.defense as f64 * (1.0 - self.atk_bias)
+            + state.gold as f64 * self.eff_ad_rate[0]
+            + state.xp as f64 * self.eff_ad_rate[1]
+            + state.lp as f64 * self.eff_ad_rate[2]
+            + state.hp as f64 * self.hp_weight;
+        for (c, &kv) in self.key_ad_val.iter().enumerate() {
+            s += state.keys.get(c) as f64 * kv;
+        }
+        s
+    }
+}
+
 pub enum HeuristicRuntime {
     Dynamic(DynamicHeuristicRuntime),
     ShopExchange(ShopExchangeRuntime),
     SmoothStat(SmoothStatRuntime),
+    MaxAdExchange(MaxAdExchangeRuntime),
     HpOnly,
 }
 
@@ -1266,6 +1381,18 @@ impl HeuristicRuntime {
                 *ward_mult,
                 *key_weight,
             )),
+            HeuristicSpec::MaxAdExchange {
+                atk_bias,
+                key_val_scale,
+                hp_frac,
+                cash_discount,
+            } => HeuristicRuntime::MaxAdExchange(MaxAdExchangeRuntime::new(
+                core,
+                *atk_bias,
+                *key_val_scale,
+                *hp_frac,
+                *cash_discount,
+            )),
             HeuristicSpec::HpOnly => HeuristicRuntime::HpOnly,
         }
     }
@@ -1276,6 +1403,7 @@ impl HeuristicRuntime {
             HeuristicRuntime::Dynamic(r) => HeuristicRuntime::Dynamic(r.clone_empty_cache()),
             HeuristicRuntime::ShopExchange(r) => HeuristicRuntime::ShopExchange(r.clone()),
             HeuristicRuntime::SmoothStat(r) => HeuristicRuntime::SmoothStat(r.clone()),
+            HeuristicRuntime::MaxAdExchange(r) => HeuristicRuntime::MaxAdExchange(r.clone()),
             HeuristicRuntime::HpOnly => HeuristicRuntime::HpOnly,
         }
     }
@@ -1291,6 +1419,7 @@ impl HeuristicRuntime {
             HeuristicRuntime::Dynamic(r) => r.score(core, state, spares_opt),
             HeuristicRuntime::ShopExchange(r) => r.score(core, state),
             HeuristicRuntime::SmoothStat(r) => r.score(core, state),
+            HeuristicRuntime::MaxAdExchange(r) => r.score(core, state),
             HeuristicRuntime::HpOnly => state.hp as f64,
         }
     }

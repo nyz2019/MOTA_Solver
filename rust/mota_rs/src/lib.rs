@@ -124,6 +124,7 @@ mod py_bridge {
         Option<f64>, // deadline_secs
         Option<f64>, // macro_cap_frac_override
         u8,          // diversity_mode
+        u8,          // score_mode
     );
     type PySearchMasksTuple = (
         Vec<u8>,         // allowed_door_mask
@@ -197,6 +198,12 @@ mod py_bridge {
                 def_mult: f1,
                 ward_mult: f2,
                 key_weight: f3,
+            },
+            4 => HeuristicSpec::MaxAdExchange {
+                atk_bias: f0,
+                key_val_scale: f1,
+                hp_frac: f2,
+                cash_discount: f3,
             },
             _ => HeuristicSpec::HpOnly,
         }
@@ -1132,6 +1139,7 @@ mod py_bridge {
                 deadline_secs,
                 macro_cap_frac_override,
                 diversity_mode,
+                score_mode,
             ) = opts;
             let (adm_b, edm_b, aem_b, td_b, tc_b, uhp_b) = masks;
 
@@ -1155,6 +1163,7 @@ mod py_bridge {
                         deadline_secs,
                         macro_cap_frac_override,
                         diversity_mode,
+                        score_mode,
                         heur_spec: hs,
                     };
                     let uhp = BitSet::from_le_bytes(&uhp_b, $core.words);
