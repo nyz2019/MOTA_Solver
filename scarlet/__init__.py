@@ -48,9 +48,15 @@ from .fast_hud import (
     EXPLORATION_DIGIT_ROIS,
     FastHudDecoder,
     GridTileScanner,
+    RoomGraphBuilder,
     extract_glyph_bitmaps,
 )
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
+from .rust_bridge import (
+    HAS_SCARLET_RUST,
+    solve_cradle_beam_with_rust,
+    solve_cradle_with_rust,
+)
 from .scarlet_rules import (
     ScarletCalamityRuleSet,
     apply_blood_pool_heal,

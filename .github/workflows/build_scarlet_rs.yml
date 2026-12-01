@@ -1,0 +1,54 @@
+name: Build Precompiled scarlet_rs Extension (Windows & Linux)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "rust/scarlet_rs/**"
+      - ".github/workflows/build_scarlet_rs.yml"
+
+jobs:
+  build-wheels:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python-version: "3.12"
+            ext: "pyd"
+            lib_name: "_rust_core.dll"
+          - os: windows-latest
+            python-version: "3.11"
+            ext: "pyd"
+            lib_name: "_rust_core.dll"
+          - os: ubuntu-latest
+            python-version: "3.12"
+            ext: "so"
+            lib_name: "lib_rust_core.so"
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run pure Rust unit tests
+        run: cargo test --manifest-path rust/scarlet_rs/Cargo.toml --no-default-features
+
+      - name: Build release PyO3 extension
+        run: cargo build --manifest-path rust/scarlet_rs/Cargo.toml --release --features extension-module
+
+      - name: Package precompiled extension into scarlet/
+        shell: bash
+        run: |
+          cp "rust/scarlet_rs/target/release/${{ matrix.lib_name }}" "scarlet/_rust_core.${{ matrix.ext }}"
+          python -c "import scarlet._rust_core as r; print('Loaded:', r.py_compute_atb_enemy_attacks(10, 5, 7))"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scarlet-rust-core-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: scarlet/_rust_core.${{ matrix.ext }}

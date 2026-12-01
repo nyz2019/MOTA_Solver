@@ -326,3 +326,95 @@ class GridTileScanner:
             "grid_hashes": grid_hashes,
             "elapsed_ms": round((time.perf_counter() - t0) * 1000, 2),
         }
+
+
+class RoomGraphBuilder:
+    """Automatic 2D grid -> compressed macro-graph & directional key-sequence builder.
+
+    Eliminates manual coordinate transcription and step-by-step F12 screenshot waits:
+    - Converts a `cols x rows` walkable/entity grid into a compact vertex/edge graph
+      keeping only hero start, goal/portals, events, and corridor junctions.
+    - Precomputes exact directional keystroke macros (`Up`/`Down`/`Left`/`Right`)
+      between every pair of connected macro-vertices so the local Windows runner can
+      execute entire corridors in one burst and capture frames only at key checkpoints.
+    """
+
+    _DIRS: tuple[tuple[int, int, str], ...] = (
+        (0, -1, "Up"),
+        (0, 1, "Down"),
+        (-1, 0, "Left"),
+        (1, 0, "Right"),
+    )
+
+    @classmethod
+    def build_compressed_room(
+        cls,
+        *,
+        region_id: str,
+        cols: int,
+        rows: int,
+        walkable: set[tuple[int, int]],
+        poi_positions: set[tuple[int, int]],
+        prefix: str = "v",
+    ) -> dict[str, Any]:
+        """Compress a 2D walkable grid into POI/junction vertices, edges, and keystroke macros."""
+        from collections import deque
+
+        def _neighbors(pos: tuple[int, int]) -> list[tuple[tuple[int, int], str]]:
+            x, y = pos
+            out = []
+            for dx, dy, kname in cls._DIRS:
+                nx, ny = x + dx, y + dy
+                if 0 <= nx < cols and 0 <= ny < rows and (nx, ny) in walkable:
+                    out.append(((nx, ny), kname))
+            return out
+
+        # Keep every POI plus any corridor junction (degree >= 3) as macro-vertices
+        keep: set[tuple[int, int]] = set(poi_positions & walkable)
+        for pos in walkable:
+            if len(_neighbors(pos)) >= 3:
+                keep.add(pos)
+
+        def _vid(pos: tuple[int, int]) -> str:
+            return f"{prefix}_{pos[0]}_{pos[1]}"
+
+        vertices = [{"id": _vid(pos), "region_id": region_id, "x": pos[0], "y": pos[1]} for pos in sorted(keep)]
+        edges: list[dict[str, Any]] = []
+        macro_keys: dict[str, list[str]] = {}
+
+        # BFS from each kept vertex without crossing other kept vertices
+        for src in sorted(keep):
+            q: deque[tuple[tuple[int, int], list[str]]] = deque([(src, [])])
+            seen: set[tuple[int, int]] = {src}
+            while q:
+                cur, keys = q.popleft()
+                for nxt, kname in _neighbors(cur):
+                    if nxt in seen:
+                        continue
+                    seen.add(nxt)
+                    nxt_keys = keys + [kname]
+                    if nxt in keep:
+                        u, v = _vid(src), _vid(nxt)
+                        edge_key = f"{u}->{v}"
+                        if edge_key not in macro_keys or len(nxt_keys) < len(macro_keys[edge_key]):
+                            macro_keys[edge_key] = nxt_keys
+                            edges.append({"from": u, "to": v, "grid_steps": len(nxt_keys)})
+                    else:
+                        q.append((nxt, nxt_keys))
+
+        # Deduplicate edges keeping shortest macro per (from, to)
+        dedup_edges: dict[tuple[str, str], dict[str, Any]] = {}
+        for e in edges:
+            pair = (e["from"], e["to"])
+            if pair not in dedup_edges or e["grid_steps"] < dedup_edges[pair]["grid_steps"]:
+                dedup_edges[pair] = e
+
+        return {
+            "region_id": region_id,
+            "original_walkable_cells": len(walkable),
+            "compressed_vertices": len(vertices),
+            "vertices": vertices,
+            "edges": sorted(dedup_edges.values(), key=lambda e: (e["from"], e["to"])),
+            "macro_keys": macro_keys,
+        }
+

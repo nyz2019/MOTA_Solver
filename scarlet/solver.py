@@ -107,6 +107,7 @@ def solve_exact(
     objective: str = "min_hp_then_steps",
     max_expansions: int = 100_000,
     dominance_fn: Optional[Any] = None,
+    use_rust: bool = True,
 ) -> PlanResult:
     """Exact Dijkstra search over full canonical states with UNKNOWN-branch accounting.
 
@@ -115,8 +116,30 @@ def solve_exact(
     `monotonic_resource_vec` is weakly dominated by an earlier settled state in the
     same `bucket_key` (which already had <= objective rank). Disabled (`None`) by
     default so non-monotonic rules are never pruned without proof.
+
+    When `use_rust=True` and the optional `scarlet._rust_core` PyO3 extension is
+    built, supported `CradleRuleSet` worlds automatically run on the native Rust
+    kernel and are independently replay-verified in Python before returning.
     """
     s0 = initial_state or world.initial_state
+    if use_rust and len(world.event_specs) <= 128:
+        from .cradle_rules import CradleRuleSet, cradle_dominance_key
+        from .rust_bridge import HAS_SCARLET_RUST, solve_cradle_with_rust
+
+        if (
+            HAS_SCARLET_RUST
+            and isinstance(ruleset, CradleRuleSet)
+            and (dominance_fn is None or dominance_fn is cradle_dominance_key)
+        ):
+            return solve_cradle_with_rust(
+                world,
+                ruleset,
+                initial_state=s0,
+                objective=objective,
+                max_expansions=max_expansions,
+                use_pareto=(dominance_fn is not None),
+            )
+
     fp0 = s0.fingerprint()
     tie = itertools.count()
 
