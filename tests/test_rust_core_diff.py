@@ -7,7 +7,7 @@ import sys
 from time import perf_counter
 import unittest
 
-from mota.adapters import load_lightq_tip, load_rmxp_7630
+from mota.adapters import load_lightq_necropolis, load_lightq_tip, load_rmxp_7630
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 from mota.lightq_sample import Node, State
 from mota.paths import REPLAY_DIR, resolve_corpus_root
@@ -710,6 +710,85 @@ class TestRustCoreDiff(unittest.TestCase):
         py_hp, py_min = map(int, out.split())
         self.assertGreaterEqual(py_min, 1)
         self.assertGreaterEqual(fin_esc.hp, py_hp)
+
+    def test_rayon_cross_thread_determinism(self):
+        try:
+            root = resolve_corpus_root()
+        except FileNotFoundError:
+            self.skipTest("Corpus directory not present")
+
+        worker_code = """
+import json
+import os
+from dataclasses import asdict
+from mota.adapters import load_lightq_necropolis, load_rmxp_7630
+from mota.static_solver import (
+    DynamicHeuristic,
+    TowerAnalysis,
+    _SearchDiagnostics,
+    _shop_exchange_priority,
+    _smooth_stat_priority,
+    bucketed_beam_search,
+)
+
+def _node_sig(nd):
+    if nd is None:
+        return None
+    out = []
+    c = nd
+    while c is not None and c.parent is not None:
+        out.append(list(c.event) if isinstance(c.event, tuple) else c.event)
+        c = c.parent
+    out.reverse()
+    return [nd.state.hp, out]
+
+root = os.environ["MOTA_DET_ROOT"]
+results = {}
+
+ir_shop, _ = load_rmxp_7630(os.path.join(root, "未知作者的魔塔/逃出魔塔"))
+an_shop = TowerAnalysis(ir_shop)
+shop_cases = [
+    ("shop_ex_base", _shop_exchange_priority(an_shop, 1.6, 1.4, 0.33), 150, False, 0, None),
+    ("shop_dyn_hp_d1", DynamicHeuristic(an_shop, gamma=1.4, key_scale=2.0, dyn_sort=True), 150, True, 1, 0.35),
+]
+for label, heur, width, allow_hp, dmode, mcap in shop_cases:
+    diag = _SearchDiagnostics([0] * (an_shop.total_work + 1), [0] * (an_shop.total_work + 1))
+    sol, near, exp = bucketed_beam_search(
+        ir_shop, an_shop, width, an_shop.door_indices, heur,
+        allow_hp_buys=allow_hp, diversity_mode=dmode, macro_cap_frac=mcap, diagnostics=diag,
+    )
+    d = asdict(diag)
+    d.pop("shop_beam_ns", None)
+    results[label] = [_node_sig(sol), _node_sig(near), exp, d]
+
+ir_nec = load_lightq_necropolis()
+an_nec = TowerAnalysis(ir_nec)
+diag_n = _SearchDiagnostics([0] * (an_nec.total_work + 1), [0] * (an_nec.total_work + 1))
+heur_n = _smooth_stat_priority(an_nec, 1.2, 0.9, key_weight=0.35)
+sol_n, near_n, exp_n = bucketed_beam_search(
+    ir_nec, an_nec, 120, an_nec.door_indices, heur_n,
+    diversity_mode=1, macro_cap_frac=0.35, diagnostics=diag_n,
+)
+dn = asdict(diag_n)
+dn.pop("shop_beam_ns", None)
+results["nec_smooth_d1"] = [_node_sig(sol_n), _node_sig(near_n), exp_n, dn]
+
+print(json.dumps(results, sort_keys=True))
+"""
+        outputs = {}
+        for tval in ("1", "8", None):
+            env = dict(os.environ)
+            env["MOTA_DET_ROOT"] = str(root)
+            if tval is None:
+                env.pop("RAYON_NUM_THREADS", None)
+            else:
+                env["RAYON_NUM_THREADS"] = tval
+            raw = subprocess.check_output([sys.executable, "-c", worker_code], env=env, text=True).strip()
+            outputs[str(tval)] = json.loads(raw)
+
+        ref = outputs["1"]
+        for k in ("8", "None"):
+            self.assertEqual(outputs[k], ref, f"RAYON_NUM_THREADS={k} diverged from 1-thread baseline")
 
 
 if __name__ == "__main__":

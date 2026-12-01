@@ -3547,6 +3547,8 @@ def bucketed_beam_search(
     diagnostics=None,
     allow_hp_buys=False,
     goal_progress_bonus=0.0,
+    macro_cap_frac=None,
+    diversity_mode=0,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
     door_mask = sum(1 << i for i in allowed_doors)
@@ -3590,6 +3592,8 @@ def bucketed_beam_search(
             allow_hp_buys=allow_hp_buys,
             goal_progress_bonus=goal_progress_bonus,
             unreachable_hp=unreachable_hp,
+            macro_cap_frac=macro_cap_frac,
+            diversity_mode=diversity_mode,
         )
 
     if deadline is not None and perf_counter() >= deadline:
@@ -4736,6 +4740,165 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
         }, run_diagnostics)
+
+    # Phase R3: Multi-core Rust iterative widening & residual-budget prefix rescue (only if best is None)
+    if (
+        best is None
+        and HAS_RUST_CORE
+        and total_expanded > 0
+        and not analysis.is_full_clear
+        and hasattr(tower, "parts")
+        and fallback_end - perf_counter() >= 0.4
+    ):
+        rem_r3 = fallback_end - perf_counter()
+        if analysis.has_shops:
+            rescue_reserve = min(3.5, rem_r3 * 0.30) if rem_r3 >= 1.5 else 0.0
+            wide_end = min(fallback_end, perf_counter() + max(0.0, rem_r3 - rescue_reserve))
+            if getattr(analysis, "unbuyable_scarce_keys", ()):
+                r3_wide_runs = (
+                    ("rust_wide_ex_ks1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), min(max(width * 5, 1500), 1600), False, 0, None, 0.58),
+                    ("rust_wide_ex_ks1_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), 800, True, 1, 0.35, 0.42),
+                )
+            else:
+                r3_wide_runs = (
+                    ("rust_wide_ex_bal", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), 800, False, 0, None, 0.50),
+                    ("rust_wide_ex_bal_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), 1200, True, 1, 0.35, 0.50),
+                )
+            r3_anchors = []
+            w_start = perf_counter()
+            w_total = max(wide_end - w_start, 0.0)
+            w_spent = 0.0
+            for rlabel, rheur, rw, r_hp_buy, r_dmode, r_mcap, rfrac in r3_wide_runs:
+                now = perf_counter()
+                if now >= wide_end or best is not None:
+                    break
+                w_spent += w_total * rfrac
+                rdeadline = min(wide_end, w_start + w_spent)
+                rdiag = new_diagnostics()
+                sol, near, expanded = bucketed_beam_search(
+                    tower,
+                    analysis,
+                    rw,
+                    all_doors,
+                    rheur,
+                    deadline=rdeadline,
+                    enable_macros=enable_macros,
+                    lazy_hp=True,
+                    diagnostics=rdiag,
+                    allow_hp_buys=r_hp_buy,
+                    macro_cap_frac=r_mcap,
+                    diversity_mode=r_dmode,
+                )
+                total_expanded += expanded
+                if sol is not None and (best is None or sol.state.hp > best.state.hp):
+                    best = sol
+                    best_heur = rheur
+                best_near, best_near_key, best_near_heur = _update_near(
+                    tower, analysis, near, best_near, best_near_key, rheur, best_near_heur, req_complete_nears
+                )
+                if near is not None and near not in r3_anchors:
+                    r3_anchors.append(near)
+                prog_mask = analysis.work_mask | analysis.gem_mask
+                log_run({
+                    "run": rlabel,
+                    "seconds": round(perf_counter() - now, 2),
+                    "width": rw,
+                    "expanded": expanded,
+                    "exit_hp": sol.state.hp if sol is not None else None,
+                    "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+                    "near_hp": near.state.hp if near else None,
+                }, rdiag)
+                if best is not None:
+                    break
+
+            if best is None and perf_counter() < fallback_end:
+                if best_near is not None and best_near not in r3_anchors:
+                    r3_anchors.append(best_near)
+                cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5)
+                cp_w = min(max(width * 5, 1500), 1500)
+                for anchor in r3_anchors[:2]:
+                    if best is not None or perf_counter() >= fallback_end:
+                        break
+                    chain = _chain_nodes(anchor)
+                    if len(chain) < 20:
+                        continue
+                    for frac in (0.85, 0.80, 0.65):
+                        now = perf_counter()
+                        if now >= fallback_end or best is not None:
+                            break
+                        cp_idx = max(1, min(len(chain) - 2, int(len(chain) * frac)))
+                        cp_dl = min(fallback_end, now + min(1.5, max(0.3, (fallback_end - now) * 0.5)))
+                        rdiag = new_diagnostics()
+                        sol, near, expanded = bucketed_beam_search(
+                            tower,
+                            analysis,
+                            cp_w,
+                            all_doors,
+                            cp_heur,
+                            start_node=chain[cp_idx],
+                            deadline=cp_dl,
+                            enable_macros=enable_macros,
+                            lazy_hp=True,
+                            diagnostics=rdiag,
+                            allow_hp_buys=True,
+                            goal_progress_bonus=300.0,
+                            macro_cap_frac=0.25,
+                            diversity_mode=1,
+                        )
+                        total_expanded += expanded
+                        if sol is not None and (best is None or sol.state.hp > best.state.hp):
+                            best = sol
+                            best_heur = cp_heur
+                        best_near, best_near_key, best_near_heur = _update_near(
+                            tower, analysis, near, best_near, best_near_key, cp_heur, best_near_heur, req_complete_nears
+                        )
+                        prog_mask = analysis.work_mask | analysis.gem_mask
+                        log_run({
+                            "run": f"rust_prefix_rescue_{int(frac * 100)}",
+                            "seconds": round(perf_counter() - now, 2),
+                            "width": cp_w,
+                            "expanded": expanded,
+                            "exit_hp": sol.state.hp if sol is not None else None,
+                            "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+                            "near_hp": near.state.hp if near else None,
+                        }, rdiag)
+                        if best is not None:
+                            break
+        elif key_scarce and getattr(analysis, "_perm_src_count", 0) >= 2:
+            now = perf_counter()
+            rheur = _smooth_stat_priority(analysis, atk_mult=1.0, def_mult=1.0, key_weight=2.5)
+            rw = 1500
+            rdiag = new_diagnostics()
+            sol, near, expanded = bucketed_beam_search(
+                tower,
+                analysis,
+                rw,
+                all_doors,
+                rheur,
+                deadline=fallback_end,
+                enable_macros=True,
+                lazy_hp=True,
+                diagnostics=rdiag,
+                macro_cap_frac=0.20,
+                diversity_mode=1,
+            )
+            total_expanded += expanded
+            if sol is not None:
+                best = sol
+                best_heur = rheur
+            best_near, best_near_key, best_near_heur = _update_near(
+                tower, analysis, near, best_near, best_near_key, rheur, best_near_heur, req_complete_nears
+            )
+            prog_mask = analysis.work_mask | analysis.gem_mask
+            log_run({
+                "run": "rust_wide_perm_key_d1",
+                "seconds": round(perf_counter() - now, 2),
+                "width": rw,
+                "expanded": expanded,
+                "exit_hp": sol.state.hp if sol is not None else None,
+                "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+                "near_hp": near.state.hp if near else None,
+            }, rdiag)
 
     # Stage 2: Cross-door destroy & repair (up to 80% of budget; disabled for shop towers)
     stage2_end = min(deadline, start_time + seconds * 0.80)

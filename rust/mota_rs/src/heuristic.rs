@@ -621,6 +621,27 @@ impl DynamicHeuristicRuntime {
         }
     }
 
+    pub fn clone_empty_cache(&self) -> Self {
+        Self {
+            gamma: self.gamma,
+            key_scale: self.key_scale,
+            dyn_sort: self.dyn_sort,
+            opt_door_penalty: self.opt_door_penalty.clone(),
+            gold_discount: self.gold_discount,
+            atk_pref: self.atk_pref,
+            use_ward: self.use_ward,
+            easy: self.easy,
+            diff_scale: self.diff_scale,
+            inv_sqrt: self.inv_sqrt,
+            shop_mt_eff: self.shop_mt_eff.clone(),
+            shop_boss_eff: self.shop_boss_eff,
+            mand_mts: self.mand_mts.clone(),
+            req_m_total: self.req_m_total,
+            shop_reach_cache: FxHashMap::default(),
+            reach_stat_cache: FxHashMap::default(),
+        }
+    }
+
     #[inline]
     fn fast_blend_loss(&self, enemy: &EnemyData, ea: f64, ed: f64, ew: f64) -> f64 {
         eval_blend_loss(enemy, ea, ed, ew, self.use_ward, self.easy, self.diff_scale)
@@ -1246,6 +1267,16 @@ impl HeuristicRuntime {
                 *key_weight,
             )),
             HeuristicSpec::HpOnly => HeuristicRuntime::HpOnly,
+        }
+    }
+
+    #[inline]
+    pub fn clone_empty_cache(&self) -> Self {
+        match self {
+            HeuristicRuntime::Dynamic(r) => HeuristicRuntime::Dynamic(r.clone_empty_cache()),
+            HeuristicRuntime::ShopExchange(r) => HeuristicRuntime::ShopExchange(r.clone()),
+            HeuristicRuntime::SmoothStat(r) => HeuristicRuntime::SmoothStat(r.clone()),
+            HeuristicRuntime::HpOnly => HeuristicRuntime::HpOnly,
         }
     }
 

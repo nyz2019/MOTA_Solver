@@ -725,6 +725,8 @@ class RustTowerBridge:
         allow_hp_buys=False,
         goal_progress_bonus=0.0,
         unreachable_hp=0,
+        macro_cap_frac=None,
+        diversity_mode=0,
     ):
         deadline_secs = None if deadline is None else max(0.0, deadline - perf_counter())
         args = self._encode_state(start_node.state)
@@ -738,6 +740,8 @@ class RustTowerBridge:
             float(goal_progress_bonus),
             None if hp_bound_gt is None else int(hp_bound_gt),
             deadline_secs,
+            None if macro_cap_frac is None else float(macro_cap_frac),
+            int(diversity_mode),
         )
         masks = (
             int_to_le_bytes(door_mask, self.event_bytes),

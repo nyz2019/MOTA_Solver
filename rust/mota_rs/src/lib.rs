@@ -108,6 +108,8 @@ mod py_bridge {
         f64,         // goal_progress_bonus
         Option<i64>, // hp_bound_gt
         Option<f64>, // deadline_secs
+        Option<f64>, // macro_cap_frac_override
+        u8,          // diversity_mode
     );
     type PySearchMasksTuple = (
         Vec<u8>,         // allowed_door_mask
@@ -1049,7 +1051,19 @@ mod py_bridge {
             heur_spec: PyHeurSpecTuple,
         ) -> PySearchReturn {
             let hs = parse_heur_spec(heur_spec);
-            let (width, extra_doors, enable_macros, stop_on_first, lazy_hp, allow_hp_buys, goal_progress_bonus, hp_bound_gt, deadline_secs) = opts;
+            let (
+                width,
+                extra_doors,
+                enable_macros,
+                stop_on_first,
+                lazy_hp,
+                allow_hp_buys,
+                goal_progress_bonus,
+                hp_bound_gt,
+                deadline_secs,
+                macro_cap_frac_override,
+                diversity_mode,
+            ) = opts;
             let (adm_b, edm_b, aem_b, td_b, tc_b, uhp_b) = masks;
 
             macro_rules! run_tier {
@@ -1070,6 +1084,8 @@ mod py_bridge {
                         goal_progress_bonus,
                         hp_bound_gt,
                         deadline_secs,
+                        macro_cap_frac_override,
+                        diversity_mode,
                         heur_spec: hs,
                     };
                     let uhp = BitSet::from_le_bytes(&uhp_b, $core.words);
