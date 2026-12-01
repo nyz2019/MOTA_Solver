@@ -481,6 +481,13 @@ class TowerAnalysis:
         self.is_symmetric = sym
         self._asym_src_mask = -1 if has_complex_blocked else asym_src_mask
         self._asym_reqs = () if has_complex_blocked else tuple(asym_reqs)
+        perm_src_mask = 0
+        if not has_complex_blocked:
+            for ubit, u_req in asym_reqs:
+                if u_req == -1:
+                    perm_src_mask |= ubit
+        self._perm_src_mask = perm_src_mask
+        self._perm_src_count = perm_src_mask.bit_count()
         self._reach_by_blocked = lru_cache(maxsize=16384)(self._fill_from_blocked)
         if not sym:
             # Directed steps share full fill cached by (blocked_mask, start_group).
@@ -3541,6 +3548,7 @@ def bucketed_beam_search(
 
     sig_fn = None
     macro_fn = None
+    macro_cap_frac = 0.70
     if has_shops:
         init_atk = tower.initial.attack
         init_def = tower.initial.defense
@@ -3584,6 +3592,11 @@ def bucketed_beam_search(
         sig_fn = _shop_sig
         if allow_hp_buys:
             macro_fn = _shop_macro_key
+    else:
+        perm_src_mask = getattr(analysis, "_perm_src_mask", 0)
+        if perm_src_mask:
+            macro_fn = lambda item, _pm=perm_src_mask: (item[1] & _pm).bit_count()
+            macro_cap_frac = 0.25
 
     _select_beam = select_diverse_beam
     if goal_progress_bonus > 0.0 and not getattr(analysis, "is_full_clear", True) and hasattr(analysis, "goal_distance_table"):
@@ -3591,7 +3604,7 @@ def bucketed_beam_search(
         if dist_tiers:
             fallback_d = max_d + 1
 
-            def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None, macro_fn=None):
+            def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None, macro_fn=None, macro_cap_frac=0.70):
                 vis_map = {id(it[0]): it[1] for it in entries}
 
                 def p_wrap(node, spares):
@@ -3606,7 +3619,7 @@ def bucketed_beam_search(
                     return (_min_goal_dist(item[1], dist_tiers, fallback_d), base_sig)
 
                 if macro_fn is not None:
-                    return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap, macro_fn=macro_fn)
+                    return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap, macro_fn=macro_fn, macro_cap_frac=macro_cap_frac)
                 return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap)
 
     unreachable_hp = (
@@ -3689,7 +3702,10 @@ def bucketed_beam_search(
                 if diagnostics is not None:
                     diagnostics.pareto_group_sizes[len(plist)] += 1
             if macro_fn is not None:
-                beam = _select_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn, macro_fn=macro_fn)
+                beam = _select_beam(
+                    raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn,
+                    macro_fn=macro_fn, macro_cap_frac=macro_cap_frac,
+                )
             else:
                 beam = _select_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
             dropped = len(raw_entries) - len(beam)
@@ -3706,7 +3722,13 @@ def bucketed_beam_search(
                 if diagnostics is not None:
                     diagnostics.shop_beam_ns += perf_counter_ns() - shop_start
         else:
-            beam = _select_beam(list(bucket.values()), width, sig_mask, priority_fn)
+            if macro_fn is not None:
+                beam = _select_beam(
+                    list(bucket.values()), width, sig_mask, priority_fn,
+                    macro_fn=macro_fn, macro_cap_frac=macro_cap_frac,
+                )
+            else:
+                beam = _select_beam(list(bucket.values()), width, sig_mask, priority_fn)
             dropped = len(bucket) - len(beam)
             if diagnostics is not None and dropped:
                 diagnostics.beam_truncated_count += 1
@@ -4541,9 +4563,14 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         and perf_counter() < fallback_end
     ):
         now = perf_counter()
-        sm_deadline = min(fallback_end, now + (fallback_end - now) * 0.78)
-        sm_width = min(max(width, 150), 160)
-        sm_heur = _smooth_stat_priority(analysis, atk_mult=1.20, def_mult=0.90, key_weight=0.35)
+        if getattr(analysis, "_perm_src_count", 0) >= 2:
+            sm_deadline = min(fallback_end, now + (fallback_end - now) * 0.94)
+            sm_width = min(max(width, 400), 450)
+            sm_heur = _smooth_stat_priority(analysis, atk_mult=1.20, def_mult=0.90, key_weight=0.0)
+        else:
+            sm_deadline = min(fallback_end, now + (fallback_end - now) * 0.78)
+            sm_width = min(max(width, 150), 160)
+            sm_heur = _smooth_stat_priority(analysis, atk_mult=1.20, def_mult=0.90, key_weight=0.35)
         sm_diag = new_diagnostics()
         sol, near, expanded = bucketed_beam_search(
             tower,

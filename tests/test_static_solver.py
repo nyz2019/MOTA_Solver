@@ -543,6 +543,46 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         self.assertEqual(def_cnt, 7)
         self.assertEqual(atk_cnt, 3)
 
+    def test_perm_oneway_region_stratification_prevents_early_jump_collapse(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import TowerAnalysis, solve_tower
+
+        start = (1, 0, 0)
+        p_portal = (1, 0, 1)
+        f2_land = (2, 0, 0)
+        p_guard = (1, 1, 0)
+        p_gem = (1, 2, 0)
+        p_boss = (2, 4, 0)
+        cells = frozenset({
+            start, p_portal, p_guard, p_gem,
+            f2_land, (2, 1, 0), (2, 2, 0), (2, 3, 0), p_boss,
+        })
+        events = [
+            EventIR(1, p_guard, "monster", (50, 18, 0, 0, 0, 0, 1, 0, 0), "Guard"),
+            EventIR(2, p_gem, "stat", (2, 10), "AtkGem"),
+            EventIR(3, (2, 1, 0), "hp", 100, "Potion1"),
+            EventIR(4, (2, 2, 0), "hp", 100, "Potion2"),
+            EventIR(5, p_boss, "monster", (100, 20, 15, 0, 0, 0, 1, 0, 0), "Boss"),
+        ]
+        init = IRState(start, 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0)
+        ir = StaticTowerIR(
+            "syn_perm_oneway",
+            cells,
+            {p_portal: f2_land},
+            events,
+            init,
+            p_boss,
+            p_boss,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(ir)
+        self.assertGreaterEqual(an._perm_src_count, 1)
+        sol, meta = solve_tower(ir, seconds=2, width=10)
+        self.assertIsNotNone(sol, meta)
+        recs = ir.unpack_route(sol)
+        _, _, min_hp = ir.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
