@@ -1,0 +1,565 @@
+import json
+import os
+from pathlib import Path
+import random
+import subprocess
+import sys
+from time import perf_counter
+import unittest
+
+from mota.adapters import load_lightq_tip, load_rmxp_7630
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.lightq_sample import Node, State
+from mota.paths import REPLAY_DIR, resolve_corpus_root
+from mota.rust_core import HAS_RUST_CORE, RustTowerBridge, battle_loss_direct
+from mota.static_solver import (
+    TowerAnalysis,
+    _shop_exchange_priority,
+    _smooth_stat_priority,
+    bucketed_beam_search,
+    collect_free,
+    solve_tower,
+)
+
+
+def _py_collect_taken(root_node, end_node):
+    taken = []
+    cur = end_node
+    while cur is not root_node and cur is not None:
+        taken.append(cur.event)
+        cur = cur.parent
+    taken.reverse()
+    return taken
+
+
+def _states_equal(a, b):
+    if type(a) is not type(b):
+        return False, f"type differs: {type(a)} vs {type(b)}"
+    for attr in ("at", "hp", "attack", "defense", "ward", "xp", "rank", "keys", "done"):
+        if getattr(a, attr) != getattr(b, attr):
+            return False, f"{attr} differs: {getattr(a, attr)!r} vs {getattr(b, attr)!r}"
+    if isinstance(a, IRState):
+        for attr in ("gold", "shop_counts", "lp", "equips"):
+            if getattr(a, attr) != getattr(b, attr):
+                return False, f"{attr} differs: {getattr(a, attr)!r} vs {getattr(b, attr)!r}"
+    return True, ""
+
+
+def _build_chain_tower(num_events, *, with_oneway=False, with_shops=False):
+    # Start room + a compact 12-step gated corridor + wide floor of non-blocking events
+    # so large-tier graphs (up to 2100 events) construct and analyze in milliseconds.
+    cols = max(32, (num_events // 8) + 8)
+    cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0)}
+    for x in range(cols):
+        cells.add((1, x, 1))
+    events = []
+    # Put key/door/stat/monster/one-way test events near start and tail, potions in between.
+    events.append(EventIR(1, (1, 1, 0), "key", 0, "Key0"))
+    events.append(EventIR(2, (1, 2, 0), "door", 0, "Door0"))
+    for i in range(2, num_events - 1):
+        gx = 2 + ((i - 2) % (cols - 2))
+        gy = 2 + ((i - 2) // (cols - 2))
+        # Connect each cell vertically via walkable strip on gy-1 or adjacent row.
+        cells.add((1, gx, gy))
+        if i % 150 == 10:
+            events.append(EventIR(i + 1, (1, gx, gy), "stat", (2, 2), f"Gem{i}"))
+        elif i % 300 == 20:
+            events.append(EventIR(i + 1, (1, gx, gy), "monster", (20, 12, 5, 3, 0, False, 1), f"Slime{i}"))
+        else:
+            events.append(EventIR(i + 1, (1, gx, gy), "hp", 10, f"Pot{i}"))
+    # Ensure walkable backbone so every row is connected without blocking cut explosion.
+    max_gy = 2 + ((num_events - 3) // (cols - 2)) if num_events > 3 else 2
+    for gy in range(1, max_gy + 1):
+        cells.add((1, 0, gy))
+        cells.add((1, 1, gy))
+    goal_pos = (1, cols - 1, max_gy + 1)
+    cells.add((1, 1, max_gy + 1))
+    for gx in range(1, cols):
+        cells.add((1, gx, max_gy + 1))
+    events.append(EventIR(num_events, goal_pos, "goal", 1, "ExitGoal"))
+
+    portals = {}
+    if with_oneway and num_events >= 10:
+        cells.add((2, 0, 0))
+        cells.add((2, 1, 0))
+        portals[(1, 0, max_gy + 1)] = (2, 0, 0)
+    shops = ()
+    if with_shops:
+        shops = (
+            ShopIR(
+                999,
+                (1, 0, 0),
+                "Shop",
+                "gold",
+                ("linear", 10, 5),
+                0,
+                (ShopOption("+1Atk", None, attack=1),),
+                remote=True,
+            ),
+        )
+    init = IRState(
+        (1, 0, 0),
+        500,
+        15,
+        10,
+        5,
+        0,
+        0,
+        (2, 0, 0, 0),
+        0,
+        gold=50,
+        shop_counts=(0,) if with_shops else (),
+    )
+    return StaticTowerIR(
+        f"syn_chain_{num_events}",
+        cells,
+        portals,
+        events,
+        init,
+        goal_pos,
+        goal_pos,
+        objective="reach_goal",
+        shops=shops,
+    )
+
+
+@unittest.skipUnless(HAS_RUST_CORE, "mota._rust_core extension is not built")
+class TestRustCoreDiff(unittest.TestCase):
+    def assertStateBitExact(self, a, b, ctx=""):
+        ok, msg = _states_equal(a, b)
+        self.assertTrue(ok, f"{ctx}: {msg}")
+
+    def test_disable_rust_env_fallback(self):
+        env = dict(os.environ)
+        env["MOTA_DISABLE_RUST"] = "1"
+        out = subprocess.check_output(
+            [sys.executable, "-c", "from mota.rust_core import HAS_RUST_CORE; print(HAS_RUST_CORE)"],
+            env=env,
+            text=True,
+        ).strip()
+        self.assertEqual(out, "False")
+
+    def test_battle_loss_edge_cases(self):
+        # Minimal tower so StaticTowerIR.battle_loss handles difficulty and use_ward identically.
+        cells = {(1, 0, 0), (1, 1, 0)}
+        goal = EventIR(1, (1, 1, 0), "goal", 1, "Goal")
+        init = State((1, 0, 0), 1000, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+
+        enemies = [
+            (100, 20, 10, 5, 0, False, 1),                      # unbreakable / exact
+            (0, 50, 0, 0, 0, False, 1),                         # hp == 0 edge (-1 // s + 1 == 0)
+            (200, 45, 5, 10, 1, True, 2, 10),                   # magic + first + hits + solid_gap
+            (500, 60, 10, 10, 0, 0.35, 3, 25, 40),              # fractional magic + gold
+            (300, 80, 15, 20, 1, False, 1, 0, 10, (0.2, 0.15, 1, 0.3)),         # 4-tuple extra mode 1
+            (300, 80, 15, 20, 0, True, 2, 0, 10, (0.0, 0.25, 2, 0.0, 77)),      # 5-tuple extra mode 2 + fixed
+            (400, 75, 12, 15, 1, 0.5, 1, 20, 5, (0.1, 0.2, 3, 0.5, 13)),        # extra mode 3 + purge
+            (10**12, 10**9, 100, 0, 1, False, 5, 0, 0),         # huge i64 / i128 stress
+        ]
+        stats = [
+            (10, 10, 0),
+            (11, 10, 5),
+            (25, 31, 99),
+            (100, 50, 3),
+            (10**9 + 200, 10**9, 10**5 + 1),
+        ]
+        for difficulty in ("hard", "normal", "easy"):
+            for use_ward in (True, False):
+                ir = StaticTowerIR(
+                    "bl_check",
+                    cells,
+                    {},
+                    [goal],
+                    init,
+                    (1, 1, 0),
+                    (1, 1, 0),
+                    difficulty=difficulty,
+                    use_ward=use_ward,
+                )
+                for enemy in enemies:
+                    for atk, df, wd in stats:
+                        py_loss = ir.battle_loss(enemy, atk, df, wd)
+                        rs_loss = battle_loss_direct(enemy, atk, df, wd, use_ward=use_ward, difficulty=difficulty)
+                        self.assertEqual(
+                            rs_loss,
+                            py_loss,
+                            f"diff={difficulty} use_ward={use_ward} enemy={enemy} stats={(atk, df, wd)}",
+                        )
+
+    def test_resolve_and_shop_edge_cases(self):
+        cells = {(1, x, 0) for x in range(12)}
+        events = [
+            EventIR(1, (1, 1, 0), "stat", ((2, 5), (3, 3), (5, 7)), "MultiGem"),
+            EventIR(2, (1, 2, 0), "hp", 200, "Potion"),
+            EventIR(3, (1, 3, 0), "hp", -50, "Poison"),
+            EventIR(4, (1, 4, 0), "key", ((0, 2), (2, 1)), "KeyPack"),
+            EventIR(5, (1, 5, 0), "door", 0, "YDoor"),
+            EventIR(6, (1, 6, 0), "gold", 300, "Coin"),
+            EventIR(7, (1, 7, 0), "lp", 50, "LpOrb"),
+            EventIR(8, (1, 8, 0), "toll", 40, "Toll"),
+            EventIR(9, (1, 9, 0), "equip", (0, 10, 6, 12), "Sword1"),
+            EventIR(10, (1, 9, 0), "equip", (0, 8, 4, 5), "WeakSword"),
+            EventIR(11, (1, 10, 0), "monster", (60, 20, 5, 25, 0, False, 1, 0, 15), "Guard"),
+            EventIR(12, (1, 11, 0), "goal", 1, "BossGoal"),
+        ]
+        # Place equip2 at (1, 0, 0) neighbor or distinct pos to keep event_at 1:1.
+        events[9] = EventIR(10, (1, 1, 1), "equip", (0, 8, 4, 5), "WeakSword")
+        cells.add((1, 1, 1))
+        shops = (
+            ShopIR(
+                100,
+                (1, 0, 1),
+                "GoldShop",
+                "gold",
+                ("quadratic", 20, 20),
+                0,
+                (
+                    ShopOption("Atk", None, attack=4, defense=1, ward=5),
+                    ShopOption("Key", 30, keys=((1, 1),)),
+                    ShopOption("BloodTrade", 10, hp=-99999),
+                ),
+            ),
+            ShopIR(
+                101,
+                (1, 0, 0),
+                "XpShop",
+                "xp",
+                ("linear", 15, 10),
+                1,
+                (ShopOption("Def", None, defense=3, ward=6),),
+                remote=True,
+            ),
+            ShopIR(
+                102,
+                (1, 0, 0),
+                "LpShop",
+                "lp",
+                ("square", 10),
+                2,
+                (ShopOption("Hp", None, hp=150, ward=3),),
+                remote=True,
+            ),
+        )
+        cells.add((1, 0, 1))
+        init = IRState(
+            (1, 0, 0),
+            300,
+            12,
+            8,
+            4,
+            10,
+            0,
+            (0, 0, 1, 0),
+            0,
+            gold=100,
+            shop_counts=(0, 0, 0),
+            lp=20,
+            equips=((0, 0, 0),),
+        )
+        ir = StaticTowerIR(
+            "resolve_shop_all",
+            cells,
+            {},
+            events,
+            init,
+            (1, 11, 0),
+            (1, 11, 0),
+            objective="reach_goal",
+            growth=((20, 2, 2, 3), (30, 5, 5, 5)),
+            use_ward=False,
+            shops=shops,
+            event_prereqs={(1, 11, 0): ((1, 10, 0),)},
+            metadata={"zero_keys_on_exit": True},
+        )
+        an = TowerAnalysis(ir)
+        bridge = RustTowerBridge.from_analysis(ir, an)
+
+        # Compare resolve on each event and verify prereq + zero_keys_on_exit + use_ward=False.
+        st = ir.initial
+        for idx, ev in enumerate(ir.events):
+            py_s = ir.resolve(st, idx, (1, 0, 0))
+            rs_s = bridge.resolve(st, idx, (1, 0, 0))
+            if py_s is None:
+                self.assertIsNone(rs_s, f"idx={idx} {ev.kind}")
+            else:
+                self.assertIsNotNone(rs_s, f"idx={idx} {ev.kind}")
+                self.assertStateBitExact(py_s, rs_s, f"resolve idx={idx} {ev.kind}")
+                st = py_s
+
+        # Verify prereq-unlocked boss goal and zero_keys_on_exit.
+        py_boss = ir.resolve(st, 11, (1, 10, 0))
+        rs_boss = bridge.resolve(st, 11, (1, 10, 0))
+        self.assertStateBitExact(py_boss, rs_boss, "boss goal")
+        self.assertEqual(rs_boss.keys[:3], (0, 0, 0))
+
+        # Compare multi-shop sequences across gold/xp/lp + hp<=0 rejection.
+        for sidx in range(len(shops)):
+            for oidx in range(len(shops[sidx].options)):
+                for _ in range(3):
+                    py_ns = ir.resolve_shop(st, sidx, oidx, (1, 0, 0))
+                    rs_ns = bridge.resolve_shop(st, sidx, oidx, (1, 0, 0))
+                    if py_ns is None:
+                        self.assertIsNone(rs_ns, f"shop={sidx} opt={oidx}")
+                    else:
+                        self.assertStateBitExact(py_ns, rs_ns, f"shop={sidx} opt={oidx}")
+                        st = py_ns
+
+    def test_reach_and_collect_free_edge_cases(self):
+        # Graph with sentry gate + one-way portal + monster whose loss hits 0 after gem pickup.
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0), (1, 5, 0), (2, 0, 0), (2, 1, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "stat", (2, 5), "AtkGem"),
+            EventIR(2, (1, 2, 0), "monster", (30, 10, 12, 5, 0, False, 1), "SentryGuard"),
+            EventIR(3, (1, 5, 0), "hp", 50, "GatePotion"),
+            EventIR(4, (2, 1, 0), "goal", 1, "Boss"),
+        ]
+        # Gate at (1, 4, 0) blocked by SentryGuard (eid 2 on map 1). Portal (1, 3, 0) -> (2, 0, 0) one-way!
+        init = IRState((1, 0, 0), 200, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir = StaticTowerIR(
+            "reach_collect_edge",
+            cells,
+            {(1, 3, 0): (2, 0, 0)},
+            events,
+            init,
+            (2, 1, 0),
+            (2, 1, 0),
+            gate_at=(1, 4, 0),
+            sentry_events={(1, 2)},
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(ir)
+        bridge = RustTowerBridge.from_analysis(ir, an)
+
+        py_init = an.init_reach(init.done, init.at)
+        rs_init = bridge.init_reach(init.done, init.at)
+        self.assertEqual(rs_init, py_init)
+
+        # Allowed mask covering only AtkGem + SentryGuard, then full allowed.
+        for allowed in ((1 << 0) | (1 << 1), None):
+            py_n = Node(init)
+            rs_n = Node(init)
+            py_out = collect_free(ir, an, py_n, *py_init, allowed_mask=allowed)
+            rs_out = bridge.collect_free(rs_n, *rs_init, allowed_mask=allowed)
+            self.assertStateBitExact(py_out[0].state, rs_out[0].state, f"collect allowed={allowed}")
+            self.assertEqual(rs_out[1:4], py_out[1:4])
+            self.assertEqual(rs_out[4], _py_collect_taken(py_n, py_out[0]))
+
+    def test_bitset_width_tiers_64_256_512_1024_2048_dyn(self):
+        cases = [
+            (90, "B256"),
+            (300, "B512"),
+            (600, "B1024"),
+            (1100, "B2048"),
+            (2100, "BDyn"),
+        ]
+        for num_events, expected_tier in cases:
+            with self.subTest(num_events=num_events, expected_tier=expected_tier):
+                ir = _build_chain_tower(num_events, with_oneway=(num_events >= 90), with_shops=True)
+                an = TowerAnalysis(ir)
+                bridge = RustTowerBridge.from_analysis(ir, an)
+                self.assertEqual(bridge.bit_tier(), expected_tier)
+
+                vis, rc, blk = an.init_reach(ir.initial.done, ir.initial.at)
+                r_vis, r_rc, r_blk = bridge.init_reach(ir.initial.done, ir.initial.at)
+                self.assertEqual((r_vis, r_rc, r_blk), (vis, rc, blk))
+
+                py_n = Node(ir.initial)
+                rs_n = Node(ir.initial)
+                py_res = collect_free(ir, an, py_n, vis, rc, blk)
+                rs_res = bridge.collect_free(rs_n, r_vis, r_rc, r_blk)
+                self.assertStateBitExact(py_res[0].state, rs_res[0].state, f"tier={expected_tier}")
+                self.assertEqual(rs_res[1:4], py_res[1:4])
+                self.assertEqual(rs_res[4], _py_collect_taken(py_n, py_res[0]))
+
+                # Take up to 40 remaining reachable steps across the chain boundary.
+                st = py_res[0].state
+                vis, rc, blk = py_res[1:4]
+                for _ in range(40):
+                    rem = rc & ~st.done & ~an.boss_mask
+                    progressed = False
+                    while rem:
+                        eb = rem & -rem
+                        rem ^= eb
+                        idx = eb.bit_length() - 1
+                        origin = an.pick_origin(vis, idx)
+                        if origin is None:
+                            continue
+                        py_ns = ir.resolve(st, idx, origin)
+                        rs_ns = bridge.resolve(st, idx, origin)
+                        if py_ns is None:
+                            self.assertIsNone(rs_ns)
+                            continue
+                        self.assertStateBitExact(py_ns, rs_ns, f"tier={expected_tier} step idx={idx}")
+                        py_r = an._step_reach_inc(py_ns.done, py_ns.at, vis, rc, blk, idx)
+                        rs_r = bridge.step_reach_inc(rs_ns.done, rs_ns.at, vis, rc, blk, idx)
+                        self.assertEqual(rs_r, py_r)
+
+                        p_base = Node(py_ns)
+                        r_base = Node(rs_ns)
+                        py_cf = collect_free(ir, an, p_base, *py_r)
+                        rs_cf = bridge.collect_free(r_base, *rs_r)
+                        self.assertStateBitExact(py_cf[0].state, rs_cf[0].state, f"tier={expected_tier} cf")
+                        self.assertEqual(rs_cf[1:4], py_cf[1:4])
+                        self.assertEqual(rs_cf[4], _py_collect_taken(p_base, py_cf[0]))
+                        st = py_cf[0].state
+                        vis, rc, blk = py_cf[1:4]
+                        progressed = True
+                        break
+                    if not progressed:
+                        break
+
+    def _run_real_tower_diff(self, ir, label, beam_seconds=1.8, width=40):
+        an = TowerAnalysis(ir)
+        bridge = RustTowerBridge.from_analysis(ir, an)
+        heur = _shop_exchange_priority(an) if an.has_shops else _smooth_stat_priority(an)
+        sol, near, _ = bucketed_beam_search(
+            ir, an, width, an.door_indices, heur, deadline=perf_counter() + beam_seconds
+        )
+        end = sol or near
+        self.assertIsNotNone(end, f"{label}: search returned no node")
+        actions = []
+        cur = end
+        while cur.parent is not None:
+            actions.append(cur.event)
+            cur = cur.parent
+        actions.reverse()
+
+        py_ir = an.init_reach(ir.initial.done, ir.initial.at)
+        rs_ir = bridge.init_reach(ir.initial.done, ir.initial.at)
+        self.assertEqual(rs_ir, py_ir, f"{label}: init_reach diff")
+
+        monster_indices = [i for i, e in enumerate(ir.events) if e.kind == "monster"]
+        sample_monsters = monster_indices[:40] if len(monster_indices) > 40 else monster_indices
+
+        st = ir.initial
+        vis, rc, blk = py_ir
+        for step, ev in enumerate(actions):
+            if step % 60 == 0:
+                for mi in sample_monsters:
+                    py_l = ir.battle_loss(ir.events[mi].value, st.attack, st.defense, st.ward)
+                    rs_l = bridge.battle_loss(mi, st.attack, st.defense, st.ward)
+                    self.assertEqual(rs_l, py_l, f"{label} step={step} monster={mi}")
+
+            if isinstance(ev, tuple) and len(ev) == 3 and ev[0] == "shop":
+                _, sidx, oidx = ev
+                sh = ir.shops[sidx]
+                origin = an.pick_shop_origin(vis, sidx, st.at)
+                if origin is None and sh.remote:
+                    origin = st.at
+                self.assertIsNotNone(origin, f"{label} step={step} shop unreachable")
+                py_ns = ir.resolve_shop(st, sidx, oidx, origin)
+                rs_ns = bridge.resolve_shop(st, sidx, oidx, origin)
+                self.assertStateBitExact(py_ns, rs_ns, f"{label} step={step} shop=({sidx},{oidx})")
+                st = py_ns
+            else:
+                idx = ev
+                origin = an.pick_origin(vis, idx)
+                self.assertIsNotNone(origin, f"{label} step={step} event={idx} unreachable")
+                py_ns = ir.resolve(st, idx, origin)
+                rs_ns = bridge.resolve(st, idx, origin)
+                self.assertStateBitExact(py_ns, rs_ns, f"{label} step={step} resolve idx={idx}")
+                py_step = an._step_reach_inc(py_ns.done, py_ns.at, vis, rc, blk, idx)
+                rs_step = bridge.step_reach_inc(rs_ns.done, rs_ns.at, vis, rc, blk, idx)
+                self.assertEqual(rs_step, py_step, f"{label} step={step} step_reach_inc idx={idx}")
+
+                # Check collect_free bit-exactness on non-trivial points along the real trace.
+                if step % 15 == 0:
+                    p_base = Node(py_ns)
+                    r_base = Node(rs_ns)
+                    py_cf = collect_free(ir, an, p_base, *py_step)
+                    rs_cf = bridge.collect_free(r_base, *rs_step)
+                    self.assertStateBitExact(py_cf[0].state, rs_cf[0].state, f"{label} step={step} cf")
+                    self.assertEqual(rs_cf[1:4], py_cf[1:4], f"{label} step={step} cf reach")
+                    self.assertEqual(rs_cf[4], _py_collect_taken(p_base, py_cf[0]), f"{label} step={step} cf taken")
+
+                st = py_ns
+                vis, rc, blk = py_step
+
+        return len(actions)
+
+    def test_real_lightq_hard_full_route_diff(self):
+        ir = load_lightq_tip(difficulty="hard", objective="full_clear")
+        an = TowerAnalysis(ir)
+        bridge = RustTowerBridge.from_analysis(ir, an)
+        route_path = REPLAY_DIR / "LIGHTQ_HARD_ROUTE.json"
+        records = json.loads(route_path.read_text(encoding="utf-8-sig"))["回放"]
+
+        st = ir.initial
+        vis, rc, blk = an.init_reach(st.done, st.at)
+        self.assertEqual(bridge.init_reach(st.done, st.at), (vis, rc, blk))
+
+        for step, rec in enumerate(records, 1):
+            idx = ir.event_at[tuple(rec["事件位置"])]
+            origin = tuple(rec["起格"])
+            py_ns = ir.resolve(st, idx, origin)
+            rs_ns = bridge.resolve(st, idx, origin)
+            self.assertStateBitExact(py_ns, rs_ns, f"LightQ route step={step}")
+            py_step = an._step_reach_inc(py_ns.done, py_ns.at, vis, rc, blk, idx)
+            rs_step = bridge.step_reach_inc(rs_ns.done, rs_ns.at, vis, rc, blk, idx)
+            self.assertEqual(rs_step, py_step, f"LightQ reach step={step}")
+
+            # Also verify collect_free parity after each route step on cloned state.
+            p_base = Node(py_ns)
+            r_base = Node(rs_ns)
+            py_cf = collect_free(ir, an, p_base, *py_step)
+            rs_cf = bridge.collect_free(r_base, *rs_step)
+            self.assertStateBitExact(py_cf[0].state, rs_cf[0].state, f"LightQ cf step={step}")
+            self.assertEqual(rs_cf[1:4], py_cf[1:4])
+            self.assertEqual(rs_cf[4], _py_collect_taken(p_base, py_cf[0]))
+
+            st = py_ns
+            vis, rc, blk = py_step
+
+        self.assertEqual(st.hp, 88)
+
+    def test_real_corpus_towers_long_trajectory_diff(self):
+        try:
+            root = resolve_corpus_root()
+        except FileNotFoundError:
+            self.skipTest("Corpus directory not present")
+
+        targets = [
+            ("未知作者的魔塔/逃出魔塔", "逃出魔塔 (small+shops)"),
+            ("已知作者的魔塔/结界卫兵 - 魔塔——拯救小亮", "拯救小亮 (medium+shops)"),
+            ("已知作者的魔塔/925slm_jl - 拍拍运-10层正式版", "拍拍运 (medium+oneway+equip)"),
+            ("已知作者的魔塔/愛缘 - 魔塔——拯救小红", "拯救小红 (large+shops)"),
+            ("已知作者的魔塔/结界卫兵 - 魔塔——寻找10000元", "寻找10000元 (large+shops)"),
+        ]
+        for rel, label in targets:
+            with self.subTest(tower=rel):
+                ir, _ = load_rmxp_7630(os.path.join(root, rel))
+                steps = self._run_real_tower_diff(ir, label, beam_seconds=1.8, width=40)
+                self.assertGreaterEqual(steps, 40, f"{label} explored too few steps")
+
+        # Also replay a solved S0 route end-to-end (逃出魔塔).
+        ir_escape, _ = load_rmxp_7630(os.path.join(root, "未知作者的魔塔/逃出魔塔"))
+        sol, _ = solve_tower(ir_escape, seconds=10.0, width=150)
+        if sol is not None:
+            an = TowerAnalysis(ir_escape)
+            bridge = RustTowerBridge.from_analysis(ir_escape, an)
+            records = ir_escape.unpack_route(sol)
+            st = ir_escape.initial
+            vis, rc, blk = an.init_reach(st.done, st.at)
+            self.assertEqual(bridge.init_reach(st.done, st.at), (vis, rc, blk))
+            for step, rec in enumerate(records, 1):
+                origin = tuple(rec["起格"])
+                if rec["类别"] == "shop":
+                    sidx = ir_escape._shop_refs[(tuple(rec["事件位置"]), rec["事件ID"])]
+                    oidx = rec["选项索引"]
+                    py_ns = ir_escape.resolve_shop(st, sidx, oidx, origin)
+                    rs_ns = bridge.resolve_shop(st, sidx, oidx, origin)
+                    self.assertStateBitExact(py_ns, rs_ns, f"逃出魔塔 replay shop step={step}")
+                    st = py_ns
+                else:
+                    idx = ir_escape.event_at[tuple(rec["事件位置"])]
+                    py_ns = ir_escape.resolve(st, idx, origin)
+                    rs_ns = bridge.resolve(st, idx, origin)
+                    self.assertStateBitExact(py_ns, rs_ns, f"逃出魔塔 replay step={step}")
+                    py_step = an._step_reach_inc(py_ns.done, py_ns.at, vis, rc, blk, idx)
+                    rs_step = bridge.step_reach_inc(rs_ns.done, rs_ns.at, vis, rc, blk, idx)
+                    self.assertEqual(rs_step, py_step)
+                    st = py_ns
+                    vis, rc, blk = py_step
+
+
+if __name__ == "__main__":
+    unittest.main()

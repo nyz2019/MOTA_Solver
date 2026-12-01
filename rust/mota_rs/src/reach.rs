@@ -1,0 +1,129 @@
+use crate::bitset::BitSet;
+use crate::model::TowerCore;
+
+impl<B: BitSet> TowerCore<B> {
+    #[inline]
+    pub fn fill_from_blocked(&self, blocked: &B, start_grp: usize) -> (B, B) {
+        let mut visited = B::zero(self.words);
+        let mut frontier = B::zero(self.words);
+        let mut raw_contacts = B::zero(self.words);
+        frontier.set(start_grp);
+
+        while let Some(grp) = frontier.pop_lsb() {
+            visited.set(grp);
+            frontier.or_and_not2(&self.edges[grp], blocked, &visited);
+            raw_contacts.or_assign(&self.group_contact_mask[grp]);
+        }
+        (visited, raw_contacts)
+    }
+
+    pub fn init_reach(&self, done: &B, start_cell: u32) -> (B, B, B) {
+        let mut blocked = B::zero(self.words);
+        for (idx, block_mask) in self.single_blockers.iter() {
+            if !done.test(*idx) {
+                blocked.or_assign(block_mask);
+            }
+        }
+        for (grp, req) in self.extra_blocked.iter() {
+            if !done.contains_all(req) {
+                blocked.set(*grp);
+            }
+        }
+        let s_idx = start_cell as usize;
+        let grp = if s_idx < self.cell_to_group.len() {
+            self.cell_to_group[s_idx]
+        } else {
+            -1
+        };
+        if grp < 0 {
+            return (B::zero(self.words), B::zero(self.words), blocked);
+        }
+        let (visited, raw_contacts) = self.fill_from_blocked(&blocked, grp as usize);
+        (visited, raw_contacts, blocked)
+    }
+
+    /// Incremental flood-fill matching `mota/static_solver.py:TowerAnalysis._step_reach_inc`.
+    pub fn step_reach_inc(
+        &self,
+        done_next: &B,
+        start_next_cell: u32,
+        vis: &B,
+        raw_contacts: &B,
+        blocked: &B,
+        idx: usize,
+    ) -> (B, B, B) {
+        if !self.is_symmetric && self.has_complex_blocked {
+            return self.init_reach(done_next, start_next_cell);
+        }
+
+        let mut vis_cur = vis.clone();
+        let mut rc_cur = raw_contacts.clone();
+        let mut blocked_next = blocked.clone();
+        blocked_next.and_not_assign(&self.event_block_bit[idx]);
+
+        let g = self.event_group[idx];
+        if g >= 0 {
+            let gu = g as usize;
+            if !vis_cur.test(gu) && !blocked_next.test(gu) {
+                let mut frontier = B::zero(self.words);
+                frontier.set(gu);
+                while let Some(grp) = frontier.pop_lsb() {
+                    vis_cur.set(grp);
+                    frontier.or_and_not2(&self.edges[grp], &blocked_next, &vis_cur);
+                    rc_cur.or_assign(&self.group_contact_mask[grp]);
+                }
+            }
+        }
+
+        if let Some(gate_grp) = self.gate_grp {
+            if blocked_next.test(gate_grp) && done_next.contains_all(&self.sentries) {
+                blocked_next.clear(gate_grp);
+                if self.edges[gate_grp].intersects(&vis_cur) {
+                    let mut frontier = B::zero(self.words);
+                    frontier.set(gate_grp);
+                    while let Some(grp) = frontier.pop_lsb() {
+                        vis_cur.set(grp);
+                        frontier.or_and_not2(&self.edges[grp], &blocked_next, &vis_cur);
+                        rc_cur.or_assign(&self.group_contact_mask[grp]);
+                    }
+                }
+            }
+        }
+
+        if !self.is_symmetric && vis_cur.intersects(&self.asym_src_mask) {
+            for (u_grp, opt_req) in self.asym_reqs.iter() {
+                if vis_cur.test(*u_grp) {
+                    let triggered = match opt_req {
+                        None => true,
+                        Some(req) => blocked_next.intersects(req),
+                    };
+                    if triggered {
+                        let s_idx = start_next_cell as usize;
+                        let start_grp = if s_idx < self.cell_to_group.len() {
+                            self.cell_to_group[s_idx]
+                        } else {
+                            -1
+                        };
+                        if start_grp < 0 {
+                            return (B::zero(self.words), B::zero(self.words), blocked_next);
+                        }
+                        let (vf, rf) = self.fill_from_blocked(&blocked_next, start_grp as usize);
+                        return (vf, rf, blocked_next);
+                    }
+                }
+            }
+        }
+
+        (vis_cur, rc_cur, blocked_next)
+    }
+
+    #[inline]
+    pub fn pick_origin(&self, vis: &B, idx: usize) -> Option<u32> {
+        for &(grp, cell_id) in self.adj_origins[idx].iter() {
+            if vis.test(grp) {
+                return Some(cell_id);
+            }
+        }
+        None
+    }
+}
