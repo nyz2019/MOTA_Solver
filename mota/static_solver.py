@@ -979,22 +979,44 @@ class TowerAnalysis:
         # Without gate dependencies or portal/event overlaps, the packed graph
         # can open every permitted event in one flood. Raw contacts include the
         # events that are reachable for resolution, including the closed boss.
-        packed = (
+        prereqs = getattr(tower, "event_prereqs", None) or {}
+        can_pack = (
             tower.gate_at is None
-            and not getattr(tower, "event_prereqs", None)
             and all(
                 src not in tower.event_at and dst not in tower.event_at
                 for src, dst in tower.portals.items()
             )
         )
+        prereq_targets = 0
+        if prereqs:
+            for idx in prereqs:
+                prereq_targets |= 1 << idx
 
         def reachable_without(door_bit):
             excluded = door_bit | self.boss_mask
-            if packed:
-                _, contacts, _ = self.init_reach(self.all_events_mask & ~excluded, start)
-                return contacts & ~door_bit
+            if can_pack:
+                if not prereqs:
+                    _, contacts, _ = self.init_reach(self.all_events_mask & ~excluded, start)
+                    return contacts & ~door_bit
+                base_open = self.all_events_mask & ~excluded & ~prereq_targets
+                unlocked = 0
+                while True:
+                    _, contacts, _ = self.init_reach(base_open | unlocked, start)
+                    cleared = (contacts & base_open) | unlocked
+                    added = 0
+                    for idx, req_m in prereqs.items():
+                        ebit = 1 << idx
+                        if not (unlocked & ebit) and not (excluded & ebit) and (contacts & ebit):
+                            if (req_m & cleared) == req_m:
+                                added |= ebit
+                    if not added:
+                        boss_ok = (
+                            bool(contacts & self.boss_mask)
+                            and not (prereqs.get(self.boss_index, 0) & ~cleared)
+                        )
+                        return cleared | (self.boss_mask if boss_ok else 0)
+                    unlocked |= added
             done = 0
-            prereqs = getattr(tower, "event_prereqs", None) or {}
             while True:
                 contacts, _ = tower.reach(done, start)
                 add = sum(
@@ -2669,7 +2691,7 @@ def _retain_currency_pareto(entries, candidate, use_xp, use_lp=False):
 
 
 def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_fn,
-                      diagnostics=None, allow_hp_buys=False, select_fn=None):
+                      diagnostics=None, allow_hp_buys=False, select_fn=None, macro_fn=None):
     """Expand intra-bucket reachable shop purchases (0-buy hoard, bursts, needed keys)."""
     shops = analysis.shops
     vis_masks = analysis.shop_vis_mask
@@ -2849,7 +2871,10 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
     if len(out) > cap:
         before_cap = len(out)
         selector = select_fn or select_diverse_beam
-        out = selector(out, cap, sig_mask, priority_fn, sig_fn=sig_fn)
+        if macro_fn is not None:
+            out = selector(out, cap, sig_mask, priority_fn, sig_fn=sig_fn, macro_fn=macro_fn)
+        else:
+            out = selector(out, cap, sig_mask, priority_fn, sig_fn=sig_fn)
         if diagnostics is not None:
             dropped = before_cap - len(out)
             diagnostics.beam_truncated_count += 1
@@ -3430,8 +3455,8 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             yield collect_free(tower, analysis, Node(nxt, node, idx), nv, nc, nb, allowed_event_mask)
 
 
-def select_diverse_beam(entries, width, sig_mask, priority_fn, sig_fn=None):
-    """Two-pass diversity selection: per-signature quota then backfill to full width."""
+def select_diverse_beam(entries, width, sig_mask, priority_fn, sig_fn=None, macro_fn=None, macro_cap_frac=0.70):
+    """Two-pass diversity selection: per-signature/macro-stratum quota then backfill."""
     if len(entries) <= width:
         return list(entries)
 
@@ -3441,19 +3466,30 @@ def select_diverse_beam(entries, width, sig_mask, priority_fn, sig_fn=None):
         reverse=True,
     )
     quota = max(width // 12, 1)
+    macro_keys = [macro_fn(item) for item in scored] if macro_fn is not None else None
+    use_macro = macro_keys is not None and len(set(macro_keys)) >= 2
+    macro_cap = max(int(width * macro_cap_frac), 1) if use_macro else width
+    macro_counts = {}
     group_counts = {}
     selected = []
     skipped = []
-    for item in scored:
+    for idx, item in enumerate(scored):
         sig = sig_fn(item) if sig_fn is not None else (item[0].state.done & sig_mask)
         cnt = group_counts.get(sig, 0)
-        if cnt < quota:
-            group_counts[sig] = cnt + 1
-            selected.append(item)
-            if len(selected) == width:
-                return selected
-        else:
+        if use_macro:
+            mk = macro_keys[idx]
+            mcnt = macro_counts.get(mk, 0)
+            if mcnt >= macro_cap or cnt >= quota:
+                skipped.append(item)
+                continue
+            macro_counts[mk] = mcnt + 1
+        elif cnt >= quota:
             skipped.append(item)
+            continue
+        group_counts[sig] = cnt + 1
+        selected.append(item)
+        if len(selected) == width:
+            return selected
 
     need = width - len(selected)
     if need > 0 and skipped:
@@ -3504,15 +3540,24 @@ def bucketed_beam_search(
     use_currency_pareto = has_shops or has_tolls
 
     sig_fn = None
+    macro_fn = None
     if has_shops:
         init_atk = tower.initial.attack
         init_def = tower.initial.defense
         min_cost = {}
+        atk_rate = 0.0
+        def_rate = 0.0
         for sh in analysis.shops:
-            for oi in range(len(sh.options)):
+            for oi, opt in enumerate(sh.options):
                 cost = sh.price(oi, tower.initial.shop_counts)
                 if cost > 0:
                     min_cost[sh.currency] = min(cost, min_cost.get(sh.currency, cost))
+                    if not getattr(opt, "keys", ()):
+                        if getattr(opt, "attack", 0) > 0 and getattr(opt, "defense", 0) == 0:
+                            atk_rate = max(atk_rate, opt.attack / cost)
+                        if getattr(opt, "defense", 0) > 0 and getattr(opt, "attack", 0) == 0:
+                            def_rate = max(def_rate, opt.defense / cost)
+        def_scale = (atk_rate / def_rate) if (atk_rate > 0.0 and def_rate > 0.0) else 1.0
         max_toll = max((e.value for e in tower.events if e.kind == "toll"), default=0) if has_tolls else 0
         toll_mask = getattr(analysis, "toll_mask", 0)
 
@@ -3526,7 +3571,19 @@ def bucketed_beam_search(
                 return (st.done & sig_mask, bias, hoard, toll_tier)
             return (st.done & sig_mask, bias, hoard)
 
+        def _shop_macro_key(item):
+            st = item[0].state
+            da = st.attack - init_atk
+            dd = (st.defense - init_def) * def_scale
+            tot = max(abs(da) + abs(dd), 1.0)
+            ratio = (da - dd) / tot
+            tilt = 2 if ratio > 0.45 else (1 if ratio > 0.12 else (-2 if ratio < -0.45 else (-1 if ratio < -0.12 else 0)))
+            hoard = any(_shop_balance(st, currency) >= 2 * cost for currency, cost in min_cost.items())
+            return (tilt, hoard)
+
         sig_fn = _shop_sig
+        if allow_hp_buys:
+            macro_fn = _shop_macro_key
 
     _select_beam = select_diverse_beam
     if goal_progress_bonus > 0.0 and not getattr(analysis, "is_full_clear", True) and hasattr(analysis, "goal_distance_table"):
@@ -3534,7 +3591,7 @@ def bucketed_beam_search(
         if dist_tiers:
             fallback_d = max_d + 1
 
-            def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None):
+            def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None, macro_fn=None):
                 vis_map = {id(it[0]): it[1] for it in entries}
 
                 def p_wrap(node, spares):
@@ -3548,6 +3605,8 @@ def bucketed_beam_search(
                     base_sig = sig_fn(item) if sig_fn is not None else (item[0].state.done & _sig_mask)
                     return (_min_goal_dist(item[1], dist_tiers, fallback_d), base_sig)
 
+                if macro_fn is not None:
+                    return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap, macro_fn=macro_fn)
                 return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap)
 
     unreachable_hp = (
@@ -3629,7 +3688,10 @@ def bucketed_beam_search(
                 raw_entries.extend(plist)
                 if diagnostics is not None:
                     diagnostics.pareto_group_sizes[len(plist)] += 1
-            beam = _select_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
+            if macro_fn is not None:
+                beam = _select_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn, macro_fn=macro_fn)
+            else:
+                beam = _select_beam(raw_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
             dropped = len(raw_entries) - len(beam)
             if diagnostics is not None and dropped:
                 diagnostics.beam_truncated_count += 1
@@ -3639,7 +3701,7 @@ def bucketed_beam_search(
                     shop_start = perf_counter_ns()
                 beam = _expand_shop_beam(
                     tower, analysis, beam, width, priority_fn, sig_mask, sig_fn, diagnostics,
-                    allow_hp_buys=allow_hp_buys, select_fn=_select_beam,
+                    allow_hp_buys=allow_hp_buys, select_fn=_select_beam, macro_fn=macro_fn,
                 )
                 if diagnostics is not None:
                     diagnostics.shop_beam_ns += perf_counter_ns() - shop_start
@@ -4289,6 +4351,8 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
 
     choke_deferral_ran = False
     for ridx, (rlabel, ks, gm, rweight, gd, ap) in enumerate(regimes):
+        if rlabel == "shop_exchange_compact" and best is None:
+            continue
         now = perf_counter()
         if now >= stage1_end:
             portfolio_budget_exhausted = True
@@ -4421,10 +4485,10 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
         and not analysis.is_full_clear
         and perf_counter() < fallback_end
     ):
-        hp_fb_width = min(width, 60)
+        hp_fb_width = min(width, 100) if fallback_end - perf_counter() >= 4.0 else min(width, 60)
         hp_fb_regimes = (
-            ("shop_narrow_hp_bal", 1.7, 1.6, 0.5, 1.0, 0.55),
-            ("shop_narrow_hp_atk", 3.5, 0.4, 0.0, 0.0, 0.45),
+            ("shop_narrow_hp_bal", 1.7, 1.6, 0.5, 1.0, 0.85),
+            ("shop_narrow_hp_atk", 3.5, 0.4, 0.0, 0.0, 0.15),
         )
         hp_fb_start = perf_counter()
         hp_fb_total = max(fallback_end - hp_fb_start, 0.0)
@@ -4661,6 +4725,8 @@ def solve_tower(tower, seconds=90.0, width=600, enable_macros=False, *, collect_
                 if key == "max_bucket_progress":
                     diagnostics[key] = max(diagnostics[key], count)
                 elif isinstance(count, list):
+                    if len(count) > len(diagnostics[key]):
+                        diagnostics[key].extend([0] * (len(count) - len(diagnostics[key])))
                     for i, value in enumerate(count):
                         diagnostics[key][i] += value
                 else:

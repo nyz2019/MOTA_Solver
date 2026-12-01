@@ -486,6 +486,63 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         self.assertGreaterEqual(min_hp, 1)
         self.assertEqual(final.hp, 100)
 
+    def test_packed_analyze_cuts_with_event_prereqs_and_diagnostics_resize(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import TowerAnalysis, solve_tower
+
+        start = (1, 0, 0)
+        p_npc = (1, 1, 0)
+        p_key = (1, 2, 0)
+        p_gate = (1, 3, 0)
+        p_door = (1, 4, 0)
+        p_goal = (1, 5, 0)
+        cells = frozenset({start, p_npc, p_key, p_gate, p_door, p_goal})
+        events = [
+            EventIR(1, p_npc, "talk", None, "Sage"),
+            EventIR(2, p_key, "key", (0, 1), "YKey"),
+            EventIR(3, p_gate, "talk", None, "Gate"),
+            EventIR(4, p_door, "door", 0, "YDoor"),
+            EventIR(5, p_goal, "goal", False, "Goal"),
+        ]
+        init = IRState(start, 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0)
+        ir = StaticTowerIR(
+            "syn_prereq_cuts", cells, {}, events, init, p_goal, p_goal,
+            event_prereqs={p_gate: (p_npc,), p_goal: (p_gate,)},
+        )
+        an = TowerAnalysis(ir)
+        self.assertEqual(an.mandatory_doors, 1 << 3)
+        sol, meta = solve_tower(ir, seconds=2, width=20, collect_diagnostics=True)
+        self.assertIsNotNone(sol, meta)
+        recs = ir.unpack_route(sol)
+        _, _, min_hp = ir.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+
+    def test_select_diverse_beam_macro_stratification(self):
+        from types import SimpleNamespace
+        from mota.static_solver import select_diverse_beam
+
+        entries = []
+        for i in range(18):
+            st = SimpleNamespace(done=i, attack=10, defense=20, hp=1000 - i)
+            entries.append((SimpleNamespace(state=st), 0, 0, 0, i))
+        for i in range(4):
+            st = SimpleNamespace(done=100 + i, attack=30, defense=10, hp=500 - i)
+            entries.append((SimpleNamespace(state=st), 0, 0, 0, 100 + i))
+
+        selected = select_diverse_beam(
+            entries,
+            width=10,
+            sig_mask=0xFFFF,
+            priority_fn=lambda node, _sp: node.state.hp,
+            macro_fn=lambda item: "atk" if item[0].state.attack > item[0].state.defense else "def",
+            macro_cap_frac=0.70,
+        )
+        self.assertEqual(len(selected), 10)
+        atk_cnt = sum(1 for it in selected if it[0].state.attack > it[0].state.defense)
+        def_cnt = sum(1 for it in selected if it[0].state.defense > it[0].state.attack)
+        self.assertEqual(def_cnt, 7)
+        self.assertEqual(atk_cnt, 3)
+
 
 if __name__ == "__main__":
     unittest.main()
