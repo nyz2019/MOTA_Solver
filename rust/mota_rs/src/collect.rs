@@ -28,13 +28,25 @@ impl<B: BitSet> TowerCore<B> {
         mut raw_contacts: B,
         mut blocked: B,
         allowed_mask: Option<&B>,
+        defer_leaf_hp_enabled: bool,
     ) -> (StateCore<B>, B, B, B, Vec<u32>) {
         let mut taken_indices = Vec::new();
         let mut rem = B::zero(self.words);
         let mut oneway_skip = B::zero(self.words);
         let zero = B::zero(self.words);
+        let defer_leaf_hp = defer_leaf_hp_enabled
+            && !self.vampire_mask.is_zero()
+            && !self.leaf_hp_mask.is_zero()
+            && !state.done.contains_all(&self.vampire_mask);
+        let skip_mask = if defer_leaf_hp {
+            let mut sm = self.collect_skip_mask.clone();
+            sm.or_assign(&self.leaf_hp_mask);
+            sm
+        } else {
+            self.collect_skip_mask.clone()
+        };
 
-        rem.assign_collect_rem(&raw_contacts, &state.done, &self.collect_skip_mask, &zero, allowed_mask);
+        rem.assign_collect_rem(&raw_contacts, &state.done, &skip_mask, &zero, allowed_mask);
         if rem.is_zero() {
             return (state, vis, raw_contacts, blocked, taken_indices);
         }
@@ -44,10 +56,16 @@ impl<B: BitSet> TowerCore<B> {
         let mut sub = B::zero(self.words);
 
         loop {
+            let still_defer = defer_leaf_hp && !state.done.contains_all(&self.vampire_mask);
+            let cur_skip = if still_defer {
+                &skip_mask
+            } else {
+                &self.collect_skip_mask
+            };
             rem.assign_collect_rem(
                 &raw_contacts,
                 &state.done,
-                &self.collect_skip_mask,
+                cur_skip,
                 &oneway_skip,
                 allowed_mask,
             );
@@ -162,7 +180,7 @@ impl<B: BitSet> TowerCore<B> {
                     if let Some(next_st) = self.resolve(&st, idx, origin) {
                         let (nv, nc, nb) =
                             self.step_reach_inc(&next_st.done, next_st.at_cell, &vis, &rc, &blk, idx);
-                        let (cs, cv, crc, cblk, taken) = self.collect_free(next_st, nv, nc, nb, None);
+                        let (cs, cv, crc, cblk, taken) = self.collect_free(next_st, nv, nc, nb, None, false);
                         st = cs;
                         vis = cv;
                         rc = crc;

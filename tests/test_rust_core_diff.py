@@ -979,5 +979,133 @@ print(json.dumps(results, sort_keys=True))
         )
 
 
+    def test_max_ad_vampire_leaf_deferral_and_parity(self):
+        # Asymmetric tower with a vampire drain, room-corner leaf potions, an alcove potion
+        # hiding a key, and a final high-HP guard so deferring leaf HP in max_ad saves HP.
+        cells = (
+            {(1, x, y) for x in range(5) for y in range(2)}
+            | {(1, 5, 1), (2, 0, 0), (2, 1, 0), (2, 2, 0)}
+        )
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 400, "CornerPotA"),
+            EventIR(2, (1, 4, 1), "hp", 100, "AlcovePot"),
+            EventIR(3, (1, 5, 1), "key", 0, "AlcoveKey"),
+            EventIR(
+                4,
+                (1, 1, 0),
+                "monster",
+                (50, 20, 10, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.5)),
+                "VampireBat",
+            ),
+            EventIR(5, (1, 3, 0), "hp", 50, "CorridorPot"),
+            EventIR(6, (2, 1, 0), "door", 0, "Door2"),
+            EventIR(7, (2, 2, 0), "monster", (50, 350, 0, 0, 0, True, 1, 0, 0), "Guard"),
+            EventIR(8, (2, 2, 0) if False else (2, 2, 0), "item", 0, "Unused") if False else EventIR(8, (2, 2, 0), "goal", 1, "Exit"),
+        ]
+        # Place Goal at (2,3,0) adjacent to Guard at (2,2,0)
+        cells.add((2, 3, 0))
+        events[-1] = EventIR(8, (2, 3, 0), "goal", 1, "Exit")
+        portals = {(1, 4, 0): (2, 0, 0)}
+        init = IRState((1, 0, 0), 200, 60, 50, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+        tower = StaticTowerIR(
+            "syn_vamp_leaf_defer",
+            cells,
+            portals,
+            events,
+            init,
+            (2, 3, 0),
+            (2, 3, 0),
+            objective="reach_goal",
+        )
+        analysis = TowerAnalysis(tower)
+        self.assertEqual(analysis.vampire_mask.bit_count(), 1)
+        self.assertGreaterEqual(analysis.leaf_hp_mask.bit_count(), 1)
+        self.assertTrue(bool(analysis.leaf_hp_mask & 1))  # CornerPotA (index 0) is leaf
+
+        # hp mode does not defer CornerPotA at root; max_ad mode defers it
+        v0, rc0, b0 = analysis.init_reach(init.done, init.at)
+        py_hp_root, *_ = collect_free(tower, analysis, Node(init), v0, rc0, b0, defer_leaf_hp=False)
+        py_ad_root, *_ = collect_free(tower, analysis, Node(init), v0, rc0, b0, defer_leaf_hp=True)
+        self.assertTrue(bool(py_hp_root.state.done & 1))
+        self.assertFalse(bool(py_ad_root.state.done & 1))
+
+        # Rust solve vs Python fallback parity in max_ad
+        sol_rs, _ = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+        self.assertIsNotNone(sol_rs)
+        recs_rs = tower.unpack_route(sol_rs)
+        st_rs, _, _ = tower.verify_records(recs_rs, require_economy=True)
+
+        script = """
+import json, os, sys
+from mota.ir import EventIR, IRState, StaticTowerIR
+from mota.static_solver import solve_tower
+cells = set((1, x, y) for x in range(5) for y in range(2)) | {(1, 5, 1), (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 3, 0)}
+events = [
+    EventIR(1, (1, 0, 1), "hp", 400, "CornerPotA"),
+    EventIR(2, (1, 4, 1), "hp", 100, "AlcovePot"),
+    EventIR(3, (1, 5, 1), "key", 0, "AlcoveKey"),
+    EventIR(4, (1, 1, 0), "monster", (50, 20, 10, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.5)), "VampireBat"),
+    EventIR(5, (1, 3, 0), "hp", 50, "CorridorPot"),
+    EventIR(6, (2, 1, 0), "door", 0, "Door2"),
+    EventIR(7, (2, 2, 0), "monster", (50, 350, 0, 0, 0, True, 1, 0, 0), "Guard"),
+    EventIR(8, (2, 3, 0), "goal", 1, "Exit"),
+]
+init = IRState((1, 0, 0), 200, 60, 50, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+tower = StaticTowerIR("syn_vamp_leaf_defer", cells, {(1, 4, 0): (2, 0, 0)}, events, init, (2, 3, 0), (2, 3, 0), objective="reach_goal")
+sol, _ = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+recs = tower.unpack_route(sol)
+st, _, _ = tower.verify_records(recs, require_economy=True)
+print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "done": st.done}))
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+        )
+        py_res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(py_res["hp"], st_rs.hp)
+        self.assertEqual(py_res["atk"], st_rs.attack)
+        self.assertEqual(py_res["def"], st_rs.defense)
+        self.assertEqual(py_res["done"], st_rs.done)
+
+    def test_max_ad_zero_hp_disguised_lvup_rust_vs_python_parity(self):
+        script = """
+import json
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.static_solver import solve_tower
+cells = {(1, x, 0) for x in range(5)}
+events = [
+    EventIR(1, (1, 2, 0), "monster", (50, 10, 5, 0, 0, False, 1, 0, 0), "Slime"),
+    EventIR(2, (1, 4, 0), "goal", 1, "Exit"),
+]
+shops = (ShopIR(1, (1, 0, 0), "XP Elder", "xp", ("fixed", 90, 0), -1, (
+    ShopOption("Lv3 (+3000HP/+20A/+20D)", 270, hp=3000, attack=20, defense=20),
+    ShopOption("+17 ATK (90)", 90, attack=17),
+    ShopOption("+17 DEF (90)", 90, defense=17),
+    ShopOption("+500 HP (50)", 50, hp=500),
+), remote=True),)
+init = IRState((1, 0, 0), 100, 20, 20, 0, 270, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+tower = StaticTowerIR("syn_disguised", cells, {}, events, init, (1, 4, 0), (1, 4, 0), objective="reach_goal", shops=shops)
+sol, _ = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+recs = tower.unpack_route(sol)
+st, _, _ = tower.verify_records(recs, require_economy=True)
+print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "xp": st.xp, "done": st.done}))
+"""
+        rs_proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+        py_proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+        )
+        rs_res = json.loads(rs_proc.stdout.strip().splitlines()[-1])
+        py_res = json.loads(py_proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(rs_res, py_res)
+        self.assertGreaterEqual(rs_res["atk"] + rs_res["def"], 91)
+
+
 if __name__ == "__main__":
     unittest.main()

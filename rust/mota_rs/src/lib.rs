@@ -455,6 +455,104 @@ mod py_bridge {
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
+        let prereq_sources = B::from_le_bytes(&r2_masks_b.3, words);
+        let boss_mask = B::from_le_bytes(&r2_masks_b.6, words);
+        let sentries = B::from_le_bytes(sentries_bytes, words);
+
+        let mut vampire_mask = B::zero(words);
+        for (i, ev) in events.iter().enumerate() {
+            if let EventKindData::Monster(en) = ev {
+                if en.vampire_ratio > 0.0 {
+                    vampire_mask.set(i);
+                }
+            }
+        }
+        let mut leaf_hp_mask = B::zero(words);
+        let mut leaf_hp_vals = vec![0i64; num_events];
+        if !vampire_mask.is_zero() {
+            for (i, ev) in events.iter().enumerate() {
+                let hp_val = match ev {
+                    EventKindData::Hp(v) if *v > 0 => *v,
+                    _ => continue,
+                };
+                if prereq_sources.test(i) || boss_mask.test(i) || sentries.test(i) {
+                    continue;
+                }
+                let g_raw = event_group[i];
+                if g_raw < 0 {
+                    continue;
+                }
+                let g = g_raw as usize;
+                if gate_grp == Some(g) {
+                    continue;
+                }
+                // Both-direction bidirectionality: never mark a cell on a one-way edge as a leaf.
+                let mut bidir = true;
+                for u in 0..num_groups {
+                    if edges[u].test(g) != edges[g].test(u) {
+                        bidir = false;
+                        break;
+                    }
+                }
+                if !bidir {
+                    continue;
+                }
+                // Check !is_cut: removing g leaves all neighbors mutually connected.
+                let mut nbrs = Vec::new();
+                let mut e_g = edges[g].clone();
+                while let Some(nb) = e_g.pop_lsb() {
+                    if nb != g {
+                        nbrs.push(nb);
+                    }
+                }
+                let mut is_cut = false;
+                if nbrs.len() >= 2 {
+                    let mut blk = B::zero(words);
+                    blk.set(g);
+                    let mut vis_wo = B::zero(words);
+                    let mut frontier = B::zero(words);
+                    frontier.set(nbrs[0]);
+                    while let Some(grp) = frontier.pop_lsb() {
+                        vis_wo.set(grp);
+                        frontier.or_and_not2(&edges[grp], &blk, &vis_wo);
+                    }
+                    if nbrs[1..].iter().any(|&nb| !vis_wo.test(nb)) {
+                        is_cut = true;
+                    }
+                }
+                if is_cut {
+                    continue;
+                }
+                let mut blocks_event = false;
+                let mut gc = group_contact_mask[g].clone();
+                while let Some(ci) = gc.pop_lsb() {
+                    if ci != i && adj_origins[ci].iter().all(|&(og, _)| og == g) {
+                        blocks_event = true;
+                        break;
+                    }
+                }
+                if blocks_event {
+                    continue;
+                }
+                let mut blocks_shop = false;
+                for (si, sh) in shops.iter().enumerate() {
+                    if !sh.remote
+                        && !shop_adj_origins[si].is_empty()
+                        && shop_adj_origins[si].iter().all(|&(og, _)| og == g)
+                    {
+                        blocks_shop = true;
+                        break;
+                    }
+                }
+                if blocks_shop {
+                    continue;
+                }
+                leaf_hp_mask.set(i);
+                leaf_hp_vals[i] = hp_val;
+            }
+        }
+        let leaf_hp_sum = ChunkSumTable::from_values(&leaf_hp_vals);
+
         TowerCore {
             num_events,
             num_groups,
@@ -504,7 +602,7 @@ mod py_bridge {
             growth,
             shops,
             required: B::from_le_bytes(required_bytes, words),
-            sentries: B::from_le_bytes(sentries_bytes, words),
+            sentries,
             edges,
             group_contact_mask,
             group_contacts_list,
@@ -531,13 +629,15 @@ mod py_bridge {
             toll_mask: B::from_le_bytes(&r2_masks_b.0, words),
             item_mask: B::from_le_bytes(&r2_masks_b.1, words),
             work_mask: B::from_le_bytes(&r2_masks_b.2, words),
-            prereq_sources: B::from_le_bytes(&r2_masks_b.3, words),
+            prereq_sources,
             mandatory_monsters: B::from_le_bytes(&r2_masks_b.4, words),
             goal_guard_mask: B::from_le_bytes(&r2_masks_b.5, words),
-            boss_mask: B::from_le_bytes(&r2_masks_b.6, words),
+            boss_mask,
             mutated_monster_mask: B::from_le_bytes(&r2_masks_b.7, words),
             scale_mask: B::from_le_bytes(&r2_masks_b.8, words),
             paid_trade_mask: B::from_le_bytes(&r2_masks_b.9, words),
+            vampire_mask,
+            leaf_hp_mask,
             collect_skip_mask: B::from_le_bytes(collect_skip_bytes, words),
             free_item_mask: B::from_le_bytes(free_item_bytes, words),
             other_free_mask: B::from_le_bytes(other_free_bytes, words),
@@ -549,6 +649,7 @@ mod py_bridge {
             check_key_colors: r2_cuts.5.clone().into_boxed_slice(),
             unbuyable_scarce_keys: r2_cuts.6.clone().into_boxed_slice(),
             hp_sum,
+            leaf_hp_sum,
             xp_sum,
             loss_sum,
             key_sums,
@@ -1066,7 +1167,7 @@ mod py_bridge {
                 let rc = BitSet::from_le_bytes(raw_contacts, core.words);
                 let blk = BitSet::from_le_bytes(blocked, core.words);
                 let allowed_b = allowed_mask.map(|b| BitSet::from_le_bytes(b, core.words));
-                let (ns, nv, nrc, nblk, taken) = core.collect_free(st, v, rc, blk, allowed_b.as_ref());
+                let (ns, nv, nrc, nblk, taken) = core.collect_free(st, v, rc, blk, allowed_b.as_ref(), false);
                 (
                     state_to_py(py, core, &ns),
                     PyBytes::new(py, &nv.to_le_bytes(core.group_bytes)),

@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 from mota.adapters import load_h5mota, screen_h5mota_project
 from mota.adapters.h5mota import _STANDARD_FUNCTIONS_SHA256, _STANDARD_PLUGIN_BODIES
-from mota.ir import UnsupportedTowerError
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
 from mota.static_solver import solve_tower
 
 
@@ -1388,3 +1388,87 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertGreater(fin_ad.attack + fin_ad.defense, fin_hp.attack + fin_hp.defense)
         self.assertGreater(fin_hp.hp, fin_ad.hp)
         self.assertEqual(meta_ad["best_ad"], fin_ad.attack + fin_ad.defense)
+
+    def test_max_ad_zero_hp_buy_suppresses_disguised_lvup(self):
+        cells = {(1, x, 0) for x in range(5)}
+        events = [
+            EventIR(1, (1, 2, 0), "monster", (50, 10, 5, 0, 0, False, 1, 0, 0), "Slime"),
+            EventIR(2, (1, 4, 0), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 0),
+                "XP Elder",
+                "xp",
+                ("fixed", 90, 0),
+                -1,
+                (
+                    ShopOption("Lv3 (+3000HP/+20A/+20D)", 270, hp=3000, attack=20, defense=20),
+                    ShopOption("+17 ATK (90)", 90, attack=17),
+                    ShopOption("+17 DEF (90)", 90, defense=17),
+                    ShopOption("+500 HP (50)", 50, hp=500),
+                ),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 100, 20, 20, 0, 270, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+        tower = StaticTowerIR(
+            "syn_max_ad_disguised_hp",
+            cells,
+            {},
+            events,
+            init,
+            (1, 4, 0),
+            (1, 4, 0),
+            objective="reach_goal",
+            shops=shops,
+        )
+        sol, meta = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+        self.assertIsNotNone(sol)
+        records = tower.unpack_route(sol)
+        fin, _, _ = tower.verify_records(records, require_economy=True)
+        self.assertGreaterEqual(fin.attack + fin.defense, 91)
+        self.assertEqual(meta["best_ad"], fin.attack + fin.defense)
+        shop_recs = [r for r in records if r["类别"] == "shop"]
+        self.assertTrue(all("Lv3" not in r["事件"] and "HP" not in r["事件"] for r in shop_recs))
+
+    def test_max_ad_emergency_hp_fallback_solves_mandatory_hp(self):
+        cells = {(1, x, 0) for x in range(4)}
+        events = [
+            EventIR(1, (1, 2, 0), "monster", (100, 500, 0, 0, 0, True, 1, 0, 0), "MagGuard"),
+            EventIR(2, (1, 3, 0), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 0),
+                "Rescue Shop",
+                "gold",
+                ("fixed", 100, 0),
+                -1,
+                (
+                    ShopOption("+1000 HP", 100, hp=1000),
+                    ShopOption("+1 ATK", 100, attack=1),
+                ),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 100, 50, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=100, shop_counts=())
+        tower = StaticTowerIR(
+            "syn_max_ad_hp_fallback",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+            shops=shops,
+        )
+        sol, meta = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+        self.assertIsNotNone(sol)
+        records = tower.unpack_route(sol)
+        fin, _, _ = tower.verify_records(records, require_economy=True)
+        self.assertGreater(fin.hp, 0)
+        self.assertTrue(any(r["run"] == "max_ad_hp_fallback" for r in meta["runs"]))

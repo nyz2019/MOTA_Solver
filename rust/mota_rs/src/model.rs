@@ -434,6 +434,8 @@ pub struct TowerCore<B: BitSet> {
     pub mutated_monster_mask: B,
     pub scale_mask: B,
     pub paid_trade_mask: B,
+    pub vampire_mask: B,
+    pub leaf_hp_mask: B,
     pub collect_skip_mask: B,
     pub free_item_mask: B,
     pub other_free_mask: B,
@@ -447,6 +449,7 @@ pub struct TowerCore<B: BitSet> {
     pub unbuyable_scarce_keys: Box<[usize]>,
 
     pub hp_sum: ChunkSumTable,
+    pub leaf_hp_sum: ChunkSumTable,
     pub xp_sum: ChunkSumTable,
     pub loss_sum: ChunkSumTable,
     pub key_sums: Box<[ChunkSumTable]>,
@@ -465,6 +468,11 @@ impl<B: BitSet> TowerCore<B> {
     #[inline]
     pub fn rem_potions(&self, done: &B) -> i64 {
         self.hp_sum.remaining(done)
+    }
+
+    #[inline]
+    pub fn rem_leaf_potions(&self, done: &B) -> i64 {
+        self.leaf_hp_sum.remaining(done)
     }
 
     #[inline]

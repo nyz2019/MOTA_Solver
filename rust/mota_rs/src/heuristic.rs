@@ -1316,13 +1316,19 @@ impl MaxAdExchangeRuntime {
     }
 
     #[inline]
-    pub fn score<B: BitSet>(&self, _core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
+    pub fn score<B: BitSet>(&self, core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
+        let leaf_hp = if !core.leaf_hp_mask.is_zero() {
+            core.rem_leaf_potions(&state.done) as f64 * self.hp_weight
+        } else {
+            0.0
+        };
         let mut s = state.attack as f64 * (1.0 + self.atk_bias)
             + state.defense as f64 * (1.0 - self.atk_bias)
             + state.gold as f64 * self.eff_ad_rate[0]
             + state.xp as f64 * self.eff_ad_rate[1]
             + state.lp as f64 * self.eff_ad_rate[2]
-            + state.hp as f64 * self.hp_weight;
+            + state.hp as f64 * self.hp_weight
+            + leaf_hp;
         for (c, &kv) in self.key_ad_val.iter().enumerate() {
             s += state.keys.get(c) as f64 * kv;
         }
