@@ -715,14 +715,63 @@ impl<B: BitSet> TowerCore<B> {
     }
 
     #[inline]
-    pub fn boss_loss_at_stats(&self, atk: i64, def: i64, ward: i64) -> Option<i64> {
-        if let Some(bi) = self.boss_index {
-            if let EventKindData::Monster(enemy) = &self.events[bi] {
-                return battle_loss_enemy(enemy, atk, def, ward, self.use_ward, self.difficulty, 0);
+    pub fn boss_eval_enemy<'a>(&'a self) -> Option<&'a EnemyData> {
+        let bi = self.boss_index?;
+        let base = match &self.events[bi] {
+            EventKindData::Monster(e) => e,
+            _ => return None,
+        };
+        let mut eff = base;
+        if let Some(muts) = self.enemy_mutations.get(bi) {
+            for (_, mutated) in muts.iter() {
+                if is_weakening_enemy_mutation(base, mutated) {
+                    eff = mutated;
+                }
             }
+        }
+        Some(eff)
+    }
+
+    #[inline]
+    pub fn boss_loss_at_stats(&self, atk: i64, def: i64, ward: i64) -> Option<i64> {
+        if let Some(enemy) = self.boss_eval_enemy() {
+            return battle_loss_enemy(enemy, atk, def, ward, self.use_ward, self.difficulty, 0);
         }
         None
     }
+}
+
+fn is_weakening_enemy_mutation(old_e: &EnemyData, new_e: &EnemyData) -> bool {
+    let magic_rank = |m: MagicKind| -> f64 {
+        match m {
+            MagicKind::None => 0.0,
+            MagicKind::Ratio(r) => r,
+            MagicKind::Full => 1.0,
+        }
+    };
+    if (new_e.has_extra || old_e.has_extra)
+        && (new_e.break_armor > old_e.break_armor
+            || new_e.counter_ratio > old_e.counter_ratio
+            || new_e.counter_mode > old_e.counter_mode
+            || new_e.purge_ratio > old_e.purge_ratio
+            || new_e.fixed_dmg > old_e.fixed_dmg)
+    {
+        return false;
+    }
+    if new_e.hp > old_e.hp
+        || new_e.attack > old_e.attack
+        || new_e.defense > old_e.defense
+        || new_e.xp < old_e.xp
+        || new_e.gold < old_e.gold
+        || new_e.first > old_e.first
+        || magic_rank(new_e.magic) > magic_rank(old_e.magic)
+        || new_e.hits > old_e.hits
+        || new_e.solid_gap > old_e.solid_gap
+        || new_e.vampire_ratio > old_e.vampire_ratio
+    {
+        return false;
+    }
+    new_e.hp < old_e.hp || new_e.attack < old_e.attack || new_e.defense < old_e.defense
 }
 
 pub enum TowerEngine {

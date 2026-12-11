@@ -1472,3 +1472,119 @@ class H5motaAdapterTests(unittest.TestCase):
         fin, _, _ = tower.verify_records(records, require_economy=True)
         self.assertGreater(fin.hp, 0)
         self.assertTrue(any(r["run"] == "max_ad_hp_fallback" for r in meta["runs"]))
+
+    def test_postwin_bypass_specialdoor_changefloor_getblock_unseal_and_chokepoint_portal(self):
+        self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1', 'F2', 'F3', 'F4']")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 100, atk: 10, def: 8, mdef: 1,")
+        self.edit(
+            "enemys.js",
+            "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},",
+            "boss: {name: '魔王', hp: 6, atk: 9, def: 7, special: 0},\n"
+            "sealedBoss: {name: '魔龙', hp: 99999, atk: 9999, def: 999, special: 0},\n"
+            "weakBoss: {name: '血影', hp: 10, atk: 3, def: 0, special: 0},",
+        )
+        self.edit(
+            "items.js",
+            "blueKey: {cls: 'tools', name: '蓝钥匙'},",
+            "blueKey: {cls: 'tools', name: '蓝钥匙'},\n"
+            "cross: {cls: 'constants', name: '十字架'},\n"
+            "skill1: {cls: 'items', name: '灵杖'},",
+        )
+        self.edit(
+            "maps.js",
+            "21: {cls: 'items', id: 'yellowKey'},",
+            "21: {cls: 'items', id: 'yellowKey'},\n"
+            "22: {cls: 'items', id: 'skill1'},\n"
+            "23: {cls: 'items', id: 'cross'},",
+        )
+        self.edit(
+            "maps.js",
+            "81: {cls: 'animates', id: 'yellowDoor', trigger: 'openDoor',\n"
+            "                 doorInfo: {keys: {yellowKey: 1}}},",
+            "81: {cls: 'animates', id: 'yellowDoor', trigger: 'openDoor',\n"
+            "                 doorInfo: {keys: {yellowKey: 1}}},\n"
+            "            85: {cls: 'animates', id: 'specialDoor', trigger: 'openDoor'},",
+        )
+        self.edit(
+            "maps.js",
+            "101: {cls: 'npcs', id: 'moneyShop'},",
+            "101: {cls: 'npcs', id: 'moneyShop'},\n"
+            "            102: {cls: 'npcs', id: 'lockNpc'},\n"
+            "            103: {cls: 'npcs', id: 'scaleNpc'},\n"
+            "            104: {cls: 'npcs', id: 'unsealNpc'},",
+        )
+        self.edit(
+            "maps.js",
+            "202: {cls: 'enemys', id: 'boss'},",
+            "202: {cls: 'enemys', id: 'boss'},\n"
+            "            203: {cls: 'enemys', id: 'sealedBoss'},\n"
+            "            204: {cls: 'enemys', id: 'weakBoss'},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,21,81,31,27,201,87], [102,103,23,0,1,101,1]],",
+        )
+        self.edit(
+            "floors/F1.js",
+            "events: {'5,1': [{type: 'choices', choices: [{\n"
+            "                text: '攻击+4', need: 'status:money >= 10', action: [\n"
+            "                    {type: 'setValue', name: 'status:money', operator: '-=', value: '10'},\n"
+            "                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},\n"
+            "                ],\n"
+            "            }]}]},",
+            "events: {\n"
+            "  '0,1': [{type: 'if', condition: \"core.getBlockCls(0,1)=='npcs'\", true: ["
+            "{type: 'hide'}, {type: 'setValue', name: 'flag:16', value: '1'}], false: []}],\n"
+            "  '1,1': [{type: 'if', condition: 'flag:16 == 1', true: ["
+            "{type: 'setValue', name: 'flag:22', value: '1'}], false: [{type: 'if', condition: 'item:cross', true: ["
+            "{type: 'setValue', name: 'status:atk', value: 'status:atk*2'},"
+            "{type: 'setValue', name: 'item:cross', value: '0'}, {type: 'hide'}], false: []}]}],\n"
+            "  '5,1': [{type: 'choices', choices: [{"
+            "text: '攻击+4', need: 'status:money >= 10', action: ["
+            "{type: 'setValue', name: 'status:money', operator: '-=', value: '10'},"
+            "{type: 'setValue', name: 'status:atk', operator: '+=', value: '4'}"
+            "]}]}]},",
+        )
+        self.write("floors/F2.js", """main.floors['F2'] = {
+            floorId: 'F2', width: 3, height: 1, map: [[88, 202, 1]],
+            changeFloor: {'0,0': {floorId: 'F1', loc: [6, 0]}, '2,0': {floorId: 'F3', loc: [0, 0]}},
+            afterBattle: {'1,0': [
+                {type: 'if', condition: '(flag:22 == 0)', true: [{type: 'win', reason: '2F'}]},
+                {type: 'setBlock', number: 'upFloor', loc: [[2, 0]]},
+            ]},
+        };""")
+        self.write("floors/F3.js", """main.floors['F3'] = {
+            floorId: 'F3', width: 5, height: 2, map: [[88, 201, 22, 0, 85], [1, 1, 1, 104, 1]],
+            changeFloor: {'0,0': {floorId: 'F2', loc: [2, 0]}, '4,0': {floorId: 'F4', loc: [0, 0]}},
+            events: {
+                '3,0': [
+                    {type: 'if', condition: '(core.getBlock(2,0))', true: [], false: [
+                        {type: 'setBlock', number: 'weakBoss', loc: [[1, 0]], floorId: 'F4'},
+                    ]},
+                    {type: 'hide'},
+                ],
+                '3,1': [
+                    {type: 'if', condition: '(core.getBlock(2,0))', true: [], false: [
+                        {type: 'setBlock', number: 'weakBoss', loc: [[1, 0]], floorId: 'F4'},
+                    ]},
+                ],
+            },
+        };""")
+        self.write("floors/F4.js", """main.floors['F4'] = {
+            floorId: 'F4', width: 2, height: 1, map: [[88, 203]],
+            changeFloor: {'0,0': {floorId: 'F3', loc: [1, 0]}},
+            afterBattle: {'1,0': ['真结局!', {type: 'win'}]},
+        };""")
+        base_tower = load_h5mota(self.root, objective="auto")
+        self.assertEqual(base_tower.exit_at, (2, 1, 0))
+
+        true_tower = load_h5mota(self.root, objective=("F4", 1, 0))
+        self.assertEqual(true_tower.exit_at, (4, 1, 0))
+        self.assertIn((3, 4, 0), true_tower.portals)
+        self.assertTrue(true_tower.enemy_mutations)
+        sol, _ = solve_tower(true_tower, seconds=5.0, width=60)
+        self.assertIsNotNone(sol)
+        fin, _, min_hp = true_tower.verify_records(true_tower.unpack_route(sol), require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertEqual(fin.at, (4, 1, 0))

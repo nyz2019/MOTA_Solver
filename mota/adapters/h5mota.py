@@ -840,6 +840,14 @@ class _Project:
         self.wall_setblock_targets = {}
         self.lockout_flag_npcs = []
         self.branch_switch_flags = set()
+        self.branch_flag_transitions = {}
+        self.bypassed_win_flags = []
+        self.targeted_enemy_replacements = []
+        self.decorative_setblock_targets = []
+        self.pending_npc_block_prereqs = []
+        self.pending_ground_cond_hides = []
+        self.npc_cond_block_sigs = []
+        self.keep_post_win = False
         self.ui_flags_set = set()
         self.flags_read = set()
         self.enemy_id_at = {}
@@ -857,6 +865,7 @@ class _Project:
         self.functions_sha256 = None
 
     def scan(self, *, keep_post_win=False):
+        self.keep_post_win = bool(keep_post_win)
         self.plugins = self.read("plugins")
         func_path = self.directory / "functions.js"
         if func_path.is_file():
@@ -946,7 +955,10 @@ class _Project:
             _reject("dynamic_event", "firstArrive", "UI flag referenced by gameplay condition")
         if self.has_fly and (
             self.flags.get("flyRecordPosition")
-            or any(self.floors[fid].get("flyPoint") for fid in self.scanned_floors)
+            or any(
+                self.floors[fid].get("flyPoint") and self.floors[fid].get("canFlyTo") is not False
+                for fid in self.scanned_floors
+            )
             or not self._check_fly_portal_symmetry()
         ):
             _reject("unsupported_item", "fly", "fly tool is not reachability-equivalent to symmetric stairs")
@@ -1349,6 +1361,18 @@ class _Project:
         is_enemy = cls.startswith("enemy") or trigger == "battle"
         is_door = tile_id in _DOORS or trigger == "openDoor"
         is_item = cls == "items" or trigger == "getItem"
+        portal_door_override = False
+        if (
+            entries["changeFloor"] is not None
+            and raw is None
+            and not is_enemy
+            and not is_item
+            and tile_id not in _DOORS
+            and is_door
+        ):
+            is_door = False
+            trigger = "changeFloor"
+            portal_door_override = True
         if sum((is_enemy, is_door, is_item)) > 1:
             _reject("unsupported_tile", where, f"ambiguous tile {tile_id!r}")
         if is_item and raw is not None and trigger in (None, "action", "getItem"):
@@ -1375,7 +1399,7 @@ class _Project:
             and not cell_disabled
             and entries["changeFloor"] is None
         ):
-            npc_handled = self._try_npc_or_plot_event(at, tile_id, tile, ratio, raw, where)
+            npc_handled = self._try_npc_or_plot_event(at, tile_id, tile, ratio, raw, where, walkable=walkable)
         event = (
             None
             if (passive_hidden or npc_handled or tile_ev_handled)
@@ -1452,7 +1476,7 @@ class _Project:
             if key != "afterBattle" or not applies:
                 self._effect(entries[key], f"{where} {key}")
 
-        is_stair_portal = tile_id in ("upFloor", "downFloor") and (
+        is_stair_portal = (tile_id in ("upFloor", "downFloor") or portal_door_override) and (
             entries["changeFloor"] is not None
             or trigger == "changeFloor"
             or (event is not None and event.get("type") == "changeFloor")
@@ -1602,6 +1626,9 @@ class _Project:
                             return False
             mutations = []
             has_win = False
+            bypassed_cond_win = False
+            post_portals = []
+            post_hides = []
             all_parsed = True
             for act in actions:
                 k = act.get("type")
@@ -1613,6 +1640,14 @@ class _Project:
                     mutations.extend(fn_muts)
                 elif k == "win":
                     has_win = True
+                elif k == "confirm":
+                    if any(
+                        a.get("type") not in _UI_ACTIONS and a.get("type") != "setCurtain"
+                        for branch_key in ("yes", "no")
+                        for a in _actions(act.get(branch_key), where, self.common)
+                    ):
+                        all_parsed = False
+                        break
                 elif k == "if":
                     cond = _strip_parens(re.sub(r"\s+", "", str(act.get("condition", ""))))
                     m_zero = re.fullmatch(r"flag:([\w$]+)==0", cond)
@@ -1621,23 +1656,39 @@ class _Project:
                         t_acts = _actions(act.get("true"), where, self.common)
                         if self._is_ui_win_sequence(t_acts, where):
                             self.flags_read.add(m_zero.group(1))
-                            has_win = True
+                            if self.keep_post_win:
+                                self.bypassed_win_flags.append((at, m_zero.group(1)))
+                                bypassed_cond_win = True
+                            else:
+                                has_win = True
                             continue
+                    if self._is_ui_win_sequence([act], where):
+                        has_win = True
+                        continue
                     if m_flag and not self.hero_flags.get(m_flag.group(1)) and not act.get("false"):
                         # Unreachable timed-challenge branch when flag starts false.
                         self.flags_read.add(m_flag.group(1))
                         continue
                     all_parsed = False
                     break
-                elif k == "setBlock" and act.get("number") in ("upFloor", "downFloor") and has_win:
-                    for pos in self._resolve_locs(act, at[0], where):
-                        self.post_win_portals.add(pos)
-                elif k == "hide" and has_win and act.get("loc"):
-                    continue
+                elif k == "setBlock" and act.get("number") in ("upFloor", "downFloor"):
+                    post_portals.extend(self._resolve_locs(act, at[0], where))
+                elif k == "hide" and act.get("loc"):
+                    post_hides.extend(self._resolve_locs(act, at[0], where))
                 else:
                     all_parsed = False
                     break
-            if all_parsed and (mutations or has_win):
+            if (post_portals or post_hides) and not (has_win or bypassed_cond_win):
+                all_parsed = False
+            if all_parsed and (mutations or has_win or bypassed_cond_win):
+                if bypassed_cond_win and not has_win:
+                    for pos in post_portals:
+                        self.remote_show_targets.setdefault(pos, []).append((at,))
+                    for pos in post_hides:
+                        self.remote_hide_targets.setdefault(pos, []).append((at,))
+                else:
+                    for pos in post_portals:
+                        self.post_win_portals.add(pos)
                 if mutations:
                     self.mutation_sources[at] = mutations
                 return has_win
@@ -1718,6 +1769,18 @@ class _Project:
             dst_from, dst_to = self.can_fly_floor.get(dst[0], (True, True))
             if (not src_from and not src_to) or (not dst_from and not dst_to):
                 continue
+            if not src_to and not dst_to:
+                adj_on_dst = [
+                    dst2
+                    for src2, dst2 in self.portals.items()
+                    if src2[0] == dst[0] and abs(dst[1] - src2[1]) + abs(dst[2] - src2[2]) <= 1
+                ]
+                has_return_to_src = any(
+                    src2[0] == dst[0] and dst2[0] == src[0]
+                    for src2, dst2 in self.portals.items()
+                )
+                if adj_on_dst and has_return_to_src:
+                    continue
             matched = any(
                 src2[0] == dst[0]
                 and dst2[0] == src[0]
@@ -1843,7 +1906,7 @@ class _Project:
         self._add_event(at, "trade", ("gold", -gold_d, hp_d, atk_d, def_d, ward_d, k_pairs), name)
         return True
 
-    def _try_npc_or_plot_event(self, at, tile_id, tile, ratio, raw, where):
+    def _try_npc_or_plot_event(self, at, tile_id, tile, ratio, raw, where, *, walkable=False):
         actions = _actions(raw, where, self.common)
         if not actions:
             return False
@@ -1859,10 +1922,12 @@ class _Project:
             ):
                 t_acts = _actions(b0.get("true"), where, self.common)
                 flags_set = []
+                has_self_hide = False
                 ok_lock = True
                 for sa in t_acts:
                     sk = sa.get("type")
                     if sk == "hide" and sa.get("loc") is None and sa.get("floorId") is None:
+                        has_self_hide = True
                         continue
                     if (
                         sk in ("setValue", "addValue")
@@ -1875,7 +1940,7 @@ class _Project:
                         ok_lock = False
                         break
                 if ok_lock and len(flags_set) == 1:
-                    self.lockout_flag_npcs.append((at, flags_set[0]))
+                    self.lockout_flag_npcs.append((at, flags_set[0], has_self_hide, npc_name))
                     return True
 
         # Pattern 2: Currency trade NPC: `if (status:exp|money < C) [] else [give, deduct, hide]`
@@ -1955,6 +2020,18 @@ class _Project:
             c0 = _strip_parens(re.sub(r"\s+", "", str(b0.get("condition", ""))))
             m_eq = re.fullmatch(r"flag:([\w$]+)==1", c0)
             if m_eq and self.hero_flags.get(m_eq.group(1), 0) == 0:
+                t_acts = _actions(b0.get("true"), where, self.common)
+                if t_acts and all(
+                    sa.get("type") in ("setValue", "addValue")
+                    and isinstance(sa.get("name"), str)
+                    and sa["name"].startswith("flag:")
+                    and sa.get("operator") in (None, "=")
+                    for sa in t_acts
+                ):
+                    for sa in t_acts:
+                        val_str = re.sub(r"\s+", "", str(sa.get("value", "")))
+                        if val_str.lower() in ("true", "1") or (val_str.lstrip("-").isdigit() and int(val_str) > 0):
+                            self.branch_flag_transitions[sa["name"][5:]] = (m_eq.group(1), at)
                 f_acts = _actions(b0.get("false"), where, self.common)
                 if len(f_acts) == 1 and f_acts[0].get("type") == "if":
                     self.branch_switch_flags.add(m_eq.group(1))
@@ -2095,6 +2172,100 @@ class _Project:
                     self._add_event(at, "talk", None, npc_name)
                     return True
 
+        # Pattern 6: `if (core.getBlock(...) || ...) {} else { setBlock(enemy)/show/hide }` unsealing
+        if (
+            (len(actions) == 1 and actions[0].get("type") == "if" and not walkable)
+            or (
+                len(actions) == 2
+                and actions[0].get("type") == "if"
+                and actions[1].get("type") == "hide"
+                and actions[1].get("loc") is None
+                and actions[1].get("floorId") is None
+                and walkable
+            )
+        ):
+            b0 = actions[0]
+            c0 = _strip_parens(re.sub(r"\s+", "", str(b0.get("condition", ""))))
+            terms = [t for t in c0.split("||") if t]
+            req_blocks = []
+            ok_cond = bool(terms)
+            cur_fid = self.floor_id_by_num[at[0]]
+            for term in terms:
+                m_blk = re.fullmatch(r"core\.getBlock\((\d+),(\d+)(?:,['\"]([\w-]+)['\"])?\)", term)
+                if not m_blk:
+                    ok_cond = False
+                    break
+                bx, by = int(m_blk.group(1)), int(m_blk.group(2))
+                bfid = m_blk.group(3) or cur_fid
+                req_blocks.append(self._position(bfid, (bx, by), where))
+            t_acts = _actions(b0.get("true"), where, self.common)
+            f_acts = _actions(b0.get("false"), where, self.common)
+            if ok_cond and not t_acts and f_acts:
+                has_self_hide = False
+                remote_shows = []
+                remote_hides = []
+                enemy_repls = []
+                decor_locs = []
+                ok_unseal = True
+                for sa in f_acts:
+                    sk = sa.get("type")
+                    if sk == "hide":
+                        if sa.get("loc") is None and sa.get("floorId") is None:
+                            has_self_hide = True
+                        else:
+                            remote_hides.extend(self._resolve_locs(sa, at[0], where))
+                    elif sk == "show" and sa.get("loc") is not None:
+                        remote_shows.extend(self._resolve_locs(sa, at[0], where))
+                    elif sk == "setBlock" and sa.get("loc") is not None and sa.get("number") is not None:
+                        num_str = str(sa.get("number"))
+                        locs = self._resolve_locs(sa, at[0], where)
+                        if num_str in self.enemies:
+                            for p in locs:
+                                enemy_repls.append((p, num_str))
+                        elif num_str in self.tiles and str(self.tiles[num_str].get("cls", "")).startswith("enemy"):
+                            eid = str(self.tiles[num_str].get("id") or "")
+                            if eid in self.enemies:
+                                for p in locs:
+                                    enemy_repls.append((p, eid))
+                            else:
+                                ok_unseal = False
+                                break
+                        elif (
+                            num_str in self.tiles
+                            and self.tiles[num_str].get("cls") in ("npcs", "terrains", "animates", "autotile")
+                            and not self.tiles[num_str].get("event")
+                            and not self.tiles[num_str].get("trigger")
+                            and not self.tiles[num_str].get("doorInfo")
+                        ):
+                            decor_locs.extend(locs)
+                        else:
+                            ok_unseal = False
+                            break
+                    else:
+                        ok_unseal = False
+                        break
+                if ok_unseal and (enemy_repls or remote_shows or remote_hides):
+                    reqs_t = tuple(sorted(set(req_blocks)))
+                    repls_t = tuple(sorted(enemy_repls))
+                    if walkable:
+                        self.pending_ground_cond_hides.append((at, reqs_t, repls_t))
+                        return True
+                    for rp in req_blocks:
+                        self.pending_npc_block_prereqs.append((at, rp))
+                    for tpos, eid in enemy_repls:
+                        self.targeted_enemy_replacements.append((at, tpos, eid))
+                    for dpos in decor_locs:
+                        self.decorative_setblock_targets.append((at, dpos))
+                    for sp in remote_shows:
+                        self.remote_show_targets.setdefault(sp, []).append((at,))
+                    for hp_pos in remote_hides:
+                        self.remote_hide_targets.setdefault(hp_pos, []).append((at,))
+                    self.npc_cond_block_sigs.append((at, reqs_t, repls_t))
+                    if has_self_hide:
+                        self.cells.add(at)
+                    self._add_event(at, "talk", None, npc_name)
+                    return True
+
         # Pattern 1: Flat NPC event (dialogue/self-hide/keys/items/equips/setBlock)
         added_items_fn, fn_muts = self._collect_func_mutations_and_items(actions, at, where)
         if added_items_fn is None or fn_muts:
@@ -2209,12 +2380,51 @@ class _Project:
                 if len(locs) != 1:
                     _reject("unsupported_item", target_pos, f"prerequisite item {iname!r} must appear once")
                 self._add_event_prereq(target_pos, locs[0])
-        for npc_pos, fname in self.lockout_flag_npcs:
+        handled_lockout_flags = set()
+        for boss_pos, bypass_flag in self.bypassed_win_flags:
+            trans = self.branch_flag_transitions.get(bypass_flag)
+            if trans is None:
+                _reject("dynamic_event", boss_pos, f"missing flag transition for {bypass_flag!r}")
+            src_flag, trans_pos = trans
+            matched_npcs = [
+                (npc_pos, has_self_hide, npc_name)
+                for npc_pos, fname, has_self_hide, npc_name in self.lockout_flag_npcs
+                if fname == src_flag
+            ]
+            if len(matched_npcs) != 1:
+                _reject("dynamic_event", boss_pos, f"missing unique lockout NPC for flag {src_flag!r}")
+            npc_pos, has_self_hide, npc_name = matched_npcs[0]
+            handled_lockout_flags.add(npc_pos)
+            if has_self_hide:
+                self.cells.add(npc_pos)
+            self._add_event(npc_pos, "talk", None, npc_name)
+            for wall_setter in self.wall_setblock_targets.get(npc_pos, ()):
+                self._add_event_prereq(wall_setter, npc_pos)
+            self._add_event_prereq(trans_pos, npc_pos)
+            self._add_event_prereq(boss_pos, trans_pos)
+        for npc_pos, fname, _, _ in self.lockout_flag_npcs:
+            if npc_pos in handled_lockout_flags:
+                continue
             if npc_pos not in self.wall_setblock_targets and fname not in self.branch_switch_flags:
                 _reject("dynamic_event", npc_pos, "unsupported core.getBlockCls conditional event")
+        for npc_pos, req_pos in self.pending_npc_block_prereqs:
+            if req_pos not in self.events:
+                _reject("dynamic_event", npc_pos, f"missing block prereq target {req_pos!r}")
+            self._add_event_prereq(npc_pos, req_pos)
+        for trig_pos, dpos in self.decorative_setblock_targets:
+            if dpos in self.cells or dpos in self.events:
+                _reject("dynamic_event", trig_pos, f"decorative setBlock overlaps playable cell {dpos!r}")
+        for g_at, req_blocks, enemy_repls in self.pending_ground_cond_hides:
+            if any(rp not in self.events for rp in req_blocks):
+                _reject("dynamic_event", g_at, "conditional ground hide prereq missing")
+            if not any(
+                n_at[0] == g_at[0] and (n_reqs, n_repls) == (req_blocks, enemy_repls)
+                for n_at, n_reqs, n_repls in self.npc_cond_block_sigs
+            ):
+                _reject("dynamic_event", g_at, "unpaired conditional ground hide event")
 
     def _finalize_enemy_mutations(self):
-        if not self.mutation_sources:
+        if not self.mutation_sources and not self.targeted_enemy_replacements:
             return
         by_id = {}
         for pos, eid in self.enemy_id_at.items():
@@ -2233,6 +2443,13 @@ class _Project:
                     where = self.enemy_overrides_at[target_pos][1]
                     new_tup = _enemy(cur, where, self.flags, self.values, legacy_v28=legacy_v28)
                     self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
+        for trig_pos, target_pos, eid in sorted(self.targeted_enemy_replacements):
+            ev = self.events.get(target_pos)
+            if ev is None or ev.kind != "monster":
+                _reject("dynamic_event", trig_pos, f"enemy replacement target {target_pos!r} is not a monster")
+            enemy_obj = _object(self.enemies.get(eid), f"replacement {eid}")
+            new_tup = _enemy(enemy_obj, f"replacement {eid}", self.flags, self.values, legacy_v28=legacy_v28)
+            self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
         self.enemy_mutations = {k: tuple(v) for k, v in self.enemy_mutations.items()}
 
     def _scan_item(self, at, tile_id, ratio, where):
@@ -2262,8 +2479,10 @@ class _Project:
             self._add_event(at, "key", idx, name)
             return
         cls = item.get("cls", "items")
-        if cls == "constants" and not any(
-            item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")
+        if (
+            cls in ("constants", "items")
+            and tile_id not in _ITEMS
+            and not any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip"))
         ):
             self.item_positions.setdefault(tile_id, []).append(at)
             self._add_event(at, "item", tile_id, name)
@@ -2424,6 +2643,7 @@ class _Project:
 
     def _resolve_portals(self):
         floor_ids = list(self.floors)
+        event_landings = []
         for at, portal in self.portals.items():
             index, x, y = at
             offset = {":before": -1, ":next": 1}
@@ -2453,9 +2673,36 @@ class _Project:
             else:
                 _reject("unsupported_portal", where, f"unsupported stair {stair!r}")
             target = self._position(floor_id, coord, where)
-            if target not in self.cells or target in self.events or target in self.free_doors or target in self.special_doors:
+            if target not in self.cells or target in self.free_doors or target in self.special_doors:
                 _reject("unsupported_portal", where, f"landing {floor_id} {coord!r} is not clear ground")
+            if target in self.events:
+                event_landings.append((at, target, where, coord))
             self.portals[at] = target
+        if event_landings:
+            hero_loc = _object(self.hero.get("loc"), "data.js hero.loc")
+            start_pos = self._position(self.first.get("floorId"), (hero_loc.get("x"), hero_loc.get("y")), "start")
+            for src_at, target, where, coord in event_landings:
+                # Permit landing on a cleared event only if start -> src_at strictly requires clearing target first.
+                seen = {start_pos}
+                queue = [start_pos]
+                reached = False
+                while queue:
+                    cur = queue.pop()
+                    if cur == src_at:
+                        reached = True
+                        break
+                    fn, cx, cy = cur
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        nxt = (fn, cx + dx, cy + dy)
+                        if nxt == target or nxt not in self.cells or target in self.cell_prereqs.get(nxt, ()):
+                            continue
+                        land = self.portals.get(nxt, nxt)
+                        if land == target or land not in self.cells or land in seen:
+                            continue
+                        seen.add(land)
+                        queue.append(land)
+                if reached:
+                    _reject("unsupported_portal", where, f"landing {target} {coord!r} is reachable before clear")
 
     def tower(self, objective):
         goal = next(iter(self.goals), None)

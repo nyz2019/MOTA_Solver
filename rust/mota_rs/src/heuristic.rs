@@ -1,7 +1,6 @@
 use crate::bitset::BitSet;
 use crate::model::{
-    EnemyData, EventKindData, KeyArray, MagicKind, ShopCountArray, ShopCurrency, ShopPricing,
-    StateCore, TowerCore,
+    EnemyData, KeyArray, MagicKind, ShopCountArray, ShopCurrency, ShopPricing, StateCore, TowerCore,
 };
 use rustc_hash::FxHashMap;
 
@@ -209,21 +208,19 @@ impl SmoothStatRuntime {
             }
         }
 
-        if let Some(bi) = core.boss_index {
-            if let EventKindData::Monster(bval) = &core.events[bi] {
-                let ea = (fa as f64).max(bval.defense as f64 + 2.0);
-                let bw = if use_ward { fw as f64 } else { 0.0 };
-                let l0 = eval_blend_loss(bval, ea, fd as f64, bw, use_ward, easy, diff_scale);
-                let mut da = (l0 - eval_blend_loss(bval, ea + 1.0, fd as f64, bw, use_ward, easy, diff_scale)).max(0.0);
-                let dd = (l0 - eval_blend_loss(bval, ea, fd as f64 + 1.0, bw, use_ward, easy, diff_scale)).max(0.0);
-                if dd > 0.0 {
-                    da = da.min(2.5 * dd);
-                }
-                aw += da;
-                dw += dd;
-                if use_ward {
-                    ww += (l0 - eval_blend_loss(bval, ea, fd as f64, bw + 1.0, use_ward, easy, diff_scale)).max(0.0);
-                }
+        if let Some(bval) = core.boss_eval_enemy() {
+            let ea = (fa as f64).max(bval.defense as f64 + 2.0);
+            let bw = if use_ward { fw as f64 } else { 0.0 };
+            let l0 = eval_blend_loss(bval, ea, fd as f64, bw, use_ward, easy, diff_scale);
+            let mut da = (l0 - eval_blend_loss(bval, ea + 1.0, fd as f64, bw, use_ward, easy, diff_scale)).max(0.0);
+            let dd = (l0 - eval_blend_loss(bval, ea, fd as f64 + 1.0, bw, use_ward, easy, diff_scale)).max(0.0);
+            if dd > 0.0 {
+                da = da.min(2.5 * dd);
+            }
+            aw += da;
+            dw += dd;
+            if use_ward {
+                ww += (l0 - eval_blend_loss(bval, ea, fd as f64, bw + 1.0, use_ward, easy, diff_scale)).max(0.0);
             }
         }
 
@@ -703,19 +700,17 @@ impl DynamicHeuristicRuntime {
                 mt_rows.push((l0, d_atk, d_def, d_ward));
             }
             let mut boss_row = None;
-            if let Some(bi) = core.boss_index {
-                if let EventKindData::Monster(bval) = &core.events[bi] {
-                    let beff = self.shop_boss_eff;
-                    let l0 = eval_at(bval, beff, sa, sd, sw);
-                    let d_atk = ((l0 - eval_at(bval, beff, sa + 2, sd, sw)) * 0.5).max(0.0);
-                    let d_def = ((l0 - eval_at(bval, beff, sa, sd + 2, sw)) * 0.5).max(0.0);
-                    let d_ward = if use_ward {
-                        ((l0 - eval_at(bval, beff, sa, sd, sw + 4)) * 0.25).max(0.0)
-                    } else {
-                        0.0
-                    };
-                    boss_row = Some((l0, d_atk, d_def, d_ward));
-                }
+            if let Some(bval) = core.boss_eval_enemy() {
+                let beff = self.shop_boss_eff;
+                let l0 = eval_at(bval, beff, sa, sd, sw);
+                let d_atk = ((l0 - eval_at(bval, beff, sa + 2, sd, sw)) * 0.5).max(0.0);
+                let d_def = ((l0 - eval_at(bval, beff, sa, sd + 2, sw)) * 0.5).max(0.0);
+                let d_ward = if use_ward {
+                    ((l0 - eval_at(bval, beff, sa, sd, sw + 4)) * 0.25).max(0.0)
+                } else {
+                    0.0
+                };
+                boss_row = Some((l0, d_atk, d_def, d_ward));
             }
             self.shop_reach_cache.insert(key, (mt_rows, boss_row));
         }
@@ -815,23 +810,21 @@ impl DynamicHeuristicRuntime {
             }
         }
         if !s.done.intersects(&core.boss_mask) {
-            if let Some(bi) = core.boss_index {
-                if let EventKindData::Monster(bval) = &core.events[bi] {
-                    let l0 = self.fast_blend_loss(bval, sa as f64, sd as f64, sw as f64);
-                    base_loss += l0;
-                    let la = self.fast_blend_loss(bval, (sa + 2) as f64, sd as f64, sw as f64);
-                    if l0 > la {
-                        atk_save += (l0 - la) * 0.5;
-                    }
-                    let ld = self.fast_blend_loss(bval, sa as f64, (sd + 2) as f64, sw as f64);
-                    if l0 > ld {
-                        def_save += (l0 - ld) * 0.5;
-                    }
-                    if core.use_ward {
-                        let lw = self.fast_blend_loss(bval, sa as f64, sd as f64, (sw + 4) as f64);
-                        if l0 > lw {
-                            ward_save += (l0 - lw) * 0.25;
-                        }
+            if let Some(bval) = core.boss_eval_enemy() {
+                let l0 = self.fast_blend_loss(bval, sa as f64, sd as f64, sw as f64);
+                base_loss += l0;
+                let la = self.fast_blend_loss(bval, (sa + 2) as f64, sd as f64, sw as f64);
+                if l0 > la {
+                    atk_save += (l0 - la) * 0.5;
+                }
+                let ld = self.fast_blend_loss(bval, sa as f64, (sd + 2) as f64, sw as f64);
+                if l0 > ld {
+                    def_save += (l0 - ld) * 0.5;
+                }
+                if core.use_ward {
+                    let lw = self.fast_blend_loss(bval, sa as f64, sd as f64, (sw + 4) as f64);
+                    if l0 > lw {
+                        ward_save += (l0 - lw) * 0.25;
                     }
                 }
             }
@@ -967,11 +960,9 @@ impl DynamicHeuristicRuntime {
             }
             let mut boss_est = 0.0f64;
             if core.boss_is_monster {
-                if let Some(bi) = core.boss_index {
-                    if let EventKindData::Monster(bval) = &core.events[bi] {
-                        boss_est = 0.5 * self.fast_blend_loss(bval, sa as f64, sd as f64, sw as f64)
-                            + 0.5 * self.fast_blend_loss(bval, pa, pd, pw);
-                    }
+                if let Some(bval) = core.boss_eval_enemy() {
+                    boss_est = 0.5 * self.fast_blend_loss(bval, sa as f64, sd as f64, sw as f64)
+                        + 0.5 * self.fast_blend_loss(bval, pa, pd, pw);
                 }
             }
             let frontier_pot = 0.25 * (weighted_all / self.req_m_total as f64);
@@ -1228,6 +1219,9 @@ pub struct MaxAdExchangeRuntime {
     pub hp_weight: f64,
     pub eff_ad_rate: [f64; 3],
     pub key_ad_val: Vec<f64>,
+    pub key_buy_ad_val: Vec<f64>,
+    pub boss_atk_target: i64,
+    pub boss_def_target: i64,
 }
 
 impl MaxAdExchangeRuntime {
@@ -1268,7 +1262,12 @@ impl MaxAdExchangeRuntime {
         let disc = if cash_discount > 0.0 { cash_discount } else { 1.0 };
 
         let mut key_ad_val = vec![1.0f64; core.num_keys];
-        for (c, val_slot) in key_ad_val.iter_mut().enumerate() {
+        let mut key_buy_ad_val = vec![0.0f64; core.num_keys];
+        for (c, (val_slot, buy_slot)) in key_ad_val
+            .iter_mut()
+            .zip(key_buy_ad_val.iter_mut())
+            .enumerate()
+        {
             let mut best_sell = 0.0f64;
             let mut best_buy = f64::INFINITY;
             for sh in core.shops.iter() {
@@ -1301,17 +1300,36 @@ impl MaxAdExchangeRuntime {
                 1.0
             };
             *val_slot = base * key_val_scale;
+            if best_buy.is_finite() {
+                *buy_slot = best_buy * 1.04;
+            }
         }
         let eff_ad_rate = [
             best_ad_rate[0] * disc,
             best_ad_rate[1] * disc,
             best_ad_rate[2] * disc,
         ];
+        let (boss_atk_target, boss_def_target) = if core.boss_final_loss > 0 {
+            if let Some(bval) = core.boss_eval_enemy() {
+                let dt = match bval.magic {
+                    MagicKind::None => bval.attack,
+                    MagicKind::Full | MagicKind::Ratio(_) => 0,
+                };
+                (bval.defense + 1, dt)
+            } else {
+                (0, 0)
+            }
+        } else {
+            (0, 0)
+        };
         Self {
             atk_bias,
             hp_weight,
             eff_ad_rate,
             key_ad_val,
+            key_buy_ad_val,
+            boss_atk_target,
+            boss_def_target,
         }
     }
 
@@ -1329,8 +1347,39 @@ impl MaxAdExchangeRuntime {
             + state.lp as f64 * self.eff_ad_rate[2]
             + state.hp as f64 * self.hp_weight
             + leaf_hp;
-        for (c, &kv) in self.key_ad_val.iter().enumerate() {
-            s += state.keys.get(c) as f64 * kv;
+        if self.boss_atk_target > 0
+            && self.boss_def_target > 0
+            && state.attack > self.boss_atk_target
+            && state.defense < self.boss_def_target
+        {
+            let excess = (state.attack - self.boss_atk_target)
+                .min(self.boss_def_target - state.defense);
+            s -= 0.05 * excess as f64;
+        }
+        for (c, (&kv, &kv_buy)) in self
+            .key_ad_val
+            .iter()
+            .zip(self.key_buy_ad_val.iter())
+            .enumerate()
+        {
+            let have = state.keys.get(c) as i64;
+            if have <= 0 {
+                continue;
+            }
+            if !core.relaxed_keys && kv_buy > kv {
+                let mut rem_mand = core.mandatory_by_color[c].count_and_not(&state.done) as i64;
+                for cut_mask in core.disjoint_cuts[c].iter() {
+                    if !state.done.intersects(cut_mask) {
+                        rem_mand += 1;
+                    }
+                }
+                let deficit = (rem_mand - core.rem_keys(&state.done, c)).max(0);
+                let mand_held = have.min(deficit);
+                let spare_held = have - mand_held;
+                s += mand_held as f64 * kv_buy + spare_held as f64 * kv;
+            } else {
+                s += have as f64 * kv;
+            }
         }
         s
     }

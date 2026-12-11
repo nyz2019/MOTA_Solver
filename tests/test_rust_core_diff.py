@@ -15,6 +15,7 @@ from mota.rust_core import HAS_RUST_CORE, RustTowerBridge, battle_loss_direct
 from mota.static_solver import (
     DynamicHeuristic,
     TowerAnalysis,
+    _max_ad_exchange_priority,
     _shop_exchange_priority,
     _smooth_stat_priority,
     bucketed_beam_search,
@@ -1105,6 +1106,146 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "xp": st.xp,
         py_res = json.loads(py_proc.stdout.strip().splitlines()[-1])
         self.assertEqual(rs_res, py_res)
         self.assertGreaterEqual(rs_res["atk"] + rs_res["def"], 91)
+
+    def test_leaf_hp_mask_preserves_parallel_corridor_connectivity(self):
+        # Two parallel corridor potions connecting entry (1,0,0) to (1,3,0): neither alone is a cut,
+        # but removing both disconnects the vampire boss and exit.
+        cells = {
+            (1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 1, 1),
+            (1, 2, 0), (1, 2, 1), (1, 3, 0),
+        }
+        events = [
+            EventIR(1, (1, 1, 0), "hp", 100, "CorridorPotA"),
+            EventIR(2, (1, 1, 1), "hp", 100, "CorridorPotB"),
+            EventIR(3, (1, 3, 0), "monster", (50, 20, 10, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.5)), "VampBoss"),
+        ]
+        init = IRState((1, 0, 0), 200, 60, 50, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+        tower = StaticTowerIR("syn_parallel_leaf_hp", cells, {}, events, init, (1, 3, 0), (1, 3, 0), objective="reach_goal")
+        an = TowerAnalysis(tower)
+        self.assertNotEqual(an.leaf_hp_mask & 0b11, 0b11)
+        done_wo_leaf = ((1 << len(events)) - 1) & ~an.leaf_hp_mask & ~an.boss_mask
+        _, rc, _ = an.init_reach(done_wo_leaf, init.at)
+        self.assertTrue(bool(rc & an.boss_mask))
+
+    def test_boss_unseal_weakening_talk_deficit_keys_and_scale_frontier_parity(self):
+        cells = {(1, x, 0) for x in range(6)}
+        events = [
+            EventIR(1, (1, 1, 0), "talk", 1, "UnsealTalk"),
+            EventIR(2, (1, 2, 0), "scale", (4, 3, 4, 3, 4, 3, 1, 1), "ScaleCross"),
+            EventIR(3, (1, 3, 0), "door", 2, "MandRedDoor"),
+            EventIR(4, (1, 5, 0), "monster", (99999, 9999, 5000, 0, 0, False, 1, 0, 0), "SealedDragon"),
+        ]
+        # Weakening mutation triggered by UnsealTalk (1,1,0) cuts SealedDragon -> BloodShadow (20000, 5000, 4000)
+        muts = {(1, 5, 0): (((1, 1, 0), (20000, 5000, 4000, 0, 0, False, 1, 0, 0)),)}
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 0),
+                "StatShop",
+                "gold",
+                ("fixed", 10, 0),
+                -1,
+                (
+                    ShopOption("Atk+4", 10, attack=4),
+                    ShopOption("Def+4", 10, defense=4),
+                    ShopOption("BuyRed", 100, keys=((2, 1),)),
+                    ShopOption("SellRed", -70, keys=((2, -1),)),
+                    ShopOption("PureHP", 10, hp=500),
+                ),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 50000, 3200, 3500, 0, 0, 0, (0, 0, 0, 0), 0, gold=140, shop_counts=())
+        tower = StaticTowerIR(
+            "syn_unseal_deficit",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops,
+            objective="reach_goal",
+            enemy_mutations=muts,
+        )
+        an = TowerAnalysis(tower)
+        self.assertTrue(bool(an.weakening_mut_triggers & 1))
+        self.assertTrue(bool(an.boss_unseal_mask & 1))
+        self.assertTrue(bool(an.mandatory_by_color[2] & (1 << 2)))
+        self.assertGreater(an.boss_final_loss, 0)
+
+        bridge = RustTowerBridge.from_analysis(tower, an)
+        v0, rc0, b0 = an.init_reach(init.done, init.at)
+        py_cf = collect_free(tower, an, Node(init), v0, rc0, b0, defer_leaf_hp=True)
+        rs_cf = bridge.collect_free(Node(init), v0, rc0, b0)
+        self.assertStateBitExact(py_cf[0].state, rs_cf[0].state, "weak_talk_collect_free")
+        self.assertTrue(bool(py_cf[0].state.done & 1))
+
+        # Parity of MaxAdExchangeRuntime with deficit key valuation & excess-ATK gate
+        py_heur = _max_ad_exchange_priority(an, 0.0, 1.08, 0.50, 0.88)
+        s_after_talk = py_cf[0].state
+        s_with_key = IRState(
+            s_after_talk.at, s_after_talk.hp, s_after_talk.attack, s_after_talk.defense,
+            s_after_talk.ward, s_after_talk.xp, s_after_talk.rank, (0, 0, 1, 0),
+            s_after_talk.done, gold=40, shop_counts=(),
+        )
+        s_excess_atk = IRState(
+            s_after_talk.at, s_after_talk.hp, 4500, 4800,
+            s_after_talk.ward, s_after_talk.xp, s_after_talk.rank, (0, 0, 1, 0),
+            s_after_talk.done, gold=40, shop_counts=(),
+        )
+        for label_s, st in [("no_key", s_after_talk), ("with_key", s_with_key), ("excess_atk", s_excess_atk)]:
+            self.assertAlmostEqual(
+                py_heur(Node(st), None),
+                bridge.eval_heuristic(st, None, py_heur._rust_heur_spec),
+                places=9,
+                msg=f"MaxAdExchange parity mismatch on {label_s}",
+            )
+
+        # Both Rust and Python solve with zero pure-HP buys and protect the frontier red door key before scale
+        sol_rs, _ = solve_tower(tower, seconds=5.0, width=80, score_mode="max_ad")
+        self.assertIsNotNone(sol_rs)
+        recs_rs = tower.unpack_route(sol_rs)
+        st_rs, _, _ = tower.verify_records(recs_rs, require_economy=True)
+        self.assertTrue(all("PureHP" not in r["事件"] for r in recs_rs if r["类别"] == "shop"))
+
+        script = """
+import json
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.static_solver import solve_tower
+cells = {(1, x, 0) for x in range(6)}
+events = [
+    EventIR(1, (1, 1, 0), "talk", 1, "UnsealTalk"),
+    EventIR(2, (1, 2, 0), "scale", (4, 3, 4, 3, 4, 3, 1, 1), "ScaleCross"),
+    EventIR(3, (1, 3, 0), "door", 2, "MandRedDoor"),
+    EventIR(4, (1, 5, 0), "monster", (99999, 9999, 5000, 0, 0, False, 1, 0, 0), "SealedDragon"),
+]
+muts = {(1, 5, 0): (((1, 1, 0), (20000, 5000, 4000, 0, 0, False, 1, 0, 0)),)}
+shops = (ShopIR(1, (1, 0, 0), "StatShop", "gold", ("fixed", 10, 0), -1, (
+    ShopOption("Atk+4", 10, attack=4), ShopOption("Def+4", 10, defense=4),
+    ShopOption("BuyRed", 100, keys=((2, 1),)), ShopOption("SellRed", -70, keys=((2, -1),)),
+    ShopOption("PureHP", 10, hp=500),
+), remote=True),)
+init = IRState((1, 0, 0), 50000, 3200, 3500, 0, 0, 0, (0, 0, 0, 0), 0, gold=140, shop_counts=())
+tower = StaticTowerIR("syn_unseal_deficit", cells, {}, events, init, (1, 5, 0), (1, 5, 0), shops=shops, objective="reach_goal", enemy_mutations=muts)
+sol, _ = solve_tower(tower, seconds=5.0, width=80, score_mode="max_ad")
+recs = tower.unpack_route(sol)
+st, _, _ = tower.verify_records(recs, require_economy=True)
+print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.gold, "done": st.done}))
+"""
+        py_proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+        )
+        py_res = json.loads(py_proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(py_res["hp"], st_rs.hp)
+        self.assertEqual(py_res["atk"], st_rs.attack)
+        self.assertEqual(py_res["def"], st_rs.defense)
+        self.assertEqual(py_res["gold"], st_rs.gold)
+        self.assertEqual(py_res["done"], st_rs.done)
 
 
 if __name__ == "__main__":
