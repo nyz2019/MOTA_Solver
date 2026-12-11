@@ -1,4 +1,3 @@
-from collections import deque
 """Full-map simulator and solver for 《绯红编年史》 Challenge Mode 《王女摇篮》 (C1-Relic).
 
 Built directly on:
@@ -559,15 +558,17 @@ class CradleFullSimulator:
         return bonus
 
     def effective_monster_hp(self, state: CradleFullState, midx: int) -> int:
+        if midx not in state.alive_monsters:
+            return 0
         m = self.cmap.monsters[midx]
         aura = self.room_aura_hp_bonus(state, m.room_id)
         base_cur = state.monster_hp.get(midx, m.hp)
         if aura <= 0.0:
-            return base_cur
-        # Scale current HP proportionally with aura (or full max_hp * (1 + aura) if undamaged)
+            return max(1, base_cur)
+        # Scale current HP with aura (full max_hp * (1 + aura) if undamaged)
         if base_cur == m.hp:
             return int(round(m.hp * (1.0 + aura)))
-        return int(round(base_cur + m.hp * aura))
+        return max(1, int(round(base_cur + m.hp * aura)))
 
     def _dynamic_teleports(self, state: CradleFullState) -> list[TeleportEdge]:
         edges: list[TeleportEdge] = []
@@ -622,7 +623,6 @@ class CradleFullSimulator:
         """
         start_key = (state.room_id, state.pos[0], state.pos[1])
         dist: dict[tuple[str, int, int], int] = {start_key: 0}
-        pq: list[tuple[int, str, int, int]] = [(0, state.room_id, state.pos[0], state.pos[1])]
 
         # Index teleports by source tile
         tp_by_src: dict[tuple[str, int, int], list[TeleportEdge]] = {}
@@ -635,58 +635,104 @@ class CradleFullSimulator:
 
         frontier_monsters: dict[int, int] = {}
         frontier_doors: dict[int, int] = {}
+        rooms = self.cmap.rooms
+        monster_at = self.cmap.monster_at
+        door_at = self.cmap.door_at
+        alive_monsters = state.alive_monsters
+        closed_doors = state.closed_doors
+        lava_traps = state.lava_traps
 
-        while pq:
-            cost, rid, x, y = heapq.heappop(pq)
-            if cost > dist[(rid, x, y)]:
-                continue
-            room = self.cmap.rooms[rid]
-
-            # Follow teleports from this tile
-            for tp in tp_by_src.get((rid, x, y), ()):
-                dk = (tp.dst_room, tp.dst_pos[0], tp.dst_pos[1])
-                if dk not in dist or cost < dist[dk]:
-                    dist[dk] = cost
-                    heapq.heappush(pq, (cost, tp.dst_room, tp.dst_pos[0], tp.dst_pos[1]))
-
-            # Explore 4 neighbors
-            for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-                nx, ny = x + dx, y + dy
-                if not (0 <= nx < room.width and 0 <= ny < room.height):
+        if not allow_traps:
+            # Fast unweighted BFS (all costs == 0)
+            q: deque[tuple[str, int, int]] = deque([start_key])
+            while q:
+                rid, x, y = q.popleft()
+                room = rooms[rid]
+                k = (rid, x, y)
+                if k in tp_by_src:
+                    for tp in tp_by_src[k]:
+                        dk = (tp.dst_room, tp.dst_pos[0], tp.dst_pos[1])
+                        if dk not in dist:
+                            dist[dk] = 0
+                            q.append(dk)
+                blocked = room.blocked
+                traps = room.traps
+                rw, rh = room.width, room.height
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx, ny = x + dx, y + dy
+                    if not (0 <= nx < rw and 0 <= ny < rh) or (nx, ny) in blocked:
+                        continue
+                    nk = (rid, nx, ny)
+                    if nk in dist:
+                        continue
+                    midx = monster_at.get(nk)
+                    if midx is not None and midx in alive_monsters:
+                        frontier_monsters[midx] = 0
+                        continue
+                    d_list = door_at.get(nk)
+                    if d_list:
+                        has_closed = False
+                        for didx in d_list:
+                            if didx in closed_doors:
+                                frontier_doors[didx] = 0
+                                has_closed = True
+                        if has_closed:
+                            continue
+                    if (nx, ny) in traps or nk in lava_traps:
+                        continue
+                    dist[nk] = 0
+                    q.append(nk)
+        else:
+            pq: list[tuple[int, str, int, int]] = [(0, state.room_id, state.pos[0], state.pos[1])]
+            while pq:
+                cost, rid, x, y = heapq.heappop(pq)
+                if cost > dist[(rid, x, y)]:
                     continue
-                if (nx, ny) in room.blocked:
-                    continue
-                nk = (rid, nx, ny)
+                room = rooms[rid]
 
-                # Alive monster blocks walking into the tile, but is interactable from (x, y)
-                midx = self.cmap.monster_at.get(nk)
-                if midx is not None and midx in state.alive_monsters:
-                    prev = frontier_monsters.get(midx)
-                    if prev is None or cost < prev:
-                        frontier_monsters[midx] = cost
-                    continue
+                # Follow teleports from this tile
+                for tp in tp_by_src.get((rid, x, y), ()):
+                    dk = (tp.dst_room, tp.dst_pos[0], tp.dst_pos[1])
+                    if dk not in dist or cost < dist[dk]:
+                        dist[dk] = cost
+                        heapq.heappush(pq, (cost, tp.dst_room, tp.dst_pos[0], tp.dst_pos[1]))
 
-                # Closed door blocks walking into the tile, but is interactable from (x, y)
-                d_list = self.cmap.door_at.get(nk)
-                if d_list:
-                    open_blocked = [didx for didx in d_list if didx in state.closed_doors]
-                    if open_blocked:
-                        for didx in open_blocked:
-                            prev = frontier_doors.get(didx)
-                            if prev is None or cost < prev:
-                                frontier_doors[didx] = cost
+                # Explore 4 neighbors
+                for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                    nx, ny = x + dx, y + dy
+                    if not (0 <= nx < room.width and 0 <= ny < room.height):
+                        continue
+                    if (nx, ny) in room.blocked:
+                        continue
+                    nk = (rid, nx, ny)
+
+                    # Alive monster blocks walking into the tile, but is interactable from (x, y)
+                    midx = monster_at.get(nk)
+                    if midx is not None and midx in alive_monsters:
+                        prev = frontier_monsters.get(midx)
+                        if prev is None or cost < prev:
+                            frontier_monsters[midx] = cost
                         continue
 
-                # Trap cost if stepping on a trap tile
-                step_trap = self._tile_trap_damage(state, rid, (nx, ny))
-                if step_trap > 0 and not allow_traps:
-                    continue
-                ncost = cost + step_trap
-                if ncost >= state.hp:
-                    continue
-                if nk not in dist or ncost < dist[nk]:
-                    dist[nk] = ncost
-                    heapq.heappush(pq, (ncost, rid, nx, ny))
+                    # Closed door blocks walking into the tile, but is interactable from (x, y)
+                    d_list = door_at.get(nk)
+                    if d_list:
+                        open_blocked = [didx for didx in d_list if didx in closed_doors]
+                        if open_blocked:
+                            for didx in open_blocked:
+                                prev = frontier_doors.get(didx)
+                                if prev is None or cost < prev:
+                                    frontier_doors[didx] = cost
+                            continue
+
+                    # Trap cost if stepping on a trap tile
+                    step_trap = self._tile_trap_damage(state, rid, (nx, ny))
+                    ncost = cost + step_trap
+                    if ncost >= state.hp:
+                        continue
+                    if nk not in dist or ncost < dist[nk]:
+                        dist[nk] = ncost
+                        heapq.heappush(pq, (ncost, rid, nx, ny))
 
         free_items: list[tuple[int, int]] = []
         free_consumables: list[tuple[int, int]] = []
@@ -955,8 +1001,9 @@ class CradleFullSimulator:
                 nxt.monster_hp[midx] = 0
                 self._on_monster_killed(nxt, midx)
             else:
-                # Store base-equivalent HP so effective_monster_hp(nxt, midx) == new_eff_hp
-                nxt.monster_hp[midx] = max(1, new_eff_hp - int(round(m.hp * aura)))
+                # Store base-equivalent HP (may be <= 0 while aura is active) so
+                # effective_monster_hp(nxt, midx) == new_eff_hp down to 1 HP.
+                nxt.monster_hp[midx] = new_eff_hp - int(round(m.hp * aura))
             nxt.steps += 1
             return nxt
 
@@ -1085,22 +1132,18 @@ def _collect_free_non_hp(
     cur = state
     while True:
         reach = sim.compute_reachability(cur, allow_traps=False)
-        picked = False
-        # 1. Free items (keys, seeds, soul solvent)
+        opened_door = False
+        # 1. Batch-collect all free items (keys, seeds, soul solvent) in one pass
         for iidx, tcost in reach["free_items"]:
-            if tcost == 0:
+            if tcost == 0 and iidx in cur.uncollected_items:
                 act = CradleFullAction("collect_item", iidx, note=sim.cmap.items[iidx].name)
                 nxt = sim.apply_action(cur, act, trap_cost=0)
                 if nxt is not None:
                     cur = nxt
                     actions.append(act)
-                    picked = True
-                    break
-        if picked:
-            continue
-        # 2. Free non-HP stat consumables (ATK, DEF, MDEF, SPD, HPMAX, MPMAX, ALL)
+        # 2. Batch-collect all free non-HP/MP stat consumables in one pass
         for cidx, tcost in reach["free_consumables"]:
-            if tcost == 0:
+            if tcost == 0 and cidx in cur.uncollected_consumables:
                 c = sim.cmap.consumables[cidx]
                 if c.ctype != "HP" and c.ctype != "MP":
                     act = CradleFullAction("collect_consumable", cidx, note=f"{c.ctype}+{c.value}")
@@ -1108,21 +1151,16 @@ def _collect_free_non_hp(
                     if nxt is not None:
                         cur = nxt
                         actions.append(act)
-                        picked = True
-                        break
-        if picked:
-            continue
-        # 3. Free zero-key doors (check_item_id == 0)
+        # 3. Free zero-key doors (check_item_id == 0) — opening may reveal new areas
         for didx, tcost in reach["frontier_doors"].items():
-            if tcost == 0 and sim.cmap.doors[didx].check_item_id == 0:
+            if tcost == 0 and didx in cur.closed_doors and sim.cmap.doors[didx].check_item_id == 0:
                 act = CradleFullAction("open_door", didx, note="free_door")
                 nxt = sim.apply_action(cur, act, trap_cost=0)
                 if nxt is not None:
                     cur = nxt
                     actions.append(act)
-                    picked = True
-                    break
-        if not picked:
+                    opened_door = True
+        if not opened_door:
             break
     return cur
 
@@ -1393,52 +1431,65 @@ def solve_cradle_full_map(
         if any(sk == "敲骨吸髓" for sk, _ in m.skills):
             remnant_boss_in_room[m.room_id] = m.idx
 
-    def max_healable_hp(state: CradleFullState, r_info: dict[str, Any]) -> int:
+    def max_healable_hp(
+        state: CradleFullState, r_info: dict[str, Any], *, include_bp: bool = True
+    ) -> int:
         pot_sum = sum(
             cmap.consumables[cidx].value
             for cidx, tcost in r_info["free_consumables"]
             if tcost == 0 and cmap.consumables[cidx].ctype == "HP"
         )
+        if not include_bp:
+            return min(state.max_hp, state.hp + pot_sum)
         bp_total = state.blood_points + (state.blood_point_max if state.has_soul_solvent else 0)
         return min(state.max_hp, state.hp + pot_sum + bp_total * int(0.20 * state.max_hp))
 
     def best_q_fight(
-        state: CradleFullState, midx: int, tcost: int, cap_hp: int, mp_val: float
-    ) -> Optional[tuple[float, int, int, int]]:
+        state: CradleFullState, midx: int, tcost: int, cap_hp: int, mp_val: float, *, can_weiya: bool = False
+    ) -> Optional[tuple[float, int, int, int, bool]]:
         m = cmap.monsters[midx]
         max_q = 0 if "命落终影" in m.trait_names() else min(state.mp // 2, 5)
         best_opt = None
         for q_cnt in range(max_q + 1):
-            st_q = state.clone()
-            ok_q = True
-            q_heal = 0
-            for _ in range(q_cnt):
-                if midx not in st_q.alive_monsters:
-                    break
-                dmg, heal = sim.preview_q_skill(st_q, midx)
-                if dmg <= 0:
-                    ok_q = False
-                    break
-                nxt_q = sim.apply_action(st_q, CradleFullAction("cast_q", midx))
-                if nxt_q is None:
-                    ok_q = False
-                    break
-                q_heal += heal
-                st_q = nxt_q
-            if not ok_q:
-                continue
-            if midx not in st_q.alive_monsters:
-                loss = 0
-            else:
-                loss = sim.preview_battle_loss(st_q, midx)
-                if loss is None:
+            # Test both current HP and (if q_cnt > 0 and below 50% HP and potions allow) pre-healing to >50% for 威压
+            weiya_modes = [False]
+            if q_cnt > 0 and can_weiya and state.hp * 2 <= state.max_hp and cap_hp > state.max_hp // 2:
+                weiya_modes.append(True)
+            for use_weiya in weiya_modes:
+                st_q = state.clone()
+                if use_weiya:
+                    st_q.hp = (st_q.max_hp // 2) + 1
+                ok_q = True
+                q_heal = 0
+                for _ in range(q_cnt):
+                    if midx not in st_q.alive_monsters:
+                        break
+                    dmg, heal = sim.preview_q_skill(st_q, midx)
+                    if dmg <= 0:
+                        ok_q = False
+                        break
+                    nxt_q = sim.apply_action(st_q, CradleFullAction("cast_q", midx))
+                    if nxt_q is None:
+                        ok_q = False
+                        break
+                    q_heal += heal
+                    st_q = nxt_q
+                if not ok_q:
                     continue
-            raw_hp_need = loss + tcost
-            if raw_hp_need >= cap_hp + q_heal:
-                continue
-            eff_cost = (loss + tcost - q_heal) + q_cnt * 2 * mp_val
-            if best_opt is None or eff_cost < best_opt[0]:
-                best_opt = (eff_cost, raw_hp_need, q_cnt, q_heal)
+                if midx not in st_q.alive_monsters:
+                    loss = 0
+                else:
+                    loss = sim.preview_battle_loss(st_q, midx)
+                    if loss is None:
+                        continue
+                raw_hp_need = loss + tcost
+                if use_weiya:
+                    raw_hp_need = max(raw_hp_need, (state.max_hp // 2) + 1)
+                if raw_hp_need >= cap_hp + q_heal:
+                    continue
+                eff_cost = (loss + tcost - q_heal) + q_cnt * 2 * mp_val
+                if best_opt is None or eff_cost < best_opt[0]:
+                    best_opt = (eff_cost, raw_hp_need, q_cnt, q_heal, use_weiya)
         return best_opt
 
     for _ in range(max_iterations):
@@ -1461,10 +1512,28 @@ def solve_cradle_full_map(
         for tp in sim._dynamic_teleports(cur):
             tp_by_src.setdefault((tp.src_room, tp.src_pos[0], tp.src_pos[1]), []).append(tp)
 
-        mp_val = 110.0 * (0.15 if cur.mp >= cur.max_mp - 1 else (0.45 if cur.mp >= 6 else 1.2))
-        cap_hp = max_healable_hp(cur, reach)
+        mp_val = 160.0 * (0.20 if cur.mp >= cur.max_mp - 1 else (0.65 if cur.mp >= 6 else 1.4))
+        cap_hp_no_bp = max_healable_hp(cur, reach, include_bp=False)
+        cap_hp_full = max_healable_hp(cur, reach, include_bp=True)
+        # Conserve blood points & soul solvent until max_hp is grown or no non-BP move exists
+        cap_hp = cap_hp_full if cur.max_hp >= 2400 else cap_hp_no_bp
 
-        # 1. Zero-loss kills (preserve dead-end 0-loss mobs as MP batteries when MP == max_mp)
+        # 1. Zero-loss kills (preserve dead-end 0-loss mobs as MP batteries)
+        has_aura_or_boss_frontier = any(
+            any(sk == "不屈号令" for sk, _ in cmap.monsters[midx].skills)
+            or cmap.monsters[midx].is_boss
+            for midx in reach["frontier_monsters"]
+        )
+        has_cheap_mp_battery = any(
+            (
+                (sim.preview_battle_loss(cur, midx) is not None)
+                and (sim.preview_battle_loss(cur, midx) + tcost <= 180)
+                and not any(sk == "不屈号令" for sk, _ in cmap.monsters[midx].skills)
+                and not cmap.monsters[midx].is_boss
+                and "长河虚像" not in cmap.monsters[midx].trait_names()
+            )
+            for midx, tcost in reach["frontier_monsters"].items()
+        )
         zero_kills: list[tuple[int, int, int]] = []
         for midx, tcost in reach["frontier_monsters"].items():
             m = cmap.monsters[midx]
@@ -1475,15 +1544,19 @@ def solve_cradle_full_map(
                 continue
             loss = sim.preview_battle_loss(cur, midx)
             if loss is not None and loss + tcost == 0:
-                if cur.mp < cur.max_mp:
+                info = _incremental_unlock_preview(
+                    sim, cur, base_visited, rooms_visited, m.room_id, m.pos, tp_by_src, cap_hp, mp_val
+                )
+                has_real_unlock = (
+                    bool(info[0])
+                    or bool(info[2])
+                    or bool(info[3])
+                    or any(cmap.consumables[cidx].ctype != "HP" for cidx, _, _ in info[1])
+                )
+                if has_real_unlock or m.room_id == "Relic_Boss_03":
+                    zero_kills.append((0, midx, tcost))
+                elif has_aura_or_boss_frontier and cur.mp < cur.max_mp - 1:
                     zero_kills.append((1, midx, tcost))
-                else:
-                    info = _incremental_unlock_preview(
-                        sim, cur, base_visited, rooms_visited, m.room_id, m.pos, tp_by_src, cap_hp, mp_val
-                    )
-                    uval = _score_unlock_info(cmap, *info, prog, cur.max_hp)
-                    if uval > 0 or m.room_id == "Relic_Boss_03":
-                        zero_kills.append((0, midx, tcost))
         if zero_kills:
             zero_kills.sort()
             _, midx, tcost = zero_kills[0]
@@ -1495,7 +1568,7 @@ def solve_cradle_full_map(
                 rooms_visited.add(cur.room_id)
                 continue
 
-        # 1.5. Multi-trip Q-chipping on aura holders / bosses (heal above 50% HP for 威压 1.65x ATK if cheap)
+        # 1.5. Prevent MP overflow or chip priority aura-holder/boss once MP is ready
         if cur.mp >= 2:
             chip_targets: list[tuple[int, int]] = []
             for midx in reach["frontier_monsters"]:
@@ -1506,18 +1579,18 @@ def solve_cradle_full_map(
                 if dmg <= 0:
                     continue
                 mloss = sim.preview_battle_loss(cur, midx)
-                is_priority_boss = (
-                    any(sk == "不屈号令" for sk, _ in m.skills)
-                    or m.is_boss
-                    or m.name == "遗骸统领"
-                )
-                if (is_priority_boss and (mloss is None or mloss > 300)) or (
-                    cur.mp >= cur.max_mp - 1
-                    and (mloss is None or mloss > 350)
-                    and "盾牌格挡" not in m.trait_names()
+                if mloss is not None and mloss <= 250:
+                    continue
+                if "盾牌格挡" in m.trait_names():
+                    continue
+                is_aura = any(sk == "不屈号令" for sk, _ in m.skills)
+                is_priority_boss = is_aura or m.is_boss or m.name == "遗骸统领"
+                # Fire on aura/boss whenever MP >= 2 once it's on the frontier
+                if (is_aura and cur.mp >= 2) or (
+                    cur.mp >= cur.max_mp - 1 and is_priority_boss
                 ):
                     prio = (
-                        (20000 if any(sk == "不屈号令" for sk, _ in m.skills) else 0)
+                        (20000 if is_aura else 0)
                         + (15000 if m.is_boss else 0)
                         + (8000 if m.name == "遗骸统领" else 0)
                         + (3000 if mloss is None else min(2500, mloss))
@@ -1527,9 +1600,10 @@ def solve_cradle_full_map(
             if chip_targets:
                 chip_targets.sort(reverse=True)
                 t_midx = chip_targets[0][1]
-                # If below 50% HP and a cheap HP potion is available, trigger 威压 (+40% ATK scaling on Q!)
                 if cur.hp * 2 <= cur.max_hp:
-                    cur = _heal_to_need(sim, cur, actions, (cur.max_hp // 2) + 1, allow_blood_point=False)
+                    t_m = cmap.monsters[t_midx]
+                    allow_bp_q = any(sk == "不屈号令" for sk, _ in t_m.skills) or t_m.is_boss
+                    cur = _heal_to_need(sim, cur, actions, (cur.max_hp // 2) + 1, allow_blood_point=allow_bp_q)
                 act_q = CradleFullAction("cast_q", t_midx, note=f"Q_chip->{cmap.monsters[t_midx].name}")
                 nxt = sim.apply_action(cur, act_q)
                 if nxt is not None:
@@ -1543,32 +1617,71 @@ def solve_cradle_full_map(
             m = cmap.monsters[midx]
             if "长河虚像" in m.trait_names():
                 continue
-            opt = best_q_fight(cur, midx, tcost, cap_hp, mp_val)
+            opt = best_q_fight(cur, midx, tcost, cap_hp, mp_val, can_weiya=(cap_hp_no_bp > cur.max_hp // 2))
             if opt is None:
                 continue
-            eff_cost, raw_hp_need, q_cnt, _ = opt
+            eff_cost, raw_hp_need, q_cnt, _, use_weiya = opt
             info = _incremental_unlock_preview(
                 sim, cur, base_visited, rooms_visited, m.room_id, m.pos, tp_by_src, cap_hp, mp_val
             )
             unlock_val = _score_unlock_info(cmap, *info, prog, cur.max_hp)
             bonus = 0.0
-            if any(sk == "不屈号令" for sk, _ in m.skills):
+            is_this_aura = any(sk == "不屈号令" for sk, _ in m.skills)
+            if is_this_aura:
                 bonus += 3000.0
+                # Don't eat huge melee loss on an aura-holder while cheap MP-battery mobs remain to Q-chip it
+                if raw_hp_need > 600 and has_cheap_mp_battery:
+                    bonus -= 6000.0
+            elif sim.room_aura_hp_bonus(cur, m.room_id) > 0.0 and eff_cost > 300:
+                # Defer high-loss fights against aura-buffed mobs until the aura holder dies
+                bonus -= 1800.0
             if m.room_id == "Relic_Boss_03" and m.boss_phase == 0:
                 bonus += 3500.0
             if m.exp > 0:
                 bonus += 100.0
             if m.is_boss and m.boss_phase in (1, 2):
                 bonus += 2500.0
+                if "命落终影" not in m.trait_names() and raw_hp_need > 700 and has_cheap_mp_battery:
+                    bonus -= 6000.0
             if m.name == "神落戍卫":
                 bonus += 3000.0
             rb = remnant_boss_in_room.get(m.room_id)
-            if m.is_remnant and rb is not None and rb in cur.alive_monsters:
+            is_protected_remnant = m.is_remnant and rb is not None and rb in cur.alive_monsters
+            if is_protected_remnant:
                 bonus -= 7000.0
+            # Preserve dead-end mobs as MP batteries until an aura-holder/boss needs Q-chipping
+            is_dead_end_mob = (
+                not info[0]
+                and not info[2]
+                and not info[3]
+                and not any(cmap.consumables[cidx].ctype != "HP" for cidx, _, _ in info[1])
+                and not m.is_boss
+                and not is_this_aura
+                and m.room_id != "Relic_Boss_03"
+                and m.name != "神落戍卫"
+            )
+            if is_dead_end_mob:
+                hp_behind = sum(
+                    cmap.consumables[cidx].value
+                    for cidx, dd, _ in info[1]
+                    if dd == 0 and cmap.consumables[cidx].ctype == "HP"
+                )
+                if hp_behind > eff_cost + 80 and not is_protected_remnant:
+                    # Net-positive HP potion guard: worth taking when needed
+                    pass
+                elif (
+                    has_aura_or_boss_frontier
+                    and cur.mp < cur.max_mp - 1
+                    and eff_cost <= 300
+                    and not is_protected_remnant
+                ):
+                    bonus += 1500.0
+                else:
+                    bonus -= 8000.0
             net_score = unlock_val + bonus - eff_cost
             if unlock_val > 0 and eff_cost > 0:
                 net_score += min(2800.0, (unlock_val / max(40.0, eff_cost)) * 200.0)
-            candidates.append((net_score, "monster", (midx, q_cnt, raw_hp_need, tcost)))
+            candidates.append((net_score, "monster", (midx, q_cnt, raw_hp_need, tcost, use_weiya)))
 
         for didx, tcost in reach["frontier_doors"].items():
             ok_k, _, _ = sim.can_open_door(cur, didx, use_blood_point=False)
@@ -1586,15 +1699,51 @@ def solve_cradle_full_map(
             )
             if d.check_item_id in (2, 3) and not has_d0 and unlock_val < 500.0:
                 continue
-            kcost = {1: 950.0, 2: 2600.0, 3: 800.0}.get(d.check_item_id, 0.0)
+            kcost = {1: 1600.0, 2: 2600.0, 3: 800.0}.get(d.check_item_id, 0.0)
             if d.check_item_id == 1:
                 yk = cur.keys.get(1, 0)
                 if yk <= 2:
                     kcost *= 1.5
                 elif yk >= 7:
                     kcost *= 0.6
-            elif d.check_item_id == 2 and cur.keys.get(2, 0) <= 1:
-                kcost *= 1.4
+            elif d.check_item_id == 2:
+                if cur.keys.get(2, 0) <= 1:
+                    kcost *= 1.4
+                # Avoid spending a Blue Key when a Yellow/Free door opens the same d=0 pocket
+                # (e.g., symmetric yellow/blue entryways like Relic_04 (10,4) vs (14,4))
+                room = cmap.rooms[d.room_id]
+                p_seen = {d.pos}
+                p_q = deque([d.pos])
+                has_cheaper_entry = False
+                while p_q:
+                    px, py = p_q.popleft()
+                    for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+                        nx, ny = px + dx, py + dy
+                        if (nx, ny) in p_seen or not (0 <= nx < room.width and 0 <= ny < room.height):
+                            continue
+                        if (nx, ny) in room.blocked:
+                            continue
+                        nk = (d.room_id, nx, ny)
+                        if nk in base_visited:
+                            continue
+                        d_other = cmap.door_at.get(nk)
+                        if d_other:
+                            if any(
+                                od in cur.closed_doors and cmap.doors[od].check_item_id < d.check_item_id
+                                for od in d_other
+                            ):
+                                has_cheaper_entry = True
+                                break
+                            continue
+                        midx_o = cmap.monster_at.get(nk)
+                        if midx_o is not None and midx_o in cur.alive_monsters:
+                            continue
+                        p_seen.add((nx, ny))
+                        p_q.append((nx, ny))
+                    if has_cheaper_entry:
+                        break
+                if has_cheaper_entry:
+                    kcost += 15000.0
             candidates.append((unlock_val - kcost - tcost, "door", (didx, tcost)))
 
         candidates.sort(key=lambda x: x[0], reverse=True)
@@ -1613,9 +1762,14 @@ def solve_cradle_full_map(
                     acted = True
                     break
             else:
-                midx, q_cnt, raw_hp_need, tcost = payload
+                midx, q_cnt, raw_hp_need, tcost, use_weiya = payload
+                if use_weiya and cur.hp * 2 <= cur.max_hp:
+                    cur = _heal_to_need(sim, cur, actions, (cur.max_hp // 2) + 1, allow_blood_point=False)
                 if cur.hp <= raw_hp_need:
-                    cur = _heal_to_need(sim, cur, actions, raw_hp_need + 1)
+                    allow_bp_here = cur.max_hp >= 2400 or any(
+                        sk == "不屈号令" for sk, _ in cmap.monsters[midx].skills
+                    ) or cmap.monsters[midx].is_boss
+                    cur = _heal_to_need(sim, cur, actions, raw_hp_need + 1, allow_blood_point=allow_bp_here)
                 st_try = cur.clone()
                 q_acts: list[CradleFullAction] = []
                 for _ in range(q_cnt):
@@ -1646,7 +1800,7 @@ def solve_cradle_full_map(
         if acted:
             continue
 
-        # 3. Stalemate Q-chip fallback
+        # 3. Stalemate Q-chip fallback (heal above 50% HP for 威压 1.65x ATK scaling when possible)
         if cur.mp >= 2:
             chip_targets2 = []
             for midx in reach["frontier_monsters"]:
@@ -1658,6 +1812,7 @@ def solve_cradle_full_map(
                     prio = (
                         (20000 if any(sk == "不屈号令" for sk, _ in m.skills) else 0)
                         + (15000 if m.is_boss else 0)
+                        + (8000 if m.name == "遗骸统领" else 0)
                         + (3000 if m.exp > 0 else 0)
                         + dmg * 5
                     )
@@ -1665,6 +1820,10 @@ def solve_cradle_full_map(
             if chip_targets2:
                 chip_targets2.sort(reverse=True)
                 t_midx = chip_targets2[0][1]
+                if cur.hp * 2 <= cur.max_hp:
+                    t_m = cmap.monsters[t_midx]
+                    allow_bp_q = any(sk == "不屈号令" for sk, _ in t_m.skills) or t_m.is_boss
+                    cur = _heal_to_need(sim, cur, actions, (cur.max_hp // 2) + 1, allow_blood_point=allow_bp_q)
                 act_q = CradleFullAction("cast_q", t_midx, note=f"Q_chip->{cmap.monsters[t_midx].name}")
                 nxt = sim.apply_action(cur, act_q)
                 if nxt is not None:
@@ -1672,13 +1831,55 @@ def solve_cradle_full_map(
                     actions.append(act_q)
                     continue
 
-        # 4. Trap-crossing fallback
+        # 3.5. If no move succeeded with cap_hp_no_bp, retry frontier monsters with blood points allowed
+        if cap_hp < cap_hp_full:
+            bp_cands = []
+            for midx, tcost in reach["frontier_monsters"].items():
+                m = cmap.monsters[midx]
+                if "长河虚像" in m.trait_names():
+                    continue
+                opt = best_q_fight(cur, midx, tcost, cap_hp_full, mp_val)
+                if opt is not None:
+                    bp_cands.append((opt[0], midx, opt[2], opt[1], tcost))
+            if bp_cands:
+                bp_cands.sort(key=lambda x: x[0])
+                _, midx, q_cnt, raw_need, tcost = bp_cands[0]
+                if cur.hp <= raw_need:
+                    cur = _heal_to_need(sim, cur, actions, raw_need + 1, allow_blood_point=True)
+                st_try = cur.clone()
+                q_acts = []
+                for _ in range(q_cnt):
+                    if midx in st_try.alive_monsters and st_try.mp >= 2:
+                        act_q = CradleFullAction("cast_q", midx, note=f"Q->{cmap.monsters[midx].name}")
+                        nxt_q = sim.apply_action(st_try, act_q)
+                        if nxt_q is not None:
+                            st_try = nxt_q
+                            q_acts.append(act_q)
+                if midx not in st_try.alive_monsters:
+                    cur = st_try
+                    actions.extend(q_acts)
+                    rooms_visited.add(cur.room_id)
+                    continue
+                loss_after = sim.preview_battle_loss(st_try, midx)
+                if loss_after is not None and st_try.hp > loss_after + tcost:
+                    cur = st_try
+                    actions.extend(q_acts)
+                    act_f = CradleFullAction("fight", midx, note=cmap.monsters[midx].name)
+                    nxt_f = sim.apply_action(cur, act_f, trap_cost=tcost)
+                    if nxt_f is not None:
+                        cur = nxt_f
+                        actions.append(act_f)
+                        rooms_visited.add(cur.room_id)
+                        continue
+
+        # 4. Trap-crossing fallback (require 2 * tcost HP to ensure we can walk back out!)
         reach_trap = sim.compute_reachability(cur, allow_traps=True)
         trap_acted = False
         for iidx, tcost in sorted(reach_trap["free_items"], key=lambda x: x[1]):
-            if cur.hp <= tcost:
-                cur = _heal_to_need(sim, cur, actions, tcost + 1)
-            if cur.hp > tcost:
+            need_hp = 2 * tcost + 1 if tcost > 0 else 1
+            if cur.hp < need_hp:
+                cur = _heal_to_need(sim, cur, actions, need_hp)
+            if cur.hp >= need_hp:
                 act = CradleFullAction("collect_item", iidx, note=cmap.items[iidx].name)
                 nxt = sim.apply_action(cur, act, trap_cost=tcost)
                 if nxt is not None:
@@ -1690,11 +1891,12 @@ def solve_cradle_full_map(
             continue
         for cidx, tcost in sorted(reach_trap["free_consumables"], key=lambda x: x[1]):
             c = cmap.consumables[cidx]
-            if c.ctype == "HP" and c.value <= tcost:
+            if c.ctype == "HP" and c.value <= 2 * tcost:
                 continue
-            if cur.hp <= tcost:
-                cur = _heal_to_need(sim, cur, actions, tcost + 1)
-            if cur.hp > tcost:
+            need_hp = 2 * tcost + 1 if tcost > 0 else 1
+            if cur.hp < need_hp:
+                cur = _heal_to_need(sim, cur, actions, need_hp)
+            if cur.hp >= need_hp:
                 act = CradleFullAction("collect_consumable", cidx, note=f"{c.ctype}+{c.value}")
                 nxt = sim.apply_action(cur, act, trap_cost=tcost)
                 if nxt is not None:

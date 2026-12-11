@@ -136,11 +136,79 @@ def test_boss_phase3_20_mob_true_damage_execution() -> None:
     assert 3 in s.boss_phases_cleared
 
 
+def test_q_skill_chips_aura_boss_below_aura_bonus() -> None:
+    """Verify Q【血嗜斩】 chips an 【不屈号令】 aura holder all the way from 900 -> 0 (not stuck at 301)."""
+    cmap = load_c1_relic_map()
+    sim = CradleFullSimulator(cmap)
+    s = sim.make_initial_state()
+    s.atk = 29
+    s.max_hp = 2600
+    s.hp = 2000
+    priest_idx = next(m.idx for m in cmap.monsters if m.room_id == "Relic_09" and m.name == "秘法祭司")
+    assert sim.effective_monster_hp(s, priest_idx) == 900
+    # 15 Q casts at 60 dmg each = 900 dmg -> kills 秘法祭司 cleanly and removes the +50% room aura
+    for step in range(15):
+        s.mp = 10
+        nxt = sim.apply_action(s, CradleFullAction("cast_q", priest_idx))
+        assert nxt is not None
+        s = nxt
+        expected = max(0, 900 - (step + 1) * 60)
+        assert sim.effective_monster_hp(s, priest_idx) == expected
+    assert priest_idx not in s.alive_monsters
+    assert sim.room_aura_hp_bonus(s, "Relic_09") == 0.0
+
+
+def test_full_map_topology_reachability_all_objectives() -> None:
+    """Verify all 33 rooms, 214 EXP monsters, 3 ability seeds, and 3 boss phases are reachable."""
+    from scarlet.cradle_full_solver import _collect_free_non_hp
+
+    cmap = load_c1_relic_map()
+    sim = CradleFullSimulator(cmap)
+    st = sim.make_initial_state()
+    st.atk = 300
+    st.defense = 300
+    st.shield = 1000
+    st.hp = 50000
+    st.max_hp = 50000
+    st.keys = {1: 50, 2: 20, 3: 10, 4: 5}
+    acts: list[CradleFullAction] = []
+    for _ in range(1000):
+        st = _collect_free_non_hp(sim, st, acts)
+        if sim.is_victory(st):
+            break
+        reach = sim.compute_reachability(st, allow_traps=True)
+        moved = False
+        for didx, tc in reach["frontier_doors"].items():
+            if sim.can_open_door(st, didx)[0]:
+                nxt = sim.apply_action(st, CradleFullAction("open_door", didx), trap_cost=tc)
+                if nxt is not None:
+                    st = nxt
+                    moved = True
+                    break
+        if moved:
+            continue
+        for midx, tc in reach["frontier_monsters"].items():
+            if "长河虚像" in cmap.monsters[midx].trait_names():
+                continue
+            nxt = sim.apply_action(st, CradleFullAction("fight", midx), trap_cost=tc)
+            if nxt is not None:
+                st = nxt
+                moved = True
+                break
+        if not moved:
+            break
+    assert sim.is_victory(st) is True
+    assert st.exp_monsters_killed == 214
+    assert len(st.ability_seeds) == 3
+    assert sorted(st.boss_phases_cleared) == [1, 2, 3]
+    assert st.boss3_mob_kills == 20
+
+
 def test_solve_cradle_full_map_replay_integrity() -> None:
     res = solve_cradle_full_map(max_iterations=1500)
     assert res.replay_valid is True
     assert res.exp_monsters_total == 214
     assert res.ability_seeds_total == 3
-    assert res.rooms_visited >= 10
-    assert res.exp_monsters_killed >= 40
+    assert res.rooms_visited >= 13
+    assert res.exp_monsters_killed >= 55
     assert len(res.actions) > 0
