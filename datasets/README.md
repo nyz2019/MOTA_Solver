@@ -99,3 +99,7 @@ python3 -B -m mota.datasets fetch-candidates --source classic-50 --offline
 python3 -B -m mota.datasets fetch-candidates --source startower
 python3 -B -m mota.datasets.startower_native
 ```
+
+## 《绯红编年史》独立关卡与图鉴数据库 (`datasets/scarlet/`)
+
+与 `mota/` 主线玩家作品数据集保持隔离，`datasets/scarlet/` 存放《绯红编年史》（Chronicle of Scarlet）全量 44 个战役（含 6 个挑战模式、21 个主线、16 个支线、7 个主城/枢纽，共 766 个房间）及 8 类完整静态图鉴（怪物 842、技能 365、装备 185、天赋 88、道具 138、配方 174+19、商店 18、等级成长 25）。详细目录结构、分类规则与 JSON 字段语义见 [datasets/scarlet/README.md](scarlet/README.md)。

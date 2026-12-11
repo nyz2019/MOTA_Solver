@@ -1,0 +1,27 @@
+{
+  "schema_version": "scarlet.level.v1",
+  "category": "side",
+  "mission_id": 4,
+  "mission_key": "B01_AW",
+  "map_name": "旧·夙愿终偿",
+  "mission_type": 1,
+  "map_type": 1,
+  "min_level": 2,
+  "can_reset": false,
+  "start_map": "B01_AW00",
+  "start_pos": [
+    12,
+    13
+  ],
+  "source_path": "res://Scene/Map/C0-B01",
+  "minimaps_excluded": [],
+  "summary": {
+    "room_count": 0,
+    "total_monsters": 0,
+    "exp_monsters": 0,
+    "unique_enemy_count": 0,
+    "ability_seed_count": 0,
+    "ability_seeds": []
+  },
+  "rooms": {}
+}

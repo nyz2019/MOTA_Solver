@@ -1,0 +1,4558 @@
+{
+  "schema_version": "scarlet.codex.formulas.v1",
+  "source": [
+    "Datatable/Dist/Formula/Formula.gd",
+    "Datatable/Dist/FormulaShop/FormulaShop.gd"
+  ],
+  "formula_count": 174,
+  "formula_shop_count": 19,
+  "formulas": {
+    "1": {
+      "id": 1,
+      "formulaName": "领取：腐朽树枝",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 2,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 2
+      },
+      "isCodex": true
+    },
+    "2": {
+      "id": 2,
+      "formulaName": "领取：锈铁短棍",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 3,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 40
+      },
+      "isCodex": true
+    },
+    "3": {
+      "id": 3,
+      "formulaName": "领取：佣兵双剑",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 4,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 160
+      },
+      "isCodex": true
+    },
+    "4": {
+      "id": 4,
+      "formulaName": "领取：制式铁剑",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 5,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 250
+      },
+      "isCodex": true
+    },
+    "5": {
+      "id": 5,
+      "formulaName": "领取：勇气之剑",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 6,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 350
+      },
+      "isCodex": true
+    },
+    "6": {
+      "id": 6,
+      "formulaName": "领取：骑士阔剑",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 7,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 350
+      },
+      "isCodex": true
+    },
+    "7": {
+      "id": 7,
+      "formulaName": "领取：破碎护石",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 56,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 100
+      },
+      "isCodex": true
+    },
+    "8": {
+      "id": 8,
+      "formulaName": "领取：黄铜项链",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 57,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 100
+      },
+      "isCodex": true
+    },
+    "9": {
+      "id": 9,
+      "formulaName": "领取：生铁护戒",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 58,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 40
+      },
+      "isCodex": true
+    },
+    "10": {
+      "id": 10,
+      "formulaName": "领取：麻布鞋",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 59,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 130
+      },
+      "isCodex": true
+    },
+    "11": {
+      "id": 11,
+      "formulaName": "领取：未琢璞玉",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 60,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 40
+      },
+      "isCodex": true
+    },
+    "12": {
+      "id": 12,
+      "formulaName": "领取：血之碎牙",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 61,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 45
+      },
+      "isCodex": true
+    },
+    "13": {
+      "id": 13,
+      "formulaName": "领取：残破锁钥",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 63,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 60
+      },
+      "isCodex": true
+    },
+    "14": {
+      "id": 14,
+      "formulaName": "领取：血晶粉末",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 64,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 60
+      },
+      "isCodex": true
+    },
+    "15": {
+      "id": 15,
+      "formulaName": "领取：破碎魔珠",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 65,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 65
+      },
+      "isCodex": true
+    },
+    "16": {
+      "id": 16,
+      "formulaName": "锻造：硬质护符",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 66,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            56,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            43,
+            2
+          ]
+        ],
+        "Gold": 780
+      },
+      "isCodex": true
+    },
+    "17": {
+      "id": 17,
+      "formulaName": "锻造：无名项链",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 67,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            57,
+            1
+          ],
+          [
+            58,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            43,
+            2
+          ]
+        ],
+        "Gold": 540
+      },
+      "isCodex": true
+    },
+    "18": {
+      "id": 18,
+      "formulaName": "锻造：钢铁护戒",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 68,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            151,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ]
+        ],
+        "Gold": 680
+      },
+      "isCodex": true
+    },
+    "19": {
+      "id": 19,
+      "formulaName": "锻造：轻灵便鞋",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 69,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            59,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            44,
+            2
+          ]
+        ],
+        "Gold": 1030
+      },
+      "isCodex": true
+    },
+    "20": {
+      "id": 20,
+      "formulaName": "领取：嗜血魔石",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 70,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 600
+      },
+      "isCodex": true
+    },
+    "21": {
+      "id": 21,
+      "formulaName": "锻造：以太魔石",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 71,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            152,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            44,
+            2
+          ]
+        ],
+        "Gold": 180
+      },
+      "isCodex": true
+    },
+    "22": {
+      "id": 22,
+      "formulaName": "锻造：暴乱刻印",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 72,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            61,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ]
+        ],
+        "Gold": 405
+      },
+      "isCodex": true
+    },
+    "23": {
+      "id": 23,
+      "formulaName": "锻造：龙血晶体",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 73,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            152,
+            1
+          ],
+          [
+            61,
+            1
+          ]
+        ],
+        "Gold": 605
+      },
+      "isCodex": true
+    },
+    "24": {
+      "id": 24,
+      "formulaName": "锻造：心晶残液",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 74,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            60,
+            1
+          ],
+          [
+            64,
+            1
+          ]
+        ],
+        "Gold": 600
+      },
+      "isCodex": true
+    },
+    "25": {
+      "id": 25,
+      "formulaName": "锻造：古旧锁钥",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 75,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            63,
+            1
+          ]
+        ],
+        "Gold": 350
+      },
+      "isCodex": true
+    },
+    "26": {
+      "id": 26,
+      "formulaName": "领取：血晶吊坠",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 76,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 400
+      },
+      "isCodex": true
+    },
+    "27": {
+      "id": 27,
+      "formulaName": "锻造：魔珠吊坠",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 77,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            65,
+            1
+          ]
+        ],
+        "Gold": 350
+      },
+      "isCodex": true
+    },
+    "28": {
+      "id": 28,
+      "formulaName": "锻造：玲珑魂水·2级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 91,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            90,
+            1
+          ]
+        ],
+        "Gold": 100
+      },
+      "isCodex": false
+    },
+    "29": {
+      "id": 29,
+      "formulaName": "锻造：玲珑魂水·3级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 92,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            91,
+            1
+          ]
+        ],
+        "Gold": 250
+      },
+      "isCodex": false
+    },
+    "30": {
+      "id": 30,
+      "formulaName": "锻造：玲珑魂水·4级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 93,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            92,
+            1
+          ]
+        ],
+        "Gold": 400
+      },
+      "isCodex": false
+    },
+    "31": {
+      "id": 31,
+      "formulaName": "锻造：玲珑魂水·5级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 94,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            93,
+            1
+          ]
+        ],
+        "Gold": 700
+      },
+      "isCodex": false
+    },
+    "32": {
+      "id": 32,
+      "formulaName": "锻造：玲珑魂水·6级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 95,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            94,
+            1
+          ]
+        ],
+        "Gold": 1000
+      },
+      "isCodex": false
+    },
+    "33": {
+      "id": 33,
+      "formulaName": "锻造：玲珑魂水·7级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 96,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            95,
+            1
+          ]
+        ],
+        "Gold": 2000
+      },
+      "isCodex": false
+    },
+    "34": {
+      "id": 34,
+      "formulaName": "锻造：玲珑魂水·8级",
+      "formulaChapter": 1,
+      "formulaType": 1,
+      "finishedProductId": 97,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            96,
+            1
+          ]
+        ],
+        "Gold": 4000
+      },
+      "isCodex": false
+    },
+    "35": {
+      "id": 35,
+      "formulaName": "领取：平凡契约",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 62,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 500
+      },
+      "isCodex": true
+    },
+    "36": {
+      "id": 36,
+      "formulaName": "领取：便携圆盾",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 151,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 70
+      },
+      "isCodex": true
+    },
+    "37": {
+      "id": 37,
+      "formulaName": "领取：铜制护戒",
+      "formulaChapter": 1,
+      "formulaType": 2,
+      "finishedProductId": 152,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 50
+      },
+      "isCodex": true
+    },
+    "38": {
+      "id": 38,
+      "formulaName": "锻造：夜焰",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 8,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            5,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 1850
+      },
+      "isCodex": true
+    },
+    "39": {
+      "id": 39,
+      "formulaName": "锻造：恨火/悲怮",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 16,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            4,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 1940
+      },
+      "isCodex": true
+    },
+    "40": {
+      "id": 40,
+      "formulaName": "锻造：帝陨",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 24,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            2,
+            5
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 2090
+      },
+      "isCodex": true
+    },
+    "41": {
+      "id": 41,
+      "formulaName": "锻造：微光月影",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 32,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            6,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 1750
+      },
+      "isCodex": true
+    },
+    "42": {
+      "id": 42,
+      "formulaName": "锻造：四元理论",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 40,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            3,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 2060
+      },
+      "isCodex": true
+    },
+    "43": {
+      "id": 43,
+      "formulaName": "锻造：失心重剑",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 48,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            7,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 1750
+      },
+      "isCodex": true
+    },
+    "44": {
+      "id": 44,
+      "formulaName": "锻造：镰刃",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 153,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            2
+          ]
+        ],
+        "Gold": 2100
+      },
+      "isCodex": true
+    },
+    "45": {
+      "id": 45,
+      "formulaName": "锻造：赤红怒号",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 9,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            8,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "46": {
+      "id": 46,
+      "formulaName": "锻造：断音/灭韵",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 17,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            16,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "47": {
+      "id": 47,
+      "formulaName": "锻造：暴君",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 25,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            24,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "48": {
+      "id": 48,
+      "formulaName": "锻造：黑夜魔刃",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 33,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            32,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "49": {
+      "id": 49,
+      "formulaName": "锻造：未终之愿",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 41,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            40,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "50": {
+      "id": 50,
+      "formulaName": "锻造：亵渎",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 49,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            48,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "51": {
+      "id": 51,
+      "formulaName": "锻造：收割",
+      "formulaChapter": 3,
+      "formulaType": 2,
+      "finishedProductId": 154,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            153,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "52": {
+      "id": 52,
+      "formulaName": "领取：卫宿印章",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 155,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 650
+      },
+      "isCodex": true
+    },
+    "53": {
+      "id": 53,
+      "formulaName": "锻造：护佑之戒",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 156,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            2
+          ],
+          [
+            44,
+            1
+          ]
+        ],
+        "Gold": 1480
+      },
+      "isCodex": true
+    },
+    "54": {
+      "id": 54,
+      "formulaName": "领取：涌动之水",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 157,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 600
+      },
+      "isCodex": true
+    },
+    "55": {
+      "id": 55,
+      "formulaName": "锻造：发掘者",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 158,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ],
+        "Gold": 1400
+      },
+      "isCodex": true
+    },
+    "56": {
+      "id": 56,
+      "formulaName": "锻造：施法者长靴",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 159,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            59,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            44,
+            2
+          ],
+          [
+            43,
+            1
+          ],
+          [
+            35,
+            1
+          ]
+        ],
+        "Gold": 1095
+      },
+      "isCodex": true
+    },
+    "57": {
+      "id": 57,
+      "formulaName": "锻造：守望",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 160,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            2
+          ],
+          [
+            44,
+            1
+          ]
+        ],
+        "Gold": 1530
+      },
+      "isCodex": true
+    },
+    "58": {
+      "id": 58,
+      "formulaName": "锻造：协力手套",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 161,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            35,
+            1
+          ]
+        ],
+        "Gold": 1675
+      },
+      "isCodex": true
+    },
+    "59": {
+      "id": 59,
+      "formulaName": "锻造：集血之瓶",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 162,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            44,
+            2
+          ]
+        ],
+        "Gold": 1450
+      },
+      "isCodex": true
+    },
+    "60": {
+      "id": 60,
+      "formulaName": "领取：暗刃",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 163,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 2000
+      },
+      "isCodex": true
+    },
+    "61": {
+      "id": 61,
+      "formulaName": "锻造：鲜血石板",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 164,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            1
+          ],
+          [
+            44,
+            2
+          ]
+        ],
+        "Gold": 1610
+      },
+      "isCodex": true
+    },
+    "62": {
+      "id": 62,
+      "formulaName": "锻造：斗争契约",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 78,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 2500
+      },
+      "isCodex": true
+    },
+    "63": {
+      "id": 63,
+      "formulaName": "兑换重铸：夜焰",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 8,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            153,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "64": {
+      "id": 64,
+      "formulaName": "兑换重铸：恨火/悲怮",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 16,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            8,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "65": {
+      "id": 65,
+      "formulaName": "兑换重铸：帝陨",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 24,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            16,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "66": {
+      "id": 66,
+      "formulaName": "兑换重铸：微光月影",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 32,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            24,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "67": {
+      "id": 67,
+      "formulaName": "兑换重铸：四元理论",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 40,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            32,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "68": {
+      "id": 68,
+      "formulaName": "兑换重铸：失心重剑",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 48,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            40,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "69": {
+      "id": 69,
+      "formulaName": "兑换重铸：镰刃",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 153,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            48,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "70": {
+      "id": 70,
+      "formulaName": "兑换重铸：赤红怒号",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 9,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            154,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "71": {
+      "id": 71,
+      "formulaName": "兑换重铸：断音/灭韵",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 17,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            9,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "72": {
+      "id": 72,
+      "formulaName": "兑换重铸：暴君",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 25,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            17,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "73": {
+      "id": 73,
+      "formulaName": "兑换重铸：黑夜魔刃",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 33,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            25,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "74": {
+      "id": 74,
+      "formulaName": "兑换重铸：未终之愿",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 41,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            33,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "75": {
+      "id": 75,
+      "formulaName": "兑换重铸：亵渎",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 49,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            41,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "76": {
+      "id": 76,
+      "formulaName": "兑换重铸：收割",
+      "formulaChapter": 3,
+      "formulaType": 3,
+      "finishedProductId": 154,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            49,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "77": {
+      "id": 77,
+      "formulaName": "素材重铸：青铜锭",
+      "formulaChapter": 3,
+      "formulaType": 1,
+      "finishedProductId": 36,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            35,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "78": {
+      "id": 78,
+      "formulaName": "素材重铸：星夜花",
+      "formulaChapter": 3,
+      "formulaType": 1,
+      "finishedProductId": 44,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            43,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "79": {
+      "id": 79,
+      "formulaName": "锻造：魔核之心",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 96,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            77,
+            1
+          ]
+        ],
+        "Gold": 1985
+      },
+      "isCodex": true
+    },
+    "80": {
+      "id": 80,
+      "formulaName": "锻造：钥匙盒",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 94,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            75,
+            1
+          ]
+        ],
+        "Gold": 1190
+      },
+      "isCodex": true
+    },
+    "81": {
+      "id": 81,
+      "formulaName": "锻造：热血魔戒",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 95,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            76,
+            1
+          ]
+        ],
+        "Gold": 1200
+      },
+      "isCodex": true
+    },
+    "82": {
+      "id": 82,
+      "formulaName": "锻造：吸血鬼乳牙",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 81,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            70,
+            1
+          ],
+          [
+            72,
+            1
+          ],
+          [
+            74,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            1
+          ],
+          [
+            110,
+            1
+          ]
+        ],
+        "Gold": 2000
+      },
+      "isCodex": true
+    },
+    "83": {
+      "id": 83,
+      "formulaName": "锻造：真红之核",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 97,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            162,
+            1
+          ],
+          [
+            74,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            1
+          ],
+          [
+            45,
+            1
+          ]
+        ],
+        "Gold": 2920
+      },
+      "isCodex": true
+    },
+    "84": {
+      "id": 84,
+      "formulaName": "锻造：谢幕曲",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 91,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            71,
+            1
+          ],
+          [
+            73,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            45,
+            2
+          ],
+          [
+            111,
+            1
+          ]
+        ],
+        "Gold": 2750
+      },
+      "isCodex": true
+    },
+    "85": {
+      "id": 85,
+      "formulaName": "锻造：月之坠饰",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 85,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            170,
+            1
+          ],
+          [
+            73,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            45,
+            2
+          ],
+          [
+            112,
+            1
+          ]
+        ],
+        "Gold": 970
+      },
+      "isCodex": true
+    },
+    "86": {
+      "id": 86,
+      "formulaName": "锻造：钢之心",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 88,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            68,
+            1
+          ],
+          [
+            160,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            2
+          ]
+        ],
+        "Gold": 2550
+      },
+      "isCodex": true
+    },
+    "87": {
+      "id": 87,
+      "formulaName": "锻造：幻惑之眼",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 165,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            72,
+            1
+          ],
+          [
+            73,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            2
+          ],
+          [
+            45,
+            2
+          ],
+          [
+            113,
+            1
+          ]
+        ],
+        "Gold": 2420
+      },
+      "isCodex": true
+    },
+    "88": {
+      "id": 88,
+      "formulaName": "锻造：纹石",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 92,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            72,
+            1
+          ],
+          [
+            74,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            4
+          ],
+          [
+            114,
+            1
+          ]
+        ],
+        "Gold": 2200
+      },
+      "isCodex": true
+    },
+    "89": {
+      "id": 89,
+      "formulaName": "锻造：真红坠饰",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 166,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            164,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            2
+          ],
+          [
+            45,
+            2
+          ]
+        ],
+        "Gold": 2920
+      },
+      "isCodex": true
+    },
+    "90": {
+      "id": 90,
+      "formulaName": "锻造：晨曦魔咒",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 86,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            163,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            2
+          ],
+          [
+            45,
+            2
+          ]
+        ],
+        "Gold": 2920
+      },
+      "isCodex": true
+    },
+    "91": {
+      "id": 91,
+      "formulaName": "锻造：血夜短刃",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 93,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            73,
+            1
+          ],
+          [
+            74,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            4
+          ],
+          [
+            115,
+            1
+          ]
+        ],
+        "Gold": 2400
+      },
+      "isCodex": true
+    },
+    "92": {
+      "id": 92,
+      "formulaName": "锻造：嗜能护盾",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 87,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            67,
+            1
+          ],
+          [
+            68,
+            1
+          ],
+          [
+            155,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            1
+          ],
+          [
+            45,
+            1
+          ]
+        ],
+        "Gold": 3110
+      },
+      "isCodex": true
+    },
+    "93": {
+      "id": 93,
+      "formulaName": "锻造：影环",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 167,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            156,
+            1
+          ],
+          [
+            71,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            1
+          ],
+          [
+            45,
+            1
+          ],
+          [
+            116,
+            1
+          ]
+        ],
+        "Gold": 1440
+      },
+      "isCodex": true
+    },
+    "94": {
+      "id": 94,
+      "formulaName": "锻造：神月镜盾",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 89,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            67,
+            1
+          ],
+          [
+            68,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            37,
+            4
+          ],
+          [
+            117,
+            1
+          ]
+        ],
+        "Gold": 1600
+      },
+      "isCodex": true
+    },
+    "95": {
+      "id": 95,
+      "formulaName": "锻造：红月密卷",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 98,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            45,
+            2
+          ],
+          [
+            118,
+            1
+          ]
+        ],
+        "Gold": 1520
+      },
+      "isCodex": true
+    },
+    "96": {
+      "id": 96,
+      "formulaName": "领取：红血魔药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 100,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 6000
+      },
+      "isCodex": true
+    },
+    "97": {
+      "id": 97,
+      "formulaName": "领取：红莲魔药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 101,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 6000
+      },
+      "isCodex": true
+    },
+    "98": {
+      "id": 98,
+      "formulaName": "领取：赤影魔药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 102,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 6000
+      },
+      "isCodex": true
+    },
+    "99": {
+      "id": 99,
+      "formulaName": "领取：群星魔药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 103,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 6000
+      },
+      "isCodex": true
+    },
+    "100": {
+      "id": 100,
+      "formulaName": "领取：以太魔药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 104,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 6000
+      },
+      "isCodex": true
+    },
+    "101": {
+      "id": 101,
+      "formulaName": "领取：月影魔药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 105,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 6000
+      },
+      "isCodex": true
+    },
+    "102": {
+      "id": 102,
+      "formulaName": "锻造：赫尔墨斯之靴",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 83,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            69,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            45,
+            5
+          ],
+          [
+            119,
+            1
+          ]
+        ]
+      },
+      "isCodex": true
+    },
+    "103": {
+      "id": 103,
+      "formulaName": "锻造：影袭",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 168,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            159,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            45,
+            5
+          ],
+          [
+            120,
+            1
+          ]
+        ]
+      },
+      "isCodex": true
+    },
+    "104": {
+      "id": 104,
+      "formulaName": "锻造：晦明阵眼石·阴",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 79,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            37,
+            1
+          ]
+        ],
+        "Gold": 1450
+      },
+      "isCodex": true
+    },
+    "105": {
+      "id": 105,
+      "formulaName": "锻造：晦明阵眼石·阳",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 80,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            37,
+            1
+          ]
+        ],
+        "Gold": 1450
+      },
+      "isCodex": true
+    },
+    "106": {
+      "id": 106,
+      "formulaName": "领取：使魔·伊壁鸠鲁",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 82,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 4500
+      },
+      "isCodex": true
+    },
+    "107": {
+      "id": 107,
+      "formulaName": "锻造：四液补药",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 84,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            74,
+            1
+          ],
+          [
+            157,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ]
+        ],
+        "Gold": 2700
+      },
+      "isCodex": true
+    },
+    "108": {
+      "id": 108,
+      "formulaName": "领取：血族悬赏令",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 99,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "109": {
+      "id": 109,
+      "formulaName": "锻造：芒硝护手",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 169,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            161,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            45,
+            2
+          ],
+          [
+            37,
+            2
+          ],
+          [
+            122,
+            1
+          ]
+        ]
+      },
+      "isCodex": true
+    },
+    "110": {
+      "id": 110,
+      "formulaName": "领取：星之符文",
+      "formulaChapter": 2,
+      "formulaType": 2,
+      "finishedProductId": 170,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Gold": 1850
+      },
+      "isCodex": true
+    },
+    "111": {
+      "id": 111,
+      "formulaName": "兑换重铸：红血魔药",
+      "formulaChapter": 4,
+      "formulaType": 3,
+      "finishedProductId": 100,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            105,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "112": {
+      "id": 112,
+      "formulaName": "兑换重铸：红莲魔药",
+      "formulaChapter": 4,
+      "formulaType": 3,
+      "finishedProductId": 101,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            100,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "113": {
+      "id": 113,
+      "formulaName": "兑换重铸：赤影魔药",
+      "formulaChapter": 4,
+      "formulaType": 3,
+      "finishedProductId": 102,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            101,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "114": {
+      "id": 114,
+      "formulaName": "兑换重铸：群星魔药",
+      "formulaChapter": 4,
+      "formulaType": 3,
+      "finishedProductId": 103,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            102,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "115": {
+      "id": 115,
+      "formulaName": "兑换重铸：以太魔药",
+      "formulaChapter": 4,
+      "formulaType": 3,
+      "finishedProductId": 104,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            103,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "116": {
+      "id": 116,
+      "formulaName": "兑换重铸：月影魔药",
+      "formulaChapter": 4,
+      "formulaType": 3,
+      "finishedProductId": 105,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            104,
+            1
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "117": {
+      "id": 117,
+      "formulaName": "素材重铸：生铁锭",
+      "formulaChapter": 4,
+      "formulaType": 1,
+      "finishedProductId": 37,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            36,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "118": {
+      "id": 118,
+      "formulaName": "素材重铸：铸铁锭",
+      "formulaChapter": 4,
+      "formulaType": 1,
+      "finishedProductId": 38,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            37,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "119": {
+      "id": 119,
+      "formulaName": "素材重铸：三心兰",
+      "formulaChapter": 4,
+      "formulaType": 1,
+      "finishedProductId": 45,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            44,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "120": {
+      "id": 120,
+      "formulaName": "素材重铸：火凌霄",
+      "formulaChapter": 4,
+      "formulaType": 1,
+      "finishedProductId": 46,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            45,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "121": {
+      "id": 121,
+      "formulaName": "锻造：晦明阵眼石·全",
+      "formulaChapter": 4,
+      "formulaType": 2,
+      "finishedProductId": 171,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            79,
+            1
+          ],
+          [
+            80,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            54,
+            1
+          ],
+          [
+            121,
+            1
+          ]
+        ]
+      },
+      "isCodex": true
+    },
+    "122": {
+      "id": 122,
+      "formulaName": "锻造：血色新月",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 10,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            9,
+            1
+          ],
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            1
+          ]
+        ],
+        "Gold": 8920
+      },
+      "isCodex": true
+    },
+    "123": {
+      "id": 123,
+      "formulaName": "锻造：渎神/罚罪",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 18,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            17,
+            1
+          ],
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            1
+          ]
+        ],
+        "Gold": 8920
+      },
+      "isCodex": true
+    },
+    "124": {
+      "id": 124,
+      "formulaName": "锻造：死神低语",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 26,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            25,
+            1
+          ],
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            1
+          ]
+        ],
+        "Gold": 8920
+      },
+      "isCodex": true
+    },
+    "125": {
+      "id": 125,
+      "formulaName": "锻造：暗黑裂断",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 34,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            33,
+            1
+          ],
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            1
+          ]
+        ],
+        "Gold": 8920
+      },
+      "isCodex": true
+    },
+    "126": {
+      "id": 126,
+      "formulaName": "锻造：银河天光",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 42,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            41,
+            1
+          ],
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            1
+          ]
+        ],
+        "Gold": 8920
+      },
+      "isCodex": true
+    },
+    "127": {
+      "id": 127,
+      "formulaName": "锻造：残夜灾星",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 50,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            49,
+            1
+          ],
+          [
+            66,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            1
+          ]
+        ],
+        "Gold": 8920
+      },
+      "isCodex": true
+    },
+    "128": {
+      "id": 128,
+      "formulaName": "锻造：孽罪根除",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 11,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            10,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            2
+          ]
+        ],
+        "Gold": 11340
+      },
+      "isCodex": true
+    },
+    "129": {
+      "id": 129,
+      "formulaName": "锻造：公理/悖论",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 19,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            18,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            2
+          ]
+        ],
+        "Gold": 11340
+      },
+      "isCodex": true
+    },
+    "130": {
+      "id": 130,
+      "formulaName": "锻造：血腥创痕",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 27,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            26,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            2
+          ]
+        ],
+        "Gold": 11340
+      },
+      "isCodex": true
+    },
+    "131": {
+      "id": 131,
+      "formulaName": "锻造：真理魔剑",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 35,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            34,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            2
+          ]
+        ],
+        "Gold": 11340
+      },
+      "isCodex": true
+    },
+    "132": {
+      "id": 132,
+      "formulaName": "锻造：座头鲸",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 43,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            42,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            2
+          ]
+        ],
+        "Gold": 11340
+      },
+      "isCodex": true
+    },
+    "133": {
+      "id": 133,
+      "formulaName": "锻造：生于哀伤",
+      "formulaChapter": 5,
+      "formulaType": 2,
+      "finishedProductId": 51,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            50,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            51,
+            1
+          ],
+          [
+            38,
+            2
+          ],
+          [
+            46,
+            2
+          ]
+        ],
+        "Gold": 11340
+      },
+      "isCodex": true
+    },
+    "134": {
+      "id": 134,
+      "formulaName": "锻造：恶念护符",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 106,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            98,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            2
+          ]
+        ],
+        "Gold": 9080
+      },
+      "isCodex": true
+    },
+    "135": {
+      "id": 135,
+      "formulaName": "锻造：滴泪之赎",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 107,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            89,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 8600
+      },
+      "isCodex": true
+    },
+    "136": {
+      "id": 136,
+      "formulaName": "锻造：山铜固片",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 108,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            169,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 8600
+      },
+      "isCodex": true
+    },
+    "137": {
+      "id": 137,
+      "formulaName": "锻造：晶冠",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 109,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            171,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ],
+          [
+            42,
+            1
+          ]
+        ],
+        "Gold": 3600
+      },
+      "isCodex": true
+    },
+    "138": {
+      "id": 138,
+      "formulaName": "锻造：祭献之颅",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 110,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            82,
+            1
+          ],
+          [
+            84,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            1
+          ],
+          [
+            47,
+            1
+          ]
+        ],
+        "Gold": 6340
+      },
+      "isCodex": true
+    },
+    "139": {
+      "id": 139,
+      "formulaName": "锻造：深渊曼德拉",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 116,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            81,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            1
+          ],
+          [
+            50,
+            1
+          ]
+        ],
+        "Gold": 6040
+      },
+      "isCodex": true
+    },
+    "140": {
+      "id": 140,
+      "formulaName": "锻造：月见秘药",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 117,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            166,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            2
+          ]
+        ],
+        "Gold": 9080
+      },
+      "isCodex": true
+    },
+    "141": {
+      "id": 141,
+      "formulaName": "锻造：晶中之眼",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 118,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            86,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 8600
+      },
+      "isCodex": true
+    },
+    "142": {
+      "id": 142,
+      "formulaName": "锻造：灰烬卢恩",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 119,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            85,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 8600
+      },
+      "isCodex": true
+    },
+    "143": {
+      "id": 143,
+      "formulaName": "锻造：无光之盾",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 120,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            87,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            1
+          ],
+          [
+            128,
+            1
+          ]
+        ],
+        "Gold": 3800
+      },
+      "isCodex": true
+    },
+    "144": {
+      "id": 144,
+      "formulaName": "锻造：血之契约",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 121,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            93,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            1
+          ],
+          [
+            129,
+            1
+          ]
+        ],
+        "Gold": 4040
+      },
+      "isCodex": true
+    },
+    "145": {
+      "id": 145,
+      "formulaName": "锻造：秘血之核",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 122,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            97,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ],
+          [
+            130,
+            1
+          ]
+        ],
+        "Gold": 4600
+      },
+      "isCodex": true
+    },
+    "146": {
+      "id": 146,
+      "formulaName": "锻造：狮心",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 123,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            88,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 8600
+      },
+      "isCodex": true
+    },
+    "147": {
+      "id": 147,
+      "formulaName": "锻造：原初宝玉",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 125,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            91,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            2
+          ]
+        ],
+        "Gold": 9080
+      },
+      "isCodex": true
+    },
+    "148": {
+      "id": 148,
+      "formulaName": "锻造：暗影魔珠",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 127,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            167,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            1
+          ],
+          [
+            131,
+            1
+          ]
+        ],
+        "Gold": 3800
+      },
+      "isCodex": true
+    },
+    "149": {
+      "id": 149,
+      "formulaName": "锻造：轮回邪咒",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 134,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            92,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            2
+          ],
+          [
+            132,
+            1
+          ]
+        ],
+        "Gold": 3080
+      },
+      "isCodex": true
+    },
+    "150": {
+      "id": 150,
+      "formulaName": "锻造：恶浊纹章",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 135,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            165,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 8600
+      },
+      "isCodex": true
+    },
+    "151": {
+      "id": 151,
+      "formulaName": "锻造：逆王恶血",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 172,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            100,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            5
+          ]
+        ],
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "152": {
+      "id": 152,
+      "formulaName": "锻造：至死方休",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 173,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            101,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            5
+          ]
+        ],
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "153": {
+      "id": 153,
+      "formulaName": "锻造：猩红佳酿",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 174,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            102,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            5
+          ]
+        ],
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "154": {
+      "id": 154,
+      "formulaName": "锻造：星河坠瀑",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 175,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            103,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            5
+          ]
+        ],
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "155": {
+      "id": 155,
+      "formulaName": "锻造：深渊黑潮",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 176,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            104,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            5
+          ]
+        ],
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "156": {
+      "id": 156,
+      "formulaName": "锻造：氤氲月雨",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 177,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            105,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            39,
+            5
+          ]
+        ],
+        "Gold": 5000
+      },
+      "isCodex": true
+    },
+    "157": {
+      "id": 157,
+      "formulaName": "锻造：踏暗者",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 130,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            168,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            2
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 7180
+      },
+      "isCodex": true
+    },
+    "158": {
+      "id": 158,
+      "formulaName": "锻造：逐光者",
+      "formulaChapter": 6,
+      "formulaType": 2,
+      "finishedProductId": 131,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            83,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            55,
+            1
+          ],
+          [
+            47,
+            2
+          ],
+          [
+            39,
+            2
+          ]
+        ],
+        "Gold": 7180
+      },
+      "isCodex": true
+    },
+    "159": {
+      "id": 159,
+      "formulaName": "素材重铸：精钢锭",
+      "formulaChapter": 6,
+      "formulaType": 1,
+      "finishedProductId": 39,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            38,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "160": {
+      "id": 160,
+      "formulaName": "素材重铸：湛世幽兰",
+      "formulaChapter": 6,
+      "formulaType": 1,
+      "finishedProductId": 47,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            46,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "161": {
+      "id": 161,
+      "formulaName": "素材重铸：稀土合金锭",
+      "formulaChapter": 7,
+      "formulaType": 1,
+      "finishedProductId": 40,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            39,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "162": {
+      "id": 162,
+      "formulaName": "素材重铸：满月蔷薇",
+      "formulaChapter": 7,
+      "formulaType": 1,
+      "finishedProductId": 48,
+      "finishedProductType": 0,
+      "formulaMaterials": {
+        "Items": [
+          [
+            47,
+            2
+          ]
+        ]
+      },
+      "isCodex": false
+    },
+    "163": {
+      "id": 163,
+      "formulaName": "锻造：杜兰达尔",
+      "formulaChapter": 7,
+      "formulaType": 2,
+      "finishedProductId": 12,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            11,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            52,
+            1
+          ],
+          [
+            40,
+            2
+          ],
+          [
+            48,
+            2
+          ]
+        ],
+        "Gold": 7360
+      },
+      "isCodex": true
+    },
+    "164": {
+      "id": 164,
+      "formulaName": "锻造：赫伦汀/纳格林",
+      "formulaChapter": 7,
+      "formulaType": 2,
+      "finishedProductId": 20,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            19,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            52,
+            1
+          ],
+          [
+            40,
+            2
+          ],
+          [
+            48,
+            2
+          ]
+        ],
+        "Gold": 7360
+      },
+      "isCodex": true
+    },
+    "165": {
+      "id": 165,
+      "formulaName": "锻造：阿佐特",
+      "formulaChapter": 7,
+      "formulaType": 2,
+      "finishedProductId": 28,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            27,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            52,
+            1
+          ],
+          [
+            40,
+            2
+          ],
+          [
+            48,
+            2
+          ]
+        ],
+        "Gold": 7360
+      },
+      "isCodex": true
+    },
+    "166": {
+      "id": 166,
+      "formulaName": "锻造：格拉默",
+      "formulaChapter": 7,
+      "formulaType": 2,
+      "finishedProductId": 36,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            35,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            52,
+            1
+          ],
+          [
+            40,
+            2
+          ],
+          [
+            48,
+            2
+          ]
+        ],
+        "Gold": 7360
+      },
+      "isCodex": true
+    },
+    "167": {
+      "id": 167,
+      "formulaName": "锻造：西格纳斯",
+      "formulaChapter": 7,
+      "formulaType": 2,
+      "finishedProductId": 44,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            43,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            52,
+            1
+          ],
+          [
+            40,
+            2
+          ],
+          [
+            48,
+            2
+          ]
+        ],
+        "Gold": 7360
+      },
+      "isCodex": true
+    },
+    "168": {
+      "id": 168,
+      "formulaName": "锻造：卡拉德波加",
+      "formulaChapter": 7,
+      "formulaType": 2,
+      "finishedProductId": 52,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            51,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            52,
+            1
+          ],
+          [
+            40,
+            2
+          ],
+          [
+            48,
+            2
+          ]
+        ],
+        "Gold": 7360
+      },
+      "isCodex": true
+    },
+    "169": {
+      "id": 169,
+      "formulaName": "锻造：诸神黄昏",
+      "formulaChapter": 8,
+      "formulaType": 2,
+      "finishedProductId": 15,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            12,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            53,
+            1
+          ],
+          [
+            56,
+            1
+          ],
+          [
+            41,
+            1
+          ],
+          [
+            49,
+            1
+          ]
+        ],
+        "Gold": 10500
+      },
+      "isCodex": true
+    },
+    "170": {
+      "id": 170,
+      "formulaName": "锻造：创生/毁灭",
+      "formulaChapter": 8,
+      "formulaType": 2,
+      "finishedProductId": 23,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            20,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            53,
+            1
+          ],
+          [
+            56,
+            1
+          ],
+          [
+            41,
+            1
+          ],
+          [
+            49,
+            1
+          ]
+        ],
+        "Gold": 10500
+      },
+      "isCodex": true
+    },
+    "171": {
+      "id": 171,
+      "formulaName": "锻造：湮灭",
+      "formulaChapter": 8,
+      "formulaType": 2,
+      "finishedProductId": 31,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            28,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            53,
+            1
+          ],
+          [
+            56,
+            1
+          ],
+          [
+            41,
+            1
+          ],
+          [
+            49,
+            1
+          ]
+        ],
+        "Gold": 10500
+      },
+      "isCodex": true
+    },
+    "172": {
+      "id": 172,
+      "formulaName": "锻造：提尔锋",
+      "formulaChapter": 8,
+      "formulaType": 2,
+      "finishedProductId": 38,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            36,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            53,
+            1
+          ],
+          [
+            56,
+            1
+          ],
+          [
+            41,
+            1
+          ],
+          [
+            49,
+            1
+          ]
+        ],
+        "Gold": 10500
+      },
+      "isCodex": true
+    },
+    "173": {
+      "id": 173,
+      "formulaName": "锻造：奇点",
+      "formulaChapter": 8,
+      "formulaType": 2,
+      "finishedProductId": 47,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            44,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            53,
+            1
+          ],
+          [
+            56,
+            1
+          ],
+          [
+            41,
+            1
+          ],
+          [
+            49,
+            1
+          ]
+        ],
+        "Gold": 10500
+      },
+      "isCodex": true
+    },
+    "174": {
+      "id": 174,
+      "formulaName": "锻造：永劫轮回",
+      "formulaChapter": 8,
+      "formulaType": 2,
+      "finishedProductId": 55,
+      "finishedProductType": 1,
+      "formulaMaterials": {
+        "Equips": [
+          [
+            52,
+            1
+          ]
+        ],
+        "Items": [
+          [
+            53,
+            1
+          ],
+          [
+            56,
+            1
+          ],
+          [
+            41,
+            1
+          ],
+          [
+            49,
+            1
+          ]
+        ],
+        "Gold": 10500
+      },
+      "isCodex": true
+    }
+  },
+  "formula_shops": {
+    "1": {
+      "id": 1,
+      "formulaShopName": "锻造商店1号",
+      "formulaList": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        35,
+        36,
+        37
+      ]
+    },
+    "2": {
+      "id": 2,
+      "formulaShopName": "锻造商店2号",
+      "formulaList": [
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34
+      ]
+    },
+    "3": {
+      "id": 3,
+      "formulaShopName": "锻造商店3号",
+      "formulaList": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        110
+      ]
+    },
+    "4": {
+      "id": 4,
+      "formulaShopName": "锻造商店4号",
+      "formulaList": [
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51
+      ]
+    },
+    "5": {
+      "id": 5,
+      "formulaShopName": "锻造商店5号（重铸）",
+      "formulaList": [
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69,
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76
+      ]
+    },
+    "6": {
+      "id": 6,
+      "formulaShopName": "锻造商店6号（素材）",
+      "formulaList": [
+        77,
+        78
+      ]
+    },
+    "7": {
+      "id": 7,
+      "formulaShopName": "锻造商店7号（3级饰品无魔药）",
+      "formulaList": [
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        121
+      ]
+    },
+    "8": {
+      "id": 8,
+      "formulaShopName": "锻造商店8号（魔药领取和重铸）",
+      "formulaList": [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116
+      ]
+    },
+    "9": {
+      "id": 9,
+      "formulaShopName": "锻造商店9号（素材）",
+      "formulaList": [
+        77,
+        78,
+        117,
+        118,
+        119,
+        120
+      ]
+    },
+    "10": {
+      "id": 10,
+      "formulaShopName": "锻造商店10号（2级装备全套）",
+      "formulaList": [
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        110
+      ]
+    },
+    "11": {
+      "id": 11,
+      "formulaShopName": "锻造商店11号（3级武器）",
+      "formulaList": [
+        122,
+        123,
+        124,
+        125,
+        126,
+        127,
+        128,
+        129,
+        130,
+        131,
+        132,
+        133
+      ]
+    },
+    "12": {
+      "id": 12,
+      "formulaShopName": "锻造商店12号（素材）",
+      "formulaList": [
+        77,
+        78,
+        117,
+        118,
+        119,
+        120,
+        159,
+        160
+      ]
+    },
+    "13": {
+      "id": 13,
+      "formulaShopName": "锻造商店13号（4级饰品无魔药）",
+      "formulaList": [
+        134,
+        135,
+        136,
+        137,
+        138,
+        139,
+        140,
+        141,
+        142,
+        143,
+        144,
+        145,
+        146,
+        147,
+        148,
+        149,
+        150,
+        157,
+        158
+      ]
+    },
+    "14": {
+      "id": 14,
+      "formulaShopName": "锻造商店14号（魔药升级以及律令替换）",
+      "formulaList": [
+        151,
+        152,
+        153,
+        154,
+        155,
+        156
+      ]
+    },
+    "15": {
+      "id": 15,
+      "formulaShopName": "锻造商店15号（全素材）",
+      "formulaList": [
+        77,
+        78,
+        117,
+        118,
+        119,
+        120,
+        159,
+        160,
+        161,
+        162
+      ]
+    },
+    "16": {
+      "id": 16,
+      "formulaShopName": "锻造商店16号（4级武器）",
+      "formulaList": [
+        163,
+        164,
+        165,
+        166,
+        167,
+        168
+      ]
+    },
+    "17": {
+      "id": 17,
+      "formulaShopName": "锻造商店17号（5级武器）",
+      "formulaList": [
+        169,
+        170,
+        171,
+        172,
+        173,
+        174
+      ]
+    },
+    "18": {
+      "id": 18,
+      "formulaShopName": "锻造商店18号（3级武器+饰品无魔药）",
+      "formulaList": [
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85,
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        121,
+        122,
+        123,
+        124,
+        125,
+        126,
+        127,
+        128,
+        129,
+        130,
+        131,
+        132,
+        133
+      ]
+    },
+    "19": {
+      "id": 19,
+      "formulaShopName": "锻造商店19号（4级武器+饰品无魔药）",
+      "formulaList": [
+        134,
+        135,
+        136,
+        137,
+        138,
+        139,
+        140,
+        141,
+        142,
+        143,
+        144,
+        145,
+        146,
+        147,
+        148,
+        149,
+        150,
+        157,
+        158,
+        163,
+        164,
+        165,
+        166,
+        167,
+        168
+      ]
+    }
+  }
+}

@@ -1,0 +1,3196 @@
+{
+  "schema_version": "scarlet.level.v1",
+  "category": "main",
+  "mission_id": 2,
+  "mission_key": "Tutorial",
+  "map_name": "梦境?",
+  "mission_type": 0,
+  "map_type": 1,
+  "min_level": 1,
+  "can_reset": false,
+  "start_map": "Tutorial-Church01",
+  "start_pos": [
+    12,
+    14
+  ],
+  "source_path": "res://Scene/Map/C1-Tutorial",
+  "minimaps_excluded": [
+    "Tutorial-InitMap"
+  ],
+  "summary": {
+    "room_count": 7,
+    "total_monsters": 33,
+    "exp_monsters": 0,
+    "unique_enemy_count": 11,
+    "ability_seed_count": 0,
+    "ability_seeds": []
+  },
+  "rooms": {
+    "Tutorial-Church01": {
+      "room_id": "Tutorial-Church01",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          7
+        ],
+        [
+          5,
+          9
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          17,
+          7
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          19,
+          7
+        ],
+        [
+          19,
+          9
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "Tutorial-Church02",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        }
+      ],
+      "monsters": [],
+      "items": [
+        {
+          "event": "red_key",
+          "pos": [
+            15,
+            8
+          ],
+          "item_id": 3,
+          "name": "红钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "blue_key",
+          "pos": [
+            9,
+            8
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key",
+          "pos": [
+            12,
+            8
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "red_key2",
+          "pos": [
+            12,
+            4
+          ],
+          "item_id": 4,
+          "name": "绿钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [],
+      "doors": [
+        {
+          "event": "yellow_door",
+          "pos": [
+            10,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "blue_door",
+          "pos": [
+            14,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "red_door",
+          "pos": [
+            12,
+            6
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 3,
+          "check_item_name": "红钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "undeplete_roadblocks",
+          "pos": [
+            12,
+            10
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": false,
+          "easy_only": false
+        },
+        {
+          "event": "red_door8",
+          "pos": [
+            12,
+            2
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 4,
+          "check_item_name": "绿钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "Tutorial-Church02": {
+      "room_id": "Tutorial-Church02",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          6
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          8,
+          5
+        ],
+        [
+          8,
+          6
+        ],
+        [
+          8,
+          10
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          9,
+          5
+        ],
+        [
+          9,
+          6
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          10,
+          5
+        ],
+        [
+          10,
+          6
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          9
+        ],
+        [
+          10,
+          10
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          11,
+          7
+        ],
+        [
+          11,
+          9
+        ],
+        [
+          13,
+          7
+        ],
+        [
+          13,
+          9
+        ],
+        [
+          14,
+          5
+        ],
+        [
+          14,
+          6
+        ],
+        [
+          14,
+          7
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          15,
+          5
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          10
+        ],
+        [
+          15,
+          11
+        ],
+        [
+          16,
+          5
+        ],
+        [
+          16,
+          6
+        ],
+        [
+          16,
+          10
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          18,
+          5
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          18,
+          11
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "Tutorial-Church02b",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "Tutorial-Church01",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy",
+          "pos": [
+            12,
+            9
+          ],
+          "enemy_id": 72,
+          "name": "绿色蒂蒂姆",
+          "hp": 100,
+          "mp": 0,
+          "atk": 9,
+          "def": 4,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            11,
+            5
+          ],
+          "enemy_id": 73,
+          "name": "红色蒂蒂姆",
+          "hp": 120,
+          "mp": 0,
+          "atk": 10,
+          "def": 5,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy3",
+          "pos": [
+            13,
+            5
+          ],
+          "enemy_id": 73,
+          "name": "红色蒂蒂姆",
+          "hp": 120,
+          "mp": 0,
+          "atk": 10,
+          "def": 5,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            12,
+            1
+          ],
+          "enemy_id": 44,
+          "name": "幼体血蝠",
+          "hp": 70,
+          "mp": 0,
+          "atk": 11,
+          "def": 3,
+          "spd": 10,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [],
+      "consumables": [
+        {
+          "event": "red_gem",
+          "pos": [
+            7,
+            7
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem",
+          "pos": [
+            9,
+            7
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem",
+          "pos": [
+            7,
+            9
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp",
+          "pos": [
+            15,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 50,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp",
+          "pos": [
+            17,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp",
+          "pos": [
+            15,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp2",
+          "pos": [
+            12,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp3",
+          "pos": [
+            17,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem",
+          "pos": [
+            9,
+            9
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "undeplete_roadblocks",
+          "pos": [
+            11,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": false,
+          "easy_only": false
+        },
+        {
+          "event": "undeplete_roadblocks2",
+          "pos": [
+            13,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": false,
+          "easy_only": false
+        },
+        {
+          "event": "undeplete_roadblocks3",
+          "pos": [
+            12,
+            7
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": false,
+          "easy_only": false
+        },
+        {
+          "event": "door",
+          "pos": [
+            12,
+            4
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": [
+        {
+          "event": "Tips3",
+          "pos": [
+            14,
+            8
+          ],
+          "script": "CombinedEvent.gd",
+          "snippet": "{\n    \"type\": \"actionArr\",\n    \"actions\": [\n        {\n            \"type\": \"sleep\",\n            \"time\": 0.3\n        },\n        {\n            \"type\": \"script\",\n            \"script\": \"MotaSystem._GameMan"
+        }
+      ]
+    },
+    "Tutorial-Church02b": {
+      "room_id": "Tutorial-Church02b",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          6
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          8,
+          5
+        ],
+        [
+          8,
+          6
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          8,
+          10
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          9,
+          5
+        ],
+        [
+          9,
+          6
+        ],
+        [
+          9,
+          7
+        ],
+        [
+          9,
+          8
+        ],
+        [
+          9,
+          9
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          10,
+          5
+        ],
+        [
+          10,
+          6
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          8
+        ],
+        [
+          10,
+          9
+        ],
+        [
+          10,
+          10
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          12,
+          7
+        ],
+        [
+          12,
+          8
+        ],
+        [
+          12,
+          9
+        ],
+        [
+          14,
+          5
+        ],
+        [
+          14,
+          6
+        ],
+        [
+          14,
+          7
+        ],
+        [
+          14,
+          8
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          15,
+          5
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          7
+        ],
+        [
+          15,
+          8
+        ],
+        [
+          15,
+          9
+        ],
+        [
+          15,
+          10
+        ],
+        [
+          15,
+          11
+        ],
+        [
+          16,
+          5
+        ],
+        [
+          16,
+          6
+        ],
+        [
+          16,
+          7
+        ],
+        [
+          16,
+          8
+        ],
+        [
+          16,
+          9
+        ],
+        [
+          16,
+          10
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          7
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          18,
+          5
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          18,
+          11
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "Tutorial-Church03",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "Tutorial-Church02",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy",
+          "pos": [
+            13,
+            9
+          ],
+          "enemy_id": 72,
+          "name": "绿色蒂蒂姆",
+          "hp": 100,
+          "mp": 0,
+          "atk": 9,
+          "def": 4,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key",
+          "pos": [
+            12,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "green_hp2",
+          "pos": [
+            12,
+            2
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door2",
+          "pos": [
+            12,
+            4
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "Tutorial-Church03": {
+      "room_id": "Tutorial-Church03",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          10,
+          10
+        ],
+        [
+          11,
+          10
+        ],
+        [
+          12,
+          10
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            19,
+            8
+          ],
+          "target_map": "Tutorial-Church04",
+          "target_pos": [
+            5,
+            8
+          ],
+          "target_dir": 2,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "Tutorial-Church02b",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy",
+          "pos": [
+            13,
+            11
+          ],
+          "enemy_id": 72,
+          "name": "绿色蒂蒂姆",
+          "hp": 100,
+          "mp": 0,
+          "atk": 9,
+          "def": 4,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            13,
+            8
+          ],
+          "enemy_id": 72,
+          "name": "绿色蒂蒂姆",
+          "hp": 100,
+          "mp": 0,
+          "atk": 9,
+          "def": 4,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy17",
+          "pos": [
+            18,
+            9
+          ],
+          "enemy_id": 43,
+          "name": "看门女仆",
+          "hp": 160,
+          "mp": 0,
+          "atk": 15,
+          "def": 7,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy8",
+          "pos": [
+            14,
+            9
+          ],
+          "enemy_id": 74,
+          "name": "大型蒂蒂姆",
+          "hp": 180,
+          "mp": 0,
+          "atk": 17,
+          "def": 6,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            12,
+            9
+          ],
+          "enemy_id": 44,
+          "name": "幼体血蝠",
+          "hp": 70,
+          "mp": 0,
+          "atk": 11,
+          "def": 3,
+          "spd": 10,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "blue_key",
+          "pos": [
+            16,
+            9
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "red_key",
+          "pos": [
+            15,
+            7
+          ],
+          "item_id": 3,
+          "name": "红钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key",
+          "pos": [
+            11,
+            9
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "green_hp2",
+          "pos": [
+            12,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp",
+          "pos": [
+            11,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp4",
+          "pos": [
+            18,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem",
+          "pos": [
+            11,
+            7
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem2",
+          "pos": [
+            13,
+            13
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "blue_door5",
+          "pos": [
+            17,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door9",
+          "pos": [
+            14,
+            7
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door10",
+          "pos": [
+            12,
+            7
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "Tutorial-Church04": {
+      "room_id": "Tutorial-Church04",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          8,
+          5
+        ],
+        [
+          8,
+          6
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          8,
+          10
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          9,
+          3
+        ],
+        [
+          9,
+          4
+        ],
+        [
+          9,
+          5
+        ],
+        [
+          9,
+          6
+        ],
+        [
+          9,
+          7
+        ],
+        [
+          9,
+          9
+        ],
+        [
+          10,
+          5
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          9
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          11,
+          5
+        ],
+        [
+          11,
+          7
+        ],
+        [
+          11,
+          9
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          11,
+          13
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          13,
+          7
+        ],
+        [
+          13,
+          9
+        ],
+        [
+          13,
+          11
+        ],
+        [
+          13,
+          12
+        ],
+        [
+          13,
+          13
+        ],
+        [
+          14,
+          5
+        ],
+        [
+          14,
+          7
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          15,
+          3
+        ],
+        [
+          15,
+          4
+        ],
+        [
+          15,
+          5
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          7
+        ],
+        [
+          15,
+          9
+        ],
+        [
+          16,
+          5
+        ],
+        [
+          16,
+          6
+        ],
+        [
+          16,
+          7
+        ],
+        [
+          16,
+          9
+        ],
+        [
+          16,
+          10
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          16,
+          12
+        ],
+        [
+          17,
+          7
+        ],
+        [
+          17,
+          9
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "Tutorial-Church05",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            5,
+            8
+          ],
+          "target_map": "Tutorial-Church03",
+          "target_pos": [
+            19,
+            8
+          ],
+          "target_dir": 1,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy4",
+          "pos": [
+            11,
+            10
+          ],
+          "enemy_id": 73,
+          "name": "红色蒂蒂姆",
+          "hp": 120,
+          "mp": 0,
+          "atk": 10,
+          "def": 5,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy5",
+          "pos": [
+            13,
+            10
+          ],
+          "enemy_id": 73,
+          "name": "红色蒂蒂姆",
+          "hp": 120,
+          "mp": 0,
+          "atk": 10,
+          "def": 5,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy3",
+          "pos": [
+            8,
+            8
+          ],
+          "enemy_id": 73,
+          "name": "红色蒂蒂姆",
+          "hp": 120,
+          "mp": 0,
+          "atk": 10,
+          "def": 5,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy9",
+          "pos": [
+            9,
+            11
+          ],
+          "enemy_id": 45,
+          "name": "青年血蝠",
+          "hp": 140,
+          "mp": 0,
+          "atk": 14,
+          "def": 4,
+          "spd": 12,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy11",
+          "pos": [
+            15,
+            11
+          ],
+          "enemy_id": 45,
+          "name": "青年血蝠",
+          "hp": 140,
+          "mp": 0,
+          "atk": 14,
+          "def": 4,
+          "spd": 12,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy13",
+          "pos": [
+            12,
+            7
+          ],
+          "enemy_id": 42,
+          "name": "扫地女仆",
+          "hp": 120,
+          "mp": 0,
+          "atk": 12,
+          "def": 6,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy17",
+          "pos": [
+            12,
+            5
+          ],
+          "enemy_id": 43,
+          "name": "看门女仆",
+          "hp": 160,
+          "mp": 0,
+          "atk": 15,
+          "def": 7,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            14,
+            8
+          ],
+          "enemy_id": 44,
+          "name": "幼体血蝠",
+          "hp": 70,
+          "mp": 0,
+          "atk": 11,
+          "def": 3,
+          "spd": 10,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy26",
+          "pos": [
+            12,
+            9
+          ],
+          "enemy_id": 44,
+          "name": "幼体血蝠",
+          "hp": 70,
+          "mp": 0,
+          "atk": 11,
+          "def": 3,
+          "spd": 10,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy24",
+          "pos": [
+            6,
+            7
+          ],
+          "enemy_id": 44,
+          "name": "幼体血蝠",
+          "hp": 70,
+          "mp": 0,
+          "atk": 11,
+          "def": 3,
+          "spd": 10,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy25",
+          "pos": [
+            6,
+            9
+          ],
+          "enemy_id": 44,
+          "name": "幼体血蝠",
+          "hp": 70,
+          "mp": 0,
+          "atk": 11,
+          "def": 3,
+          "spd": 10,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "blue_key",
+          "pos": [
+            10,
+            8
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "blue_key2",
+          "pos": [
+            16,
+            8
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key",
+          "pos": [
+            11,
+            8
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key4",
+          "pos": [
+            12,
+            3
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key2",
+          "pos": [
+            9,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key3",
+          "pos": [
+            15,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key5",
+          "pos": [
+            6,
+            6
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "yellow_hp4",
+          "pos": [
+            7,
+            10
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp10",
+          "pos": [
+            6,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp11",
+          "pos": [
+            10,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp12",
+          "pos": [
+            14,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp5",
+          "pos": [
+            12,
+            12
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem",
+          "pos": [
+            7,
+            6
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 6,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp3",
+          "pos": [
+            10,
+            10
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp8",
+          "pos": [
+            14,
+            10
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem4",
+          "pos": [
+            11,
+            4
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem5",
+          "pos": [
+            6,
+            5
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem6",
+          "pos": [
+            9,
+            12
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem7",
+          "pos": [
+            15,
+            12
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem",
+          "pos": [
+            10,
+            12
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            14,
+            12
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem3",
+          "pos": [
+            13,
+            4
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp2",
+          "pos": [
+            10,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp3",
+          "pos": [
+            14,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp4",
+          "pos": [
+            6,
+            10
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door5",
+          "pos": [
+            11,
+            6
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door10",
+          "pos": [
+            13,
+            6
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door11",
+          "pos": [
+            15,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door9",
+          "pos": [
+            13,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door8",
+          "pos": [
+            12,
+            11
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "blue_door5",
+          "pos": [
+            11,
+            12
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "Tutorial-Church05": {
+      "room_id": "Tutorial-Church05",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          10
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          9,
+          7
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          8
+        ],
+        [
+          10,
+          10
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          11,
+          4
+        ],
+        [
+          11,
+          5
+        ],
+        [
+          11,
+          7
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          11,
+          12
+        ],
+        [
+          13,
+          4
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          13,
+          7
+        ],
+        [
+          13,
+          11
+        ],
+        [
+          13,
+          12
+        ],
+        [
+          14,
+          7
+        ],
+        [
+          14,
+          8
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          15,
+          7
+        ],
+        [
+          15,
+          11
+        ],
+        [
+          16,
+          7
+        ],
+        [
+          16,
+          8
+        ],
+        [
+          16,
+          10
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          17,
+          7
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          11
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "Tutorial-Church04",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "Tutorial-Church06",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy31",
+          "pos": [
+            12,
+            5
+          ],
+          "enemy_id": 47,
+          "name": "成年血蝠",
+          "hp": 175,
+          "mp": 0,
+          "atk": 21,
+          "def": 6,
+          "spd": 15,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy32",
+          "pos": [
+            12,
+            3
+          ],
+          "enemy_id": 47,
+          "name": "成年血蝠",
+          "hp": 175,
+          "mp": 0,
+          "atk": 21,
+          "def": 6,
+          "spd": 15,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy29",
+          "pos": [
+            14,
+            9
+          ],
+          "enemy_id": 45,
+          "name": "青年血蝠",
+          "hp": 140,
+          "mp": 0,
+          "atk": 14,
+          "def": 4,
+          "spd": 12,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy36",
+          "pos": [
+            10,
+            9
+          ],
+          "enemy_id": 45,
+          "name": "青年血蝠",
+          "hp": 140,
+          "mp": 0,
+          "atk": 14,
+          "def": 4,
+          "spd": 12,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy12",
+          "pos": [
+            12,
+            11
+          ],
+          "enemy_id": 74,
+          "name": "大型蒂蒂姆",
+          "hp": 180,
+          "mp": 0,
+          "atk": 17,
+          "def": 6,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy35",
+          "pos": [
+            11,
+            6
+          ],
+          "enemy_id": 75,
+          "name": "蒂姆王",
+          "hp": 360,
+          "mp": 0,
+          "atk": 20,
+          "def": 7,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy37",
+          "pos": [
+            13,
+            6
+          ],
+          "enemy_id": 75,
+          "name": "蒂姆王",
+          "hp": 360,
+          "mp": 0,
+          "atk": 20,
+          "def": 7,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy38",
+          "pos": [
+            16,
+            9
+          ],
+          "enemy_id": 75,
+          "name": "蒂姆王",
+          "hp": 360,
+          "mp": 0,
+          "atk": 20,
+          "def": 7,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy39",
+          "pos": [
+            8,
+            9
+          ],
+          "enemy_id": 75,
+          "name": "蒂姆王",
+          "hp": 360,
+          "mp": 0,
+          "atk": 20,
+          "def": 7,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy15",
+          "pos": [
+            9,
+            6
+          ],
+          "enemy_id": 46,
+          "name": "高级女仆",
+          "hp": 220,
+          "mp": 0,
+          "atk": 24,
+          "def": 10,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy16",
+          "pos": [
+            15,
+            6
+          ],
+          "enemy_id": 46,
+          "name": "高级女仆",
+          "hp": 220,
+          "mp": 0,
+          "atk": 24,
+          "def": 10,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key",
+          "pos": [
+            11,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key2",
+          "pos": [
+            13,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key3",
+          "pos": [
+            7,
+            8
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key4",
+          "pos": [
+            17,
+            8
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "yellow_hp12",
+          "pos": [
+            11,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp13",
+          "pos": [
+            13,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp10",
+          "pos": [
+            17,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp14",
+          "pos": [
+            17,
+            10
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp15",
+          "pos": [
+            7,
+            10
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp16",
+          "pos": [
+            14,
+            5
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp17",
+          "pos": [
+            10,
+            5
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp11",
+          "pos": [
+            7,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem",
+          "pos": [
+            12,
+            9
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem",
+          "pos": [
+            9,
+            8
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem3",
+          "pos": [
+            15,
+            8
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem",
+          "pos": [
+            8,
+            5
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem",
+          "pos": [
+            16,
+            5
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            15,
+            10
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem5",
+          "pos": [
+            9,
+            10
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "blue_door3",
+          "pos": [
+            12,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "Tutorial-Church06": {
+      "room_id": "Tutorial-Church06",
+      "map_name": "？？？",
+      "mission_id": 2,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          6,
+          11
+        ],
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          2
+        ],
+        [
+          11,
+          0
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          12,
+          2
+        ],
+        [
+          13,
+          0
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          14,
+          0
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          14,
+          2
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "Tutorial-Church05",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy18",
+          "pos": [
+            12,
+            5
+          ],
+          "enemy_id": 48,
+          "name": "？？？",
+          "hp": 500,
+          "mp": 0,
+          "atk": 30,
+          "def": 11,
+          "spd": 6,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [],
+      "consumables": [],
+      "doors": [
+        {
+          "event": "door",
+          "pos": [
+            10,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door2",
+          "pos": [
+            11,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door3",
+          "pos": [
+            12,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door4",
+          "pos": [
+            13,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door5",
+          "pos": [
+            14,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": [
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            0
+          ],
+          "script": "ScriptEvent.gd",
+          "snippet": "MotaSystem._GameManager.m_GameData.gameVariables[\"GameProgress\"] += 1"
+        }
+      ]
+    }
+  }
+}

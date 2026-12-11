@@ -34,6 +34,8 @@ from .rule_learner import (
     fit_mp_and_skill_rules,
 )
 from .cradle_rules import (
+    CRADLE_ENEMY_TRAIT_DEFAULTS,
+    VERIFIED_CRADLE_TRAITS,
     CradleRuleSet,
     build_cradle_loadout,
     compute_atb_enemy_attacks,
@@ -42,6 +44,7 @@ from .cradle_rules import (
     compute_swift_wing_battle_loss,
     cradle_dominance_key,
     load_cradle_world,
+    simulate_cradle_battle,
 )
 from .fast_hud import (
     DEFAULT_MAP_VIEWPORT,
@@ -118,6 +121,17 @@ __all__ = [
     "parse_tasklist",
     "probe_windows_process",
     "replay_actions",
+    "CRADLE_ENEMY_TRAIT_DEFAULTS",
+    "CradleRuleSet",
+    "VERIFIED_CRADLE_TRAITS",
+    "build_cradle_loadout",
+    "compute_atb_enemy_attacks",
+    "compute_blood_slash",
+    "compute_cradle_vanilla_battle_loss",
+    "compute_swift_wing_battle_loss",
+    "cradle_dominance_key",
+    "load_cradle_world",
+    "simulate_cradle_battle",
     "solve_exact",
     "validate_hud_observation",
 ]
