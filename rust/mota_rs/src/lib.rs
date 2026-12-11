@@ -42,7 +42,7 @@ mod py_bridge {
     type PyStateTuple<'py> = (PyStateCoreTuple<'py>, PyStateExtTuple);
 
     type PyEnemyBase = (i64, i64, i64, i64, i64, u8, f64, i64, i64, i64);
-    type PyEnemyExtra = (bool, f64, f64, u8, f64, i64, f64);
+    type PyEnemyExtra = (bool, f64, f64, u8, f64, i64, f64, bool);
     type PyEnemyTuple = (PyEnemyBase, PyEnemyExtra);
 
     type PyEventTuple = (
@@ -149,7 +149,7 @@ mod py_bridge {
     fn enemy_from_tuple(t: PyEnemyTuple) -> EnemyData {
         let (
             (hp, attack, defense, xp, first, magic_kind, magic_ratio, hits, solid_gap, gold),
-            (has_extra, break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vampire_ratio),
+            (has_extra, break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vampire_ratio, vampire_add),
         ) = t;
         let magic = match magic_kind {
             1 => MagicKind::Full,
@@ -173,6 +173,7 @@ mod py_bridge {
             purge_ratio,
             fixed_dmg,
             vampire_ratio,
+            vampire_add,
         }
     }
 
@@ -1446,6 +1447,7 @@ mod tests {
             purge_ratio: 0.0,
             fixed_dmg: 0,
             vampire_ratio: 0.0,
+            vampire_add: false,
         };
         assert_eq!(
             battle_loss_enemy(&e0, 10, 0, 0, true, Difficulty::Hard, 0),
@@ -1469,6 +1471,7 @@ mod tests {
             purge_ratio: 0.0,
             fixed_dmg: 0,
             vampire_ratio: 0.0,
+            vampire_add: false,
         };
         let loss = battle_loss_enemy(&e_big, 1_000_000_000, 100, 50, true, Difficulty::Hard, 0);
         assert!(loss.is_some());

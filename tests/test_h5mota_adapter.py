@@ -1088,7 +1088,7 @@ class H5motaAdapterTests(unittest.TestCase):
         fin, _, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
         self.assertEqual(fin.at, tower.exit_at)
 
-    def test_vampire_special_and_rejects_additive(self):
+    def test_vampire_special_non_additive_and_additive(self):
         self.write("enemys.js", """var enemys_fixture = {
             slime: {name: '吸血怪', hp: 10, atk: 1, def: 0, money: 1, exp: 0, special: [11], vampire: 0.25},
             boss: {name: '魔王', hp: 5, atk: 5, def: 4, special: 0},
@@ -1111,8 +1111,26 @@ class H5motaAdapterTests(unittest.TestCase):
         fin, _, _ = tower.verify_records(tower.unpack_route(sol), require_economy=True)
         self.assertEqual(fin.at, tower.exit_at)
 
-        self.edit("enemys.js", "vampire: 0.25", "vampire: 0.25, add: true")
-        self.assert_unsupported("additive vampire")
+        # Additive vampire (add: true): drained HP is also added to enemy HP before combat turns.
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '吸血怪', hp: 10, atk: 12, def: 0, money: 1, exp: 0, special: [11], vampire: 0.25, add: true},
+            boss: {name: '魔王', hp: 5, atk: 5, def: 4, special: 0},
+        };""")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 200, atk: 10, def: 10, mdef: 0,")
+        tower_add = load_h5mota(self.root)
+        slime_add = next(e for e in tower_add.events if e.kind == "monster" and e.display_name == "吸血怪")
+        self.assertEqual(slime_add.value[9], (0.0, 0.0, 0, 0.0, 0, 0.25, 1))
+        # hero_hp=100 -> vamp=25, eff_hp=35, strike=10 -> 4 hero turns -> 3 hits * (12-10)=6 + 25 = 31.
+        self.assertEqual(tower_add.battle_loss(slime_add.value, 10, 10, 0, hero_hp=100), 31)
+        from mota.rust_core import RustTowerBridge
+        from mota.static_solver import TowerAnalysis
+        slime_idx = next(i for i, e in enumerate(tower_add.events) if e.kind == "monster" and e.display_name == "吸血怪")
+        bridge = RustTowerBridge.from_analysis(tower_add, TowerAnalysis(tower_add))
+        self.assertEqual(bridge.battle_loss(slime_idx, 10, 10, 0, hero_hp=100), 31)
+        sol_add, _ = solve_tower(tower_add, seconds=2, width=80)
+        self.assertIsNotNone(sol_add)
+        fin_add, _, _ = tower_add.verify_records(tower_add.unpack_route(sol_add), require_economy=True)
+        self.assertEqual(fin_add.at, tower_add.exit_at)
 
     def test_fixed_shop_telemetry_level_and_guarded_key_sell(self):
         body = "function () { this.openShop = function () {}; }"

@@ -60,8 +60,13 @@ pub fn battle_loss_enemy(
     }
 
     let retaliation = (enemy.attack as i128 + counter_atk - def_eff).max(0);
-    // Use div_euclid to match Python `(hp - 1) // strike + 1` when hp == 0.
-    let hero_turns = (enemy.hp as i128 - 1).div_euclid(strike) + 1;
+    let eff_hp = if enemy.vampire_add {
+        enemy.hp as i128 + vamp_dmg
+    } else {
+        enemy.hp as i128
+    };
+    // Use div_euclid to match Python `(eff_hp - 1) // strike + 1` when eff_hp == 0.
+    let hero_turns = (eff_hp - 1).div_euclid(strike) + 1;
     let hits_taken = hero_turns - 1 + enemy.first as i128;
     let counter_turns = if enemy.counter_mode == 3 {
         hero_turns

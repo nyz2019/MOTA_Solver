@@ -427,8 +427,13 @@ class StaticTowerIR:
 
         break_dmg = counter_flat = counter_atk = purge_dmg = fixed_dmg = vamp_dmg = 0
         counter_mode = 0
+        vamp_add = False
         if extra:
-            if len(extra) >= 6:
+            if len(extra) >= 7:
+                break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vamp_ratio, vamp_add = extra[:7]
+                if vamp_ratio and hero_hp > 0:
+                    vamp_dmg = int(hero_hp * vamp_ratio)
+            elif len(extra) >= 6:
                 break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vamp_ratio = extra[:6]
                 if vamp_ratio and hero_hp > 0:
                     vamp_dmg = int(hero_hp * vamp_ratio)
@@ -446,7 +451,8 @@ class StaticTowerIR:
                 purge_dmg = int(eff_ward * purge_ratio)
 
         retaliation = max(0, enemy_attack + counter_atk - def_eff)
-        hero_turns = (hp - 1) // strike + 1
+        eff_hp = hp + vamp_dmg if vamp_add else hp
+        hero_turns = (eff_hp - 1) // strike + 1
         hits_taken = hero_turns - 1 + first
         counter_turns = hero_turns if counter_mode == 3 else (hits_taken + 1)
         extra_dmg = break_dmg + purge_dmg + vamp_dmg + (counter_flat * counter_turns if counter_flat else 0)

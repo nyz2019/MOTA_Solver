@@ -43,6 +43,7 @@ pub struct EnemyData {
     pub purge_ratio: f64,
     pub fixed_dmg: i64,
     pub vampire_ratio: f64,
+    pub vampire_add: bool,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -768,6 +769,7 @@ fn is_weakening_enemy_mutation(old_e: &EnemyData, new_e: &EnemyData) -> bool {
         || new_e.hits > old_e.hits
         || new_e.solid_gap > old_e.solid_gap
         || new_e.vampire_ratio > old_e.vampire_ratio
+        || (new_e.vampire_add && !old_e.vampire_add)
     {
         return false;
     }

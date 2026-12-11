@@ -62,15 +62,20 @@ def encode_enemy_tuple(enemy):
         magic_ratio = float(magic)
 
     if extra:
-        if len(extra) >= 6:
+        if len(extra) >= 7:
+            break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vamp_ratio, vamp_add = extra[:7]
+        elif len(extra) >= 6:
             break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg, vamp_ratio = extra[:6]
+            vamp_add = False
         elif len(extra) >= 5:
             break_armor, counter_ratio, counter_mode, purge_ratio, fixed_dmg = extra[:5]
             vamp_ratio = 0.0
+            vamp_add = False
         else:
             break_armor, counter_ratio, counter_mode, purge_ratio = extra
             fixed_dmg = 0
             vamp_ratio = 0.0
+            vamp_add = False
         extra_tup = (
             True,
             float(break_armor),
@@ -79,9 +84,10 @@ def encode_enemy_tuple(enemy):
             float(purge_ratio),
             int(fixed_dmg),
             float(vamp_ratio),
+            bool(vamp_add),
         )
     else:
-        extra_tup = (False, 0.0, 0.0, 0, 0.0, 0, 0.0)
+        extra_tup = (False, 0.0, 0.0, 0, 0.0, 0, 0.0, False)
 
     base_tup = (
         int(hp),

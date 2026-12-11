@@ -49,6 +49,8 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "7ea52bf6b0c8eb5735e72b31ca23d2adec6b8d65db3ed921ab58b9d3be338c3a",
     # v2.10-release with deterministic combat option (verified identical static rules).
     "20c6edbf18fdd6a80b67399d83c1d80adb7eba6b21b1a3ebcbb6597aa459c1c5",
+    # v2.10.3-release reformatted with 4-space indent (0 non-comment/ws diff vs 88121031).
+    "b71b87e404e5c975595576fc109867b52c449dfbb6ac5b2bb1c7719188fef1a3",
 })
 _V28_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
@@ -77,15 +79,18 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "removeMap": (
         (3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),
         (3167, "bf7858dc241b6936334e292602f776a45820906a0338e5b816f2592bbd1ac11f"),
+        (2796, "923b7eea60e3f12ed6a40d77338824284dfd452f477cd7156e6d0fe09962a9b2"),
     ),
     "fiveLayers": (
         (5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),
         (5370, "073904f2a7e64d925b762550e65da0b0fb8a18740cd8c1d9fda0970c2db9ccf4"),
         (5426, "603529e7fae97405cbe7081ab67a7d054dba2f65ac3d5f64fbea77590256845a"),
+        (5215, "258a0019212f1fc6fe930f79ab9923c5a9d5b47411eaee6a3039bf9eec873cd8"),
     ),
     "itemShop": (
         (9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),
         (9554, "37dcc5a33022fcc932bbcfa26107ec5c5dd5aa2f2eb4eb64d76bf74c528c60d0"),
+        (10578, "498aa019bdb7bbcb4d28a2f57f807b85df2e3e8e2500d5439127b8956f039b09"),
     ),
     "enemyLevel": (
         (3445, "d889fdb1ce1c6ab5c4eb84bd3220f24ae66b6c1c2b28178401a6fd42f60e5dd1"),
@@ -119,6 +124,7 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "numpad": ((6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),),
     "sprites": ((5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),),
     "hotReload": ((7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),),
+    "smoothCamera": ((4387, "47c8097804d657b284ab58935a95d0f4a157ebe0c12a9a78bb4e517a240a70e2"),),
     # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
     "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
     # Audited pure UI/FX/UX convenience plugins (non-combat, deterministic).
@@ -661,8 +667,6 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
     special = special if isinstance(special, list) else [special]
     if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 20, 22)) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
-    if 11 in special and enemy.get("add"):
-        _reject("unsupported_enemy", where, "additive vampire special is not supported")
     if flags.get("enableAddPoint") and enemy.get("point", 0):
         _reject("unsupported_enemy", where, "battle triggers an attribute point event")
     hits = (2 if 4 in special else 1) * (3 if 5 in special else 1)
@@ -689,6 +693,7 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
         fixed_raw = enemy.get("damage", 0)
     fixed_damage = _number(fixed_raw, f"{where} fixedDamage") if 22 in special else 0
     vamp_ratio = _ratio(enemy.get("vampire"), f"{where} vampire") if 11 in special else 0.0
+    vamp_add = bool(enemy.get("add")) if (11 in special and vamp_ratio) else False
     base = (
         _number(enemy.get("hp"), where, 1),
         _number(enemy.get("atk"), where),
@@ -698,6 +703,8 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
         _number(enemy.get("money", 0), where),
     )
     if vamp_ratio:
+        if vamp_add:
+            return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage, vamp_ratio, 1),)
         return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage, vamp_ratio),)
     if fixed_damage:
         return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage),)
