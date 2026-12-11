@@ -643,7 +643,73 @@ def test_cradle_ruleset_verified_formulas():
     assert compute_blood_slash(s_low) == (8, 24)
     assert compute_blood_slash(s0, kuxiu=True) == (21, 5)
     assert compute_blood_slash(s_low, kuxiu=True) == (10, 24)
-    assert rules.preview_battle(s0, {"name": "遗迹守卫", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["盾牌格挡"]})["status"] == "UNKNOWN"
+    # 盾牌格挡 is now source-verified: ATK=7 vs DEF=20 cannot break defense -> BLOCKED
+    assert rules.preview_battle(s0, {"name": "遗迹守卫", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["盾牌格挡"]})["status"] == "BLOCKED"
+    # Unknown traits still honestly return UNKNOWN
+    assert rules.preview_battle(s0, {"name": "未知怪物", "hp": 100, "attack": 20, "defense": 5, "speed": 5, "traits": ["未验证特性"]})["status"] == "UNKNOWN"
+
+
+def test_cradle_ruleset_v4_source_verified_traits():
+    from scarlet.cradle_rules import CradleRuleSet, compute_blood_slash, simulate_cradle_battle
+    from scarlet.domain import Location, ResourceBar, ScarletState
+
+    rules = CradleRuleSet()
+    hero = ScarletState(
+        ruleset_id=rules.ruleset_id,
+        location=Location("ruin_lower", "S"),
+        hp=ResourceBar(5000, 5000, "health"),
+        second_bar=ResourceBar(10, 10, "mp"),
+        attack=StatTriple(90),
+        defense=StatTriple(70),
+        shield=StatTriple(50),
+        speed=StatTriple(5),
+    )
+
+    # 1. 盾牌格挡 (3+25% DEF on 遗迹守卫, 5+25% DEF on 冥府守卫) + Q physical block
+    # 遗迹守卫 DEF=20 -> block=8; hero ATK=90 -> raw=70 -> hit=62 -> 5 hits -> ea=1 -> enemy_hit=0 -> loss=0
+    assert rules.preview_battle(hero, {"name": "遗迹守卫", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["盾牌格挡"]})["hp_loss"] == 0
+    # 冥府守卫 DEF=50 -> block=17.5; hero ATK=90 -> raw=40 -> hit=22.5 -> 25 hits -> spd 5 vs 3 -> ea=ceil(25*3/5)-1=14 -> 14*(105-70)-50 = 440
+    assert rules.preview_battle(hero, {"name": "冥府守卫", "hp": 550, "attack": 105, "defense": 50, "speed": 3, "traits": ["盾牌格挡"]})["hp_loss"] == 440
+    # Q vs 盾牌格挡 (DEF=20 -> block 8): raw = 1.65*90 + 0.005*5000 = 173.5 -> 165.5 -> floor=165
+    assert compute_blood_slash(hero, shield_block_flat=3.0, shield_block_def_ratio=0.25, enemy_def=20) == (165, 67)
+
+    # 2. 虚张声势 (full HP +30% vs damaged no boost)
+    e_ghost = {"name": "血色魂影", "hp": 300, "attack": 48, "defense": 22, "speed": 15, "traits": ["虚张声势"]}
+    # Hero ATK=90, DEF=50, SHD=0, SPD=5 -> hit=68 -> 5 hits -> ea=5*15//5=15; full HP atk=int(48*1.3)=62 -> 15*(62-50)=180
+    assert simulate_cradle_battle(hero_atk=90, hero_def=50, hero_shield=0, hero_speed=5, enemy=e_ghost) == 180
+    # Damaged (299 HP): atk=48 <= 50 -> 0 loss
+    assert simulate_cradle_battle(hero_atk=90, hero_def=50, hero_shield=0, hero_speed=5, enemy=e_ghost, enemy_hp=299) == 0
+
+    # 3. 淬火之刃 (+10 flat phys on DEF break) + 枯朽腐骨 (+50% Q dmg)
+    # 魔化遗骸 HP=500 ATK=100 DEF=48 SPD=6 -> hero_hit=42 -> 12 hits -> ea=12*6//5=14 -> 14*(30+10)-50 = 510
+    assert rules.preview_battle(hero, {"name": "魔化遗骸", "hp": 500, "attack": 100, "defense": 48, "speed": 6, "traits": ["淬火之刃", "枯朽腐骨"]})["hp_loss"] == 510
+    assert compute_blood_slash(hero, kuxiu=True, kuxiu_ratio=0.50) == (260, 67)
+
+    # 4. 撕咬 (+20% damage taken on first DEF-breaking hit, including first hit)
+    # 未腐残骸 HP=280 ATK=70 DEF=22 SPD=4; hero ATK=50 DEF=50 SHD=0 SPD=5 -> hit=28 -> 10 hits -> ea=ceil(40/5)-1=7 -> 7*20*1.2 = 168
+    assert simulate_cradle_battle(hero_atk=50, hero_def=50, hero_shield=0, hero_speed=5, enemy={"name": "未腐残骸", "hp": 280, "attack": 70, "defense": 22, "speed": 4, "traits": ["撕咬"]}) == 168
+
+    # 5. 爆裂化合物 (100% mag + 2-action stun) + 焰火飞星 (4-action charge, 600% mag) on 魔化术士
+    assert rules.preview_battle(hero, {"name": "魔化术士", "hp": 400, "mp": 16, "attack": 85, "defense": 50, "speed": 5, "traits": ["爆裂化合物", "焰火飞星"]})["hp_loss"] == 1055
+
+    # 6. 以太秘剑 (50% ATK magic normal attack, ignores DEF) on 魔剑傀儡
+    assert simulate_cradle_battle(hero_atk=57, hero_def=100, hero_shield=0, hero_speed=5, enemy={"name": "魔剑傀儡", "hp": 250, "attack": 45, "defense": 32, "speed": 5, "traits": ["以太秘剑"]}) == 203
+
+    # 7. 荆棘环身 (40% reflect capped at remaining enemy HP) on 血魔傀儡
+    assert simulate_cradle_battle(hero_atk=170, hero_def=110, hero_shield=0, hero_speed=5, enemy={"name": "血魔傀儡", "hp": 850, "attack": 110, "defense": 70, "speed": 5, "traits": ["荆棘环身"]}) == 340
+
+    # 8. 不屈号令 (map maxhp aura) & 敲骨吸髓 (remnant kills ATK boost)
+    e_boss = {"name": "遗骸统领", "hp": 800, "attack": 45, "defense": 18, "speed": 5, "traits": ["淬火之刃", "敲骨吸髓"]}
+    loss_0 = simulate_cradle_battle(hero_atk=58, hero_def=40, hero_shield=0, hero_speed=5, enemy=e_boss, remnant_kills_on_map=0)
+    loss_4 = simulate_cradle_battle(hero_atk=58, hero_def=40, hero_shield=0, hero_speed=5, enemy=e_boss, remnant_kills_on_map=4)
+    # 20 hits -> 19 enemy attacks; 0 kills: atk=45 -> (5+20)*19=475; 4 kills: atk=int(45*1.4)=63 -> (23+20)*19=817
+    assert loss_0 == 475
+    assert loss_4 == 817
+
+    # 9. 命落终影 (immune to Q) & 长河虚像 (cannot be defeated in melee battle)
+    assert compute_blood_slash(hero, immune_map_damage=True) == (0, 67)
+    surtur_p3 = {"name": "苏尔特之影", "hp": 1000, "attack": 300, "defense": 100, "speed": 10, "traits": ["终局计时", "神落残影·烬灭", "命落终影", "长河虚像"]}
+    assert rules.preview_battle(hero, surtur_p3)["status"] == "BLOCKED"
 
 
 def test_optional_external_cradle_handoff_end_to_end():
