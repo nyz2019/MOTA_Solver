@@ -5730,6 +5730,21 @@ def _scale_deferral_search(
     return sol2, near2 or pre_cp, exp1 + exp2
 
 
+def _select_r3_anchors(anchors, best_near, prog_mask, limit=2):
+    """Deduplicate and rank Phase R3 prefix-rescue anchors by deepest progress then HP."""
+    pool = []
+    for node in anchors:
+        if node is not None and node not in pool:
+            pool.append(node)
+    if best_near is not None and best_near not in pool:
+        pool.append(best_near)
+    pool.sort(
+        key=lambda n: ((n.state.done & prog_mask).bit_count(), n.state.hp),
+        reverse=True,
+    )
+    return pool[:limit]
+
+
 def solve_tower(
     tower, seconds=90.0, width=600, enable_macros=False,
     *, collect_diagnostics: bool = False, score_mode: str = "hp",
@@ -6493,14 +6508,16 @@ def solve_tower(
             rescue_reserve = min(3.5, rem_r3 * 0.30) if rem_r3 >= 1.5 else 0.0
             wide_end = min(fallback_end, perf_counter() + max(0.0, rem_r3 - rescue_reserve))
             if getattr(analysis, "unbuyable_scarce_keys", ()):
+                base_ks_w = min(max(width * 2, 480), 600) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1600)
                 r3_wide_runs = (
-                    ("rust_wide_ex_ks1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), min(max(width * 5, 1500), 1600), False, 0, None, 0.58),
-                    ("rust_wide_ex_ks1_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), 800, True, 1, 0.35, 0.42),
+                    ("rust_wide_ex_ks1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), base_ks_w, False, 0, None, 0.58),
+                    ("rust_wide_ex_ks1_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), min(base_ks_w, 500) if len(tower.events) >= 500 else 800, True, 1, 0.35, 0.42),
                 )
             else:
+                base_bal_w = min(max(width * 2, 480), 600) if len(tower.events) >= 500 else 800
                 r3_wide_runs = (
-                    ("rust_wide_ex_bal", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), 800, False, 0, None, 0.50),
-                    ("rust_wide_ex_bal_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), 1200, True, 1, 0.35, 0.50),
+                    ("rust_wide_ex_bal", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 0, None, 0.50),
+                    ("rust_wide_ex_bal_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), min(base_bal_w + 100, 700) if len(tower.events) >= 500 else 1200, True, 1, 0.35, 0.50),
                 )
             r3_anchors = []
             w_start = perf_counter()
@@ -6550,11 +6567,11 @@ def solve_tower(
                     break
 
             if best is None and perf_counter() < fallback_end:
-                if best_near is not None and best_near not in r3_anchors:
-                    r3_anchors.append(best_near)
+                prog_mask_r3 = analysis.work_mask | analysis.gem_mask
+                cp_anchors = _select_r3_anchors(r3_anchors, best_near, prog_mask_r3, limit=2)
                 cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5)
-                cp_w = min(max(width * 5, 1500), 1500)
-                for anchor in r3_anchors[:2]:
+                cp_w = min(max(width * 2, 500), 650) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
+                for anchor in cp_anchors:
                     if best is not None or perf_counter() >= fallback_end:
                         break
                     chain = _chain_nodes(anchor)

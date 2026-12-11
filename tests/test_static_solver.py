@@ -583,6 +583,24 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         _, _, min_hp = ir.verify_records(recs, require_economy=True)
         self.assertGreaterEqual(min_hp, 1)
 
+    def test_select_r3_anchors_prioritizes_deepest_best_near(self):
+        from mota.static_solver import _select_r3_anchors
+        from types import SimpleNamespace
+
+        def mk(done_bits, hp):
+            return SimpleNamespace(state=SimpleNamespace(done=done_bits, hp=hp))
+
+        shallow_a = mk(0b11, 1800)       # 2 progress, high HP
+        shallow_b = mk(0b111, 1200)      # 3 progress
+        deep_best = mk(0b11111111, 100)  # 8 progress, lower HP
+        prog_mask = 0xFFFF
+        picked = _select_r3_anchors([shallow_a, shallow_b], deep_best, prog_mask, limit=2)
+        self.assertEqual(picked, [deep_best, shallow_b])
+        # Tie-break by HP when progress matches
+        deep_tie_hi = mk(0b11111111, 500)
+        picked2 = _select_r3_anchors([shallow_a, deep_tie_hi], deep_best, prog_mask, limit=2)
+        self.assertEqual(picked2, [deep_tie_hi, deep_best])
+
 
 if __name__ == "__main__":
     unittest.main()
