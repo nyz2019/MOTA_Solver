@@ -7,12 +7,16 @@ impl<B: BitSet> TowerCore<B> {
     pub fn zero_loss_mask(&self, attack: i64, defense: i64, ward: i64) -> B {
         let mut zmask = B::zero(self.words);
         for (enemy, mask) in self.monster_groups.iter() {
-            if battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty)
+            if enemy.vampire_ratio != 0.0 {
+                continue;
+            }
+            if battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty, 0)
                 == Some(0)
             {
                 zmask.or_assign(mask);
             }
         }
+        zmask.and_not_assign(&self.mutated_monster_mask);
         zmask
     }
 
@@ -24,13 +28,25 @@ impl<B: BitSet> TowerCore<B> {
         mut raw_contacts: B,
         mut blocked: B,
         allowed_mask: Option<&B>,
+        defer_leaf_hp_enabled: bool,
     ) -> (StateCore<B>, B, B, B, Vec<u32>) {
         let mut taken_indices = Vec::new();
         let mut rem = B::zero(self.words);
         let mut oneway_skip = B::zero(self.words);
         let zero = B::zero(self.words);
+        let defer_leaf_hp = defer_leaf_hp_enabled
+            && !self.vampire_mask.is_zero()
+            && !self.leaf_hp_mask.is_zero()
+            && !state.done.contains_all(&self.vampire_mask);
+        let skip_mask = if defer_leaf_hp {
+            let mut sm = self.collect_skip_mask.clone();
+            sm.or_assign(&self.leaf_hp_mask);
+            sm
+        } else {
+            self.collect_skip_mask.clone()
+        };
 
-        rem.assign_collect_rem(&raw_contacts, &state.done, &self.collect_skip_mask, &zero, allowed_mask);
+        rem.assign_collect_rem(&raw_contacts, &state.done, &skip_mask, &zero, allowed_mask);
         if rem.is_zero() {
             return (state, vis, raw_contacts, blocked, taken_indices);
         }
@@ -40,10 +56,16 @@ impl<B: BitSet> TowerCore<B> {
         let mut sub = B::zero(self.words);
 
         loop {
+            let still_defer = defer_leaf_hp && !state.done.contains_all(&self.vampire_mask);
+            let cur_skip = if still_defer {
+                &skip_mask
+            } else {
+                &self.collect_skip_mask
+            };
             rem.assign_collect_rem(
                 &raw_contacts,
                 &state.done,
-                &self.collect_skip_mask,
+                cur_skip,
                 &oneway_skip,
                 allowed_mask,
             );
@@ -158,7 +180,7 @@ impl<B: BitSet> TowerCore<B> {
                     if let Some(next_st) = self.resolve(&st, idx, origin) {
                         let (nv, nc, nb) =
                             self.step_reach_inc(&next_st.done, next_st.at_cell, &vis, &rc, &blk, idx);
-                        let (cs, cv, crc, cblk, taken) = self.collect_free(next_st, nv, nc, nb, None);
+                        let (cs, cv, crc, cblk, taken) = self.collect_free(next_st, nv, nc, nb, None, false);
                         st = cs;
                         vis = cv;
                         rc = crc;
@@ -176,7 +198,7 @@ impl<B: BitSet> TowerCore<B> {
             }
             let mut sweep: u64 = 0;
             for &mi in &monster_indices {
-                if let Some(loss) = self.battle_loss(mi, st.attack, st.defense, st.ward) {
+                if let Some(loss) = self.battle_loss(mi, st.attack, st.defense, st.ward, st.hp, Some(&st.done)) {
                     sweep = sweep.wrapping_add(loss as u64);
                 }
             }

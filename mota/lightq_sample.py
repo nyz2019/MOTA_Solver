@@ -147,7 +147,7 @@ class Tower:
     def available(self, done, start):
         return self.neighborhood(done, start)[0]
 
-    def battle_loss(self, enemy, attack, defense, ward):
+    def battle_loss(self, enemy, attack, defense, ward, hero_hp=0):
         hp, enemy_attack, enemy_defense, _, first, magic, hits = enemy
         strike = attack - enemy_defense
         if strike <= 0:

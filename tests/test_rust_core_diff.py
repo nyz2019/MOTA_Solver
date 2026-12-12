@@ -790,6 +790,322 @@ print(json.dumps(results, sort_keys=True))
         for k in ("8", "None"):
             self.assertEqual(outputs[k], ref, f"RAYON_NUM_THREADS={k} diverged from 1-thread baseline")
 
+    def test_h5_24f_mechanics_parity(self):
+        # Cover vampire_ratio, scale, trade, enemy_mutations, gated-portal relay, remote_floors & key-sell.
+        cells = {(1, x, 0) for x in range(8)} | {(2, 0, 0), (2, 1, 0), (2, 2, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 1, 0), "stat", (2, 4), "Gem"),
+            EventIR(2, (1, 2, 0), "monster", (40, 12, 4, 5, 0, False, 1, 0, 15, (0.0, 0.0, 0, 0.0, 0, 0.25)), "VampBat"),
+            EventIR(3, (1, 3, 0), "trade", ("gold", 10, 40, 2, 2, 0, ()), "TradeSage"),
+            EventIR(4, (1, 4, 0), "scale", (2, 1, 2, 1, 2, 1, 1, 1), "ScaleFairy"),
+            EventIR(5, (2, 1, 0), "monster", (60, 10, 6, 10, 0, False, 1), "BossGuard"),
+            EventIR(6, (2, 2, 0), "goal", 1, "Win"),
+        ]
+        shops = (
+            ShopIR(
+                100,
+                (1, 0, 1),
+                "QuickShop",
+                "gold",
+                ("fixed", 10, 0),
+                -1,
+                (ShopOption("Atk+4", 10, attack=4),),
+                remote=True,
+                remote_floors=frozenset({1}),
+            ),
+            ShopIR(
+                101,
+                (1, 0, 2),
+                "SellShop",
+                "gold",
+                ("fixed", -7, 0),
+                -1,
+                (ShopOption("SellY", -7, keys=((0, -1),)),),
+                remote=True,
+                remote_floors=frozenset({1}),
+            ),
+        )
+        # Portal (1, 7, 0) -> (2, 0, 0) gated by TradeSage; BossGuard mutates when VampBat dies.
+        init = IRState((1, 0, 0), 120, 6, 4, 0, 0, 0, (1, 0, 0, 0), 0, gold=10)
+        ir = StaticTowerIR(
+            "h5_24f_parity",
+            cells,
+            {(1, 7, 0): (2, 0, 0)},
+            events,
+            init,
+            (2, 2, 0),
+            (2, 2, 0),
+            shops=shops,
+            objective="reach_goal",
+            cell_prereqs={(1, 7, 0): {(1, 3, 0)}},
+            enemy_mutations={(2, 1, 0): (((1, 2, 0), (30, 8, 4, 10, 0, False, 1)),)},
+        )
+        an = TowerAnalysis(ir)
+        bridge = RustTowerBridge.from_analysis(ir, an)
+
+        vamp = events[1].value
+        for hero_hp in (50, 100, 121):
+            py_l = ir.battle_loss(vamp, 8, 4, 0, hero_hp=hero_hp)
+            rs_l = bridge.battle_loss(1, 8, 4, 0, hero_hp=hero_hp)
+            self.assertEqual(rs_l, py_l)
+
+        py_r = an.init_reach(init.done, init.at)
+        rs_r = bridge.init_reach(init.done, init.at)
+        self.assertEqual(rs_r, py_r)
+        py_cf = collect_free(ir, an, Node(init), *py_r)
+        rs_cf = bridge.collect_free(Node(init), *rs_r)
+        self.assertStateBitExact(py_cf[0].state, rs_cf[0].state, "collect_free")
+        self.assertEqual(rs_cf[1:4], py_cf[1:4])
+
+        for oidx_s, shop_i in ((0, 1), (0, 0)):
+            py_s = ir.resolve_shop(py_cf[0].state, shop_i, oidx_s, (1, 0, 0))
+            rs_s = bridge.resolve_shop(py_cf[0].state, shop_i, oidx_s, (1, 0, 0))
+            if py_s is None:
+                self.assertIsNone(rs_s)
+            else:
+                self.assertStateBitExact(py_s, rs_s, f"shop_{shop_i}")
+
+        st = py_cf[0].state
+        for idx in (1, 2, 3):
+            origin = an.pick_origin(an.init_reach(st.done, st.at)[0], idx)
+            self.assertIsNotNone(origin)
+            py_n = ir.resolve(st, idx, origin)
+            rs_n = bridge.resolve(st, idx, origin)
+            self.assertStateBitExact(py_n, rs_n, f"event_{idx}")
+            st = py_n
+            py_step = an.step_reach(st.done, st.at, *an.init_reach(st.done ^ (1 << idx), st.at), idx)
+            rs_step = bridge.step_reach_inc(st.done, st.at, *bridge.init_reach(st.done ^ (1 << idx), st.at), idx)
+            self.assertEqual(rs_step, py_step)
+
+        boss_origin = an.pick_origin(an.init_reach(st.done, st.at)[0], 4)
+        self.assertIsNotNone(boss_origin)
+        self.assertStateBitExact(
+            ir.resolve(st, 4, boss_origin),
+            bridge.resolve(st, 4, boss_origin),
+            "mutated_boss",
+        )
+
+        sol_rs, _ = solve_tower(ir, seconds=3.0, width=80)
+        self.assertIsNotNone(sol_rs)
+        fin_rs, _, min_rs = ir.verify_records(ir.unpack_route(sol_rs), require_economy=True)
+        self.assertGreaterEqual(min_rs, 1)
+        out = subprocess.check_output(
+            [
+                sys.executable,
+                "-c",
+                "from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR; "
+                "from mota.static_solver import solve_tower; "
+                "cells={(1,x,0) for x in range(8)}|{(2,0,0),(2,1,0),(2,2,0),(1,0,1),(1,0,2)}; "
+                "events=[EventIR(1,(1,1,0),'stat',(2,4),'Gem'),"
+                "EventIR(2,(1,2,0),'monster',(40,12,4,5,0,False,1,0,15,(0.0,0.0,0,0.0,0,0.25)),'VampBat'),"
+                "EventIR(3,(1,3,0),'trade',('gold',10,40,2,2,0,()),'TradeSage'),"
+                "EventIR(4,(1,4,0),'scale',(2,1,2,1,2,1,1,1),'ScaleFairy'),"
+                "EventIR(5,(2,1,0),'monster',(60,10,6,10,0,False,1),'BossGuard'),"
+                "EventIR(6,(2,2,0),'goal',1,'Win')]; "
+                "shops=(ShopIR(100,(1,0,1),'QuickShop','gold',('fixed',10,0),-1,(ShopOption('Atk+4',10,attack=4),),remote=True,remote_floors=frozenset({1})),"
+                "ShopIR(101,(1,0,2),'SellShop','gold',('fixed',-7,0),-1,(ShopOption('SellY',-7,keys=((0,-1),)),),remote=True,remote_floors=frozenset({1}))); "
+                "init=IRState((1,0,0),120,6,4,0,0,0,(1,0,0,0),0,gold=10); "
+                "ir=StaticTowerIR('h5_24f_parity',cells,{(1,7,0):(2,0,0)},events,init,(2,2,0),(2,2,0),shops=shops,objective='reach_goal',cell_prereqs={(1,7,0):{(1,3,0)}},enemy_mutations={(2,1,0):(((1,2,0),(30,8,4,10,0,False,1)),)}); "
+                "sol,_=solve_tower(ir,seconds=3.0,width=80); "
+                "fin,_,m=ir.verify_records(ir.unpack_route(sol),require_economy=True); "
+                "print(fin.hp,m)",
+            ],
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+            text=True,
+        ).strip()
+        py_hp, py_min = [int(x) for x in out.split()]
+        self.assertGreaterEqual(py_min, 1)
+        self.assertEqual(fin_rs.hp, py_hp)
+
+    def test_max_ad_exchange_and_terminal_cashout_parity(self):
+        from mota.static_solver import _max_ad_exchange_priority
+
+        script = (
+            "from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR; "
+            "from mota.static_solver import solve_tower; "
+            "cells={(1,x,0) for x in range(7)}|{(1,0,1),(1,0,2),(2,0,0),(2,1,0),(2,2,0)}; "
+            "events=[EventIR(1,(1,1,0),'door',0,'OptY'),"
+            "EventIR(2,(1,2,0),'stat',(2,1),'OptGem'),"
+            "EventIR(3,(1,3,0),'scale',(2,1,1,1,1,1,1,1),'HpScale'),"
+            "EventIR(4,(1,4,0),'scale',(1,1,2,1,2,1,1,1),'AdScale'),"
+            "EventIR(5,(1,5,0),'monster',(20,4,2,0,0,False,1,0,10),'Guard'),"
+            "EventIR(6,(2,1,0),'monster',(20,4,2,0,0,False,1,0,0),'Boss'),"
+            "EventIR(7,(2,2,0),'goal',1,'Win')]; "
+            "shops=(ShopIR(100,(1,0,1),'Shop','gold',('fixed',10,0),-1,"
+            "(ShopOption('HP+200',10,hp=200),ShopOption('ATK+2',5,attack=2),ShopOption('ATK+5',10,attack=5),ShopOption('DEF+5',10,defense=5)),"
+            "remote=True,remote_floors=frozenset({1})),"
+            "ShopIR(101,(1,0,2),'KeySell','gold',('fixed',-10,0),-1,"
+            "(ShopOption('SellY',-10,keys=((0,-1),)),),remote=True,remote_floors=frozenset({1}))); "
+            "init=IRState((1,0,0),100,10,10,0,0,0,(2,0,0,0),0,gold=20); "
+            "ir=StaticTowerIR('max_ad_parity',cells,{(1,6,0):(2,0,0)},events,init,(2,2,0),(2,2,0),shops=shops,objective='reach_goal'); "
+        )
+        ns = {}
+        exec(script, ns)
+        ir = ns["ir"]
+
+        an = TowerAnalysis(ir)
+        heur = _max_ad_exchange_priority(an)
+        self.assertEqual(heur._rust_heur_spec[0], "max_ad_exchange")
+
+        rs_vals = {}
+        for mode in ("hp", "max_ad"):
+            sol_rs, _ = solve_tower(ir, seconds=3.0, width=80, score_mode=mode)
+            self.assertIsNotNone(sol_rs)
+            fin_rs, _, min_rs = ir.verify_records(ir.unpack_route(sol_rs), require_economy=True)
+            self.assertGreaterEqual(min_rs, 1)
+            self.assertEqual(fin_rs.keys[:3], (0, 0, 0))
+            rs_vals[mode] = (fin_rs.hp, fin_rs.attack, fin_rs.defense, fin_rs.keys)
+
+            out = subprocess.check_output(
+                [
+                    sys.executable,
+                    "-c",
+                    script
+                    + f"sol,_=solve_tower(ir,seconds=3.0,width=80,score_mode={mode!r}); "
+                    "fin,_,m=ir.verify_records(ir.unpack_route(sol),require_economy=True); "
+                    "print(fin.hp,fin.attack,fin.defense,m,*fin.keys)",
+                ],
+                env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+                text=True,
+            ).strip()
+            vals = [int(x) for x in out.split()]
+            py_hp, py_a, py_d, py_min, *py_k = vals
+            self.assertGreaterEqual(py_min, 1)
+            self.assertEqual((py_hp, py_a, py_d, tuple(py_k)), rs_vals[mode], f"mode={mode}")
+
+        self.assertGreater(
+            rs_vals["max_ad"][1] + rs_vals["max_ad"][2],
+            rs_vals["hp"][1] + rs_vals["hp"][2],
+        )
+
+
+    def test_max_ad_vampire_leaf_deferral_and_parity(self):
+        # Asymmetric tower with a vampire drain, room-corner leaf potions, an alcove potion
+        # hiding a key, and a final high-HP guard so deferring leaf HP in max_ad saves HP.
+        cells = (
+            {(1, x, y) for x in range(5) for y in range(2)}
+            | {(1, 5, 1), (2, 0, 0), (2, 1, 0), (2, 2, 0)}
+        )
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 400, "CornerPotA"),
+            EventIR(2, (1, 4, 1), "hp", 100, "AlcovePot"),
+            EventIR(3, (1, 5, 1), "key", 0, "AlcoveKey"),
+            EventIR(
+                4,
+                (1, 1, 0),
+                "monster",
+                (50, 20, 10, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.5)),
+                "VampireBat",
+            ),
+            EventIR(5, (1, 3, 0), "hp", 50, "CorridorPot"),
+            EventIR(6, (2, 1, 0), "door", 0, "Door2"),
+            EventIR(7, (2, 2, 0), "monster", (50, 350, 0, 0, 0, True, 1, 0, 0), "Guard"),
+            EventIR(8, (2, 2, 0) if False else (2, 2, 0), "item", 0, "Unused") if False else EventIR(8, (2, 2, 0), "goal", 1, "Exit"),
+        ]
+        # Place Goal at (2,3,0) adjacent to Guard at (2,2,0)
+        cells.add((2, 3, 0))
+        events[-1] = EventIR(8, (2, 3, 0), "goal", 1, "Exit")
+        portals = {(1, 4, 0): (2, 0, 0)}
+        init = IRState((1, 0, 0), 200, 60, 50, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+        tower = StaticTowerIR(
+            "syn_vamp_leaf_defer",
+            cells,
+            portals,
+            events,
+            init,
+            (2, 3, 0),
+            (2, 3, 0),
+            objective="reach_goal",
+        )
+        analysis = TowerAnalysis(tower)
+        self.assertEqual(analysis.vampire_mask.bit_count(), 1)
+        self.assertGreaterEqual(analysis.leaf_hp_mask.bit_count(), 1)
+        self.assertTrue(bool(analysis.leaf_hp_mask & 1))  # CornerPotA (index 0) is leaf
+
+        # hp mode does not defer CornerPotA at root; max_ad mode defers it
+        v0, rc0, b0 = analysis.init_reach(init.done, init.at)
+        py_hp_root, *_ = collect_free(tower, analysis, Node(init), v0, rc0, b0, defer_leaf_hp=False)
+        py_ad_root, *_ = collect_free(tower, analysis, Node(init), v0, rc0, b0, defer_leaf_hp=True)
+        self.assertTrue(bool(py_hp_root.state.done & 1))
+        self.assertFalse(bool(py_ad_root.state.done & 1))
+
+        # Rust solve vs Python fallback parity in max_ad
+        sol_rs, _ = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+        self.assertIsNotNone(sol_rs)
+        recs_rs = tower.unpack_route(sol_rs)
+        st_rs, _, _ = tower.verify_records(recs_rs, require_economy=True)
+
+        script = """
+import json, os, sys
+from mota.ir import EventIR, IRState, StaticTowerIR
+from mota.static_solver import solve_tower
+cells = set((1, x, y) for x in range(5) for y in range(2)) | {(1, 5, 1), (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 3, 0)}
+events = [
+    EventIR(1, (1, 0, 1), "hp", 400, "CornerPotA"),
+    EventIR(2, (1, 4, 1), "hp", 100, "AlcovePot"),
+    EventIR(3, (1, 5, 1), "key", 0, "AlcoveKey"),
+    EventIR(4, (1, 1, 0), "monster", (50, 20, 10, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.5)), "VampireBat"),
+    EventIR(5, (1, 3, 0), "hp", 50, "CorridorPot"),
+    EventIR(6, (2, 1, 0), "door", 0, "Door2"),
+    EventIR(7, (2, 2, 0), "monster", (50, 350, 0, 0, 0, True, 1, 0, 0), "Guard"),
+    EventIR(8, (2, 3, 0), "goal", 1, "Exit"),
+]
+init = IRState((1, 0, 0), 200, 60, 50, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+tower = StaticTowerIR("syn_vamp_leaf_defer", cells, {(1, 4, 0): (2, 0, 0)}, events, init, (2, 3, 0), (2, 3, 0), objective="reach_goal")
+sol, _ = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+recs = tower.unpack_route(sol)
+st, _, _ = tower.verify_records(recs, require_economy=True)
+print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "done": st.done}))
+"""
+        proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+        )
+        py_res = json.loads(proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(py_res["hp"], st_rs.hp)
+        self.assertEqual(py_res["atk"], st_rs.attack)
+        self.assertEqual(py_res["def"], st_rs.defense)
+        self.assertEqual(py_res["done"], st_rs.done)
+
+    def test_max_ad_zero_hp_disguised_lvup_rust_vs_python_parity(self):
+        script = """
+import json
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+from mota.static_solver import solve_tower
+cells = {(1, x, 0) for x in range(5)}
+events = [
+    EventIR(1, (1, 2, 0), "monster", (50, 10, 5, 0, 0, False, 1, 0, 0), "Slime"),
+    EventIR(2, (1, 4, 0), "goal", 1, "Exit"),
+]
+shops = (ShopIR(1, (1, 0, 0), "XP Elder", "xp", ("fixed", 90, 0), -1, (
+    ShopOption("Lv3 (+3000HP/+20A/+20D)", 270, hp=3000, attack=20, defense=20),
+    ShopOption("+17 ATK (90)", 90, attack=17),
+    ShopOption("+17 DEF (90)", 90, defense=17),
+    ShopOption("+500 HP (50)", 50, hp=500),
+), remote=True),)
+init = IRState((1, 0, 0), 100, 20, 20, 0, 270, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+tower = StaticTowerIR("syn_disguised", cells, {}, events, init, (1, 4, 0), (1, 4, 0), objective="reach_goal", shops=shops)
+sol, _ = solve_tower(tower, seconds=5.0, width=60, score_mode="max_ad")
+recs = tower.unpack_route(sol)
+st, _, _ = tower.verify_records(recs, require_economy=True)
+print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "xp": st.xp, "done": st.done}))
+"""
+        rs_proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True)
+        py_proc = subprocess.run(
+            [sys.executable, "-c", script],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={**os.environ, "MOTA_DISABLE_RUST": "1"},
+        )
+        rs_res = json.loads(rs_proc.stdout.strip().splitlines()[-1])
+        py_res = json.loads(py_proc.stdout.strip().splitlines()[-1])
+        self.assertEqual(rs_res, py_res)
+        self.assertGreaterEqual(rs_res["atk"] + rs_res["def"], 91)
+
 
 if __name__ == "__main__":
     unittest.main()
