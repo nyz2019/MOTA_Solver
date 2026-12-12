@@ -236,7 +236,8 @@ class CorpusScreenTests(unittest.TestCase):
         self.assertFalse(rec_forest["has_combat_rng"])
         self.assertEqual(rec_forest["playable_maps"], 8)
         self.assertEqual(rec_forest["enemy_traits_used"], ["魔攻"])
-        self.assertEqual(rec_forest["tier"], "S1_classic_static")
+        self.assertEqual(rec_forest["static_gimmick"], "manual_equip_slot")
+        self.assertEqual(rec_forest["tier"], "S2_gimmick_or_unsupported")
 
         rel_sun = "已知作者的魔塔/123456756q - 太阳魔塔改"
         rec_sun = screen_rmxp_tower(str(CORPUS_ROOT / rel_sun), rel_sun, "known_author")
@@ -518,6 +519,47 @@ end
                 ),
                 "S2_spatial_or_tool_static",
                 lambda r: "山崩(破墙)" in r.get("special_tools", []),
+            ),
+            (
+                "manual_equip_slot",
+                (lambda: (
+                    db := _make_db(
+                        {
+                            10: _ev(10, 5, 4, [_pg([_c(122, 78, 78, 0, 0, 2), _c(122, 20, 20, 0, 0, 1), _c(117, 11), _c(0)], graphic="SwordA")]),
+                            11: _ev(11, 6, 4, [_pg([_c(122, 78, 78, 0, 0, 2), _c(122, 20, 20, 0, 0, 2), _c(117, 11), _c(0)], graphic="SwordB")]),
+                        },
+                        common=[None] * 6 + [SimpleNamespace(name="物品", list=[
+                            _c(111, 1, 78, 0, 1, 0), _c(355, "$game_party.gain_item($game_variables[20], +1)", indent=1), _c(412),
+                            _c(111, 1, 78, 0, 2, 0), _c(355, "$game_party.gain_weapon($game_variables[20], +1)", indent=1), _c(412),
+                            _c(111, 1, 78, 0, 3, 0), _c(355, "$game_party.gain_armor($game_variables[20], +1)", indent=1), _c(412),
+                        ])],
+                    ),
+                    db.__setitem__("weapons.rxdata", [
+                        None,
+                        SimpleNamespace(name="攻剑", atk=0, pdef=0, mdef=0, str_plus=10, dex_plus=0, agi_plus=0, int_plus=0, plus_state_set=[]),
+                        SimpleNamespace(name="防剑", atk=0, pdef=0, mdef=0, str_plus=0, dex_plus=10, agi_plus=0, int_plus=0, plus_state_set=[]),
+                    ]),
+                    db,
+                )[-1])(),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "manual_equip_slot",
+            ),
+            (
+                "monotone_equip_stays_static",
+                (lambda: (
+                    db := _make_db({
+                        10: _ev(10, 5, 4, [_pg([_c(127, 1, 0, 0, 1), _c(0)], graphic="SwordA")]),
+                        11: _ev(11, 6, 4, [_pg([_c(127, 2, 0, 0, 1), _c(0)], graphic="SwordB")]),
+                    }),
+                    db.__setitem__("weapons.rxdata", [
+                        None,
+                        SimpleNamespace(name="铁剑", atk=0, pdef=0, mdef=0, str_plus=10, dex_plus=0, agi_plus=0, int_plus=0, plus_state_set=[]),
+                        SimpleNamespace(name="银剑", atk=0, pdef=0, mdef=0, str_plus=25, dex_plus=0, agi_plus=0, int_plus=0, plus_state_set=[]),
+                    ]),
+                    db,
+                )[-1])(),
+                ("S0_pure_static", "S1_classic_static"),
+                lambda r: r.get("static_gimmick") is None,
             ),
         ]
 

@@ -1411,10 +1411,50 @@ class CorpusTriageTests(unittest.TestCase):
         db["weapons.rxdata"] = [None, _wpn("攻剑", 10, 0), _wpn("防剑", 0, 10)]
         with _fixture_loader(db):
             ir, audit = load_rmxp_7630("synthetic")
+            rec = screen_rmxp_tower("synthetic", "synthetic", "triage")
         self.assertEqual(audit["equip_items_parsed"], 0)
         self.assertEqual(audit["ignored_equip_items"], 2)
         self.assertEqual(audit["ignored_equip_reason"], "manual_equip_slot")
         self.assertFalse(any(e.kind == "equip" for e in ir.events))
+        from mota.corpus_screen import classify_tower
+
+        self.assertEqual(rec["static_gimmick"], "manual_equip_slot")
+        self.assertEqual(
+            classify_tower({**rec, "template_family": "7630_v1", "monsters_total": 5})[0],
+            "S2_gimmick_or_unsupported",
+        )
+
+    def test_ce7_landing_skips_opposite_alt_marker_and_ignores_self_transfer(self):
+        from mota.adapters.rmxp_7630 import _pick_ce7_landing
+
+        dst_map = SimpleNamespace(
+            width=20,
+            height=15,
+            events={
+                1: SimpleNamespace(id=1, name="下楼", x=1, y=13),
+                2: SimpleNamespace(id=2, name="上楼", x=18, y=1),
+                4: SimpleNamespace(id=4, name="下楼", x=1, y=11),
+                5: SimpleNamespace(id=5, name="下楼", x=17, y=1),
+            },
+        )
+        cells = {(4, 1, 12), (4, 2, 13), (4, 17, 2), (4, 18, 2)}
+        self.assertEqual(_pick_ce7_landing(4, dst_map, 1, False, cells), (1, 13))
+        self.assertEqual(_pick_ce7_landing(4, dst_map, -1, False, cells), (18, 1))
+
+        # An event on tile (4, 2, 0) starting with an in-place 201 alignment to (4, 2, 0)
+        # must not become a self-loop portal that swallows its item grant.
+        inplace_grant = _event(
+            2,
+            _cmd(201, 0, 4, 2, 0, 0, 0),
+            _cmd(126, 1, 0, 0, 2),
+            name="剧情给钥匙",
+        )
+        boss = _event(3, _cmd(117, 1), _cmd(101, "你赢了！"), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[inplace_grant, boss], common={1: [_cmd(0)]})
+        with _fixture_loader(db):
+            ir, _ = load_rmxp_7630("synthetic")
+        self.assertNotIn((4, 2, 0), ir.portals)
+        self.assertTrue(any(e.at == (4, 2, 0) and e.kind == "key" and e.value == (0, 2) for e in ir.events))
 
     def _p3_gate(self, x, *, vid=0, kval=0, sw1=0, sw2=0, cmds1=None, name="暗墙?"):
         def _cond(*, v=0, kv=0, s1=0, s2=0, ss=None):

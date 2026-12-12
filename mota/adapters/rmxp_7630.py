@@ -1636,8 +1636,8 @@ def _pick_ce7_landing(dst_mid, dst_map, direction, use_alt_stair, cells):
             _add_cand((ev.x, ev.y))
 
     target_kw = "上楼" if direction < 0 else "下楼"
-    for _, ev in sorted(dst_map.events.items()):
-        if target_kw in string(getattr(ev, "name", "")):
+    for eid, ev in sorted(dst_map.events.items()):
+        if eid not in (1, 2, 4, 5) and target_kw in string(getattr(ev, "name", "")):
             _add_cand((ev.x, ev.y))
 
     connected = [
@@ -1979,10 +1979,11 @@ def load_rmxp_7630(game_dir, objective="auto"):
             if not is_monster:
                 _record_non_monster_var_writes(pages, impure_vars)
 
-            # 1. Direct transfer / CE 7 stair portals
+            # 1. Direct transfer / CE 7 stair portals (ignore in-place cutscene self-transfers)
             direct_201 = [
                 c.parameters for c in all_cmds
                 if c.code == 201 and c.parameters and c.parameters[0] == 0 and c.parameters[1] in playable_set
+                and (c.parameters[1], c.parameters[2], c.parameters[3]) != pos
             ]
             if direct_201 and not (1 in ce_calls or mm):
                 _, dst_mid, dst_x, dst_y = direct_201[0][:4]

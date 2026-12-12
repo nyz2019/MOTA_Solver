@@ -6570,14 +6570,21 @@ def solve_tower(
                 prog_mask_r3 = analysis.work_mask | analysis.gem_mask
                 cp_anchors = _select_r3_anchors(r3_anchors, best_near, prog_mask_r3, limit=2)
                 cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5)
+                cp_bal_heur = _shop_exchange_priority(analysis, 1.45, 1.45, 1.0)
                 cp_w = min(max(width * 2, 500), 650) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
+                rescue_specs = (
+                    (0.85, cp_heur, True, "85"),
+                    (0.80, cp_heur, True, "80"),
+                    (0.75, cp_bal_heur, False, "75_nohp"),
+                    (0.65, cp_heur, True, "65"),
+                )
                 for anchor in cp_anchors:
                     if best is not None or perf_counter() >= fallback_end:
                         break
                     chain = _chain_nodes(anchor)
                     if len(chain) < 20:
                         continue
-                    for frac in (0.85, 0.80, 0.65):
+                    for frac, r_cp_heur, r_cp_hp, r_suffix in rescue_specs:
                         now = perf_counter()
                         if now >= fallback_end or best is not None:
                             break
@@ -6589,13 +6596,13 @@ def solve_tower(
                             analysis,
                             cp_w,
                             all_doors,
-                            cp_heur,
+                            r_cp_heur,
                             start_node=chain[cp_idx],
                             deadline=cp_dl,
                             enable_macros=enable_macros,
                             lazy_hp=True,
                             diagnostics=rdiag,
-                            allow_hp_buys=True,
+                            allow_hp_buys=r_cp_hp,
                             goal_progress_bonus=300.0,
                             macro_cap_frac=0.25,
                             diversity_mode=1,
@@ -6603,13 +6610,13 @@ def solve_tower(
                         total_expanded += expanded
                         if sol is not None and (best is None or sol.state.hp > best.state.hp):
                             best = sol
-                            best_heur = cp_heur
+                            best_heur = r_cp_heur
                         best_near, best_near_key, best_near_heur = _update_near(
-                            tower, analysis, near, best_near, best_near_key, cp_heur, best_near_heur, req_complete_nears
+                            tower, analysis, near, best_near, best_near_key, r_cp_heur, best_near_heur, req_complete_nears
                         )
                         prog_mask = analysis.work_mask | analysis.gem_mask
                         log_run({
-                            "run": f"rust_prefix_rescue_{int(frac * 100)}",
+                            "run": f"rust_prefix_rescue_{r_suffix}",
                             "seconds": round(perf_counter() - now, 2),
                             "width": cp_w,
                             "expanded": expanded,

@@ -439,6 +439,10 @@ def _item_grants(commands, ce11_mode):
         p = cmd.parameters
         if cmd.code == 126 and len(p) >= 4 and p[1:3] == [0, 0]:
             yield "item", p[0], p[3]
+        elif cmd.code == 127 and len(p) >= 4 and p[1:3] == [0, 0]:
+            yield "weapon", p[0], p[3]
+        elif cmd.code == 128 and len(p) >= 4 and p[1:3] == [0, 0]:
+            yield "armor", p[0], p[3]
         elif cmd.code == 122 and len(p) >= 5:
             _update_ce11_args(args, p)
         elif cmd.code == 117 and p == [11] and (args.get(20) or 0) > 0:
@@ -751,6 +755,132 @@ def _detect_static_gimmicks(playable_mids, maps):
     if any(v in var_inc_mon and v in var_set_pos_mon for v in gate_vars):
         return "nonmonotone_var_reset_puzzle"
     return None
+
+
+def _extract_screen_equip_sets(actors, classes):
+    if len(actors) <= 1 or actors[1] is None:
+        return None, None, {}
+    a1 = actors[1]
+    init_ids = {}
+    wid = int(getattr(a1, "weapon_id", 0) or 0)
+    if wid > 0:
+        init_ids[0] = ("weapon", wid)
+    for idx in range(1, 5):
+        aid = int(getattr(a1, f"armor{idx}_id", 0) or 0)
+        if aid > 0:
+            init_ids[idx] = ("armor", aid)
+    cid = int(getattr(a1, "class_id", 0) or 0)
+    if not classes or cid <= 0 or cid >= len(classes) or classes[cid] is None:
+        return None, None, init_ids
+    cls = classes[cid]
+    wset = set(getattr(cls, "weapon_set", ()) or ())
+    aset = set(getattr(cls, "armor_set", ()) or ())
+    return wset, aset, init_ids
+
+
+def _parse_screen_equip_item(kind, iid, weapons, armors, weapon_set, armor_set):
+    if kind == "weapon":
+        if not weapons or iid <= 0 or iid >= len(weapons) or weapons[iid] is None:
+            return None
+        if weapon_set is not None and iid not in weapon_set:
+            return None
+        eq = weapons[iid]
+        if (
+            int(getattr(eq, "atk", 0) or 0) != 0
+            or int(getattr(eq, "pdef", 0) or 0) != 0
+            or int(getattr(eq, "mdef", 0) or 0) != 0
+            or int(getattr(eq, "agi_plus", 0) or 0) != 0
+            or bool(getattr(eq, "plus_state_set", ()) or ())
+        ):
+            return None
+        ea = int(getattr(eq, "str_plus", 0) or 0)
+        ed = int(getattr(eq, "dex_plus", 0) or 0)
+        ew = int(getattr(eq, "int_plus", 0) or 0)
+        if ea < 0 or ed < 0 or ew < 0:
+            return None
+        return 0, ea, ed, ew
+    if kind == "armor":
+        if not armors or iid <= 0 or iid >= len(armors) or armors[iid] is None:
+            return None
+        if armor_set is not None and iid not in armor_set:
+            return None
+        eq = armors[iid]
+        if (
+            int(getattr(eq, "pdef", 0) or 0) != 0
+            or int(getattr(eq, "mdef", 0) or 0) != 0
+            or int(getattr(eq, "agi_plus", 0) or 0) != 0
+            or int(getattr(eq, "auto_state_id", 0) or 0) != 0
+        ):
+            return None
+        fields = getattr(eq, "fields", None)
+        if isinstance(fields, dict) and "kind" in fields:
+            akind = int(fields["kind"])
+        else:
+            raw_k = getattr(eq, "kind", 0)
+            akind = int(raw_k) if isinstance(raw_k, int) else int(getattr(eq, "armor_kind", 0))
+        if akind < 0 or akind > 3:
+            return None
+        ea = int(getattr(eq, "str_plus", 0) or 0)
+        ed = int(getattr(eq, "dex_plus", 0) or 0)
+        ew = int(getattr(eq, "int_plus", 0) or 0)
+        if ea < 0 or ed < 0 or ew < 0:
+            return None
+        return 1 + akind, ea, ed, ew
+    return None
+
+
+def _has_manual_equip_slot(playable_mids, maps, ce11_mode, actors, classes, weapons, armors):
+    """Detect non-monotone or active/zero-stat equipment switching mechanics."""
+    if ce11_mode != "category" and not any(weapons[1:]) and not any(armors[1:]):
+        return False
+    weapon_set, armor_set, init_ids = _extract_screen_equip_sets(actors, classes)
+    equips_by_slot = {}
+    for mid in playable_mids:
+        mobj = maps.get(mid)
+        if mobj is None or not hasattr(mobj, "events"):
+            continue
+        for ev in mobj.events.values():
+            pages = getattr(ev, "pages", ()) or ()
+            if not pages:
+                continue
+            equip_grants = [
+                (kind, iid)
+                for pg in pages
+                for kind, iid, qty in _item_grants(getattr(pg, "list", ()) or (), ce11_mode)
+                if kind in ("weapon", "armor") and qty > 0
+            ]
+            if not equip_grants:
+                continue
+            all_cmds = [c for pg in pages for c in (getattr(pg, "list", ()) or ()) if c.code]
+            ce_calls = {c.parameters[0] for c in all_cmds if c.code == 117 and c.parameters}
+            codes_present = {c.code for c in all_cmds}
+            if (14 in ce_calls) or (302 in codes_present) or (125 in codes_present and 102 in codes_present):
+                return True
+            parsed = [
+                _parse_screen_equip_item(k, iid, weapons, armors, weapon_set, armor_set)
+                for k, iid in equip_grants
+            ]
+            nonzero = [pe for pe in parsed if pe is not None and (pe[1] or pe[2] or pe[3])]
+            if not all(pe is not None for pe in parsed) or len(nonzero) != 1:
+                return True
+            raw_slot, ea, ed, ew = nonzero[0]
+            equips_by_slot.setdefault(raw_slot, []).append((ea, ed, ew))
+
+    for raw_slot, stats_seq in equips_by_slot.items():
+        if raw_slot in init_ids:
+            init_kind, init_iid = init_ids[raw_slot]
+            parsed_init = _parse_screen_equip_item(init_kind, init_iid, weapons, armors, weapon_set, armor_set)
+            if parsed_init is not None and any(parsed_init[1:4]):
+                stats_seq = [*stats_seq, parsed_init[1:4]]
+        uniq = list(dict.fromkeys(stats_seq))
+        is_monotone = all(
+            all(x <= y for x, y in zip(a, b)) or all(x >= y for x, y in zip(a, b))
+            for i, a in enumerate(uniq)
+            for b in uniq[i + 1:]
+        )
+        if not is_monotone:
+            return True
+    return False
 
 
 def _detect_p1_gimmick(file_map, sys_obj, minfos, common_events, playable_mids, maps):
@@ -1186,6 +1316,14 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         enemies = load(en_p) or []
         items = load(it_p) if it_p else []
         scripts = load(sc_p) if sc_p else []
+        wp_p = fmap.get("weapons.rxdata")
+        ar_p = fmap.get("armors.rxdata")
+        ac_p = fmap.get("actors.rxdata")
+        cl_p = fmap.get("classes.rxdata")
+        weapons = (load(wp_p) or []) if wp_p else []
+        armors = (load(ar_p) or []) if ar_p else []
+        actors = (load(ac_p) or []) if ac_p else []
+        classes = (load(cl_p) or []) if cl_p else []
 
         rec["total_maps"] = len(minfos)
         rec["template_family"] = _detect_template_family(ce_list)
@@ -1200,7 +1338,12 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
             _detect_p1_gimmick(fmap, sys_obj, minfos, ce_list, playable_mids, loaded_maps)
             or _detect_nonstandard_gimmick(loaded_maps, ce_list, scripts)
         )
+        ce11_mode = _ce11_mode(ce_list)
         rec["static_gimmick"] = _detect_static_gimmicks(playable_mids, loaded_maps)
+        if rec["static_gimmick"] is None and _has_manual_equip_slot(
+            playable_mids, loaded_maps, ce11_mode, actors, classes, weapons, armors
+        ):
+            rec["static_gimmick"] = "manual_equip_slot"
         if not rec.get("custom_script"):
             rec["custom_combat_formula"] = _detect_custom_combat_formula(scripts)
 
@@ -1217,7 +1360,6 @@ def screen_rmxp_tower(game_dir_str, rel_path, category):
         keys_by_name = Counter()
         special_tools = set()
         passive_items = set()
-        ce11_mode = _ce11_mode(ce_list)
 
         for mid in playable_mids:
             mobj = loaded_maps.get(mid)
