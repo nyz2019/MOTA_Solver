@@ -1,14 +1,21 @@
 """Unit tests for scarlet.universal_rules and scarlet.advisor."""
 from __future__ import annotations
 
+import json
+import threading
+import urllib.request
+
 import pytest
 
 from scarlet.advisor import format_advice_text, generate_tactical_advice
+from scarlet.companion import make_scarlet_server
 from scarlet.live_save import (
     DEFAULT_SCARLET_DB_DIR,
     LiveSaveSnapshot,
     ScarletDatabase,
     align_snapshot_to_database,
+    encode_godot_var_string,
+    encrypt_godot_gdec,
 )
 from scarlet.universal_rules import (
     apply_exp_gain,
@@ -188,3 +195,99 @@ def test_advisor_low_hp_warning_and_c2_temple_support():
     c2_report = generate_tactical_advice(c2_res, db, top_k=5)
     assert c2_report.level["id"] == "C2_Temple"
     assert c2_report.frontier_summary["reachable_rooms"] >= 1
+
+
+def test_companion_http_live_advice_and_overlay(tmp_path):
+    if not (DEFAULT_SCARLET_DB_DIR / "index.json").is_file():
+        pytest.skip("datasets/scarlet not present")
+
+    pw = "http-advisor-test-pass"
+    server = make_scarlet_server(
+        host="127.0.0.1",
+        port=0,
+        userdata_dir=tmp_path,
+        save_passphrase=pw,
+        db_dir=DEFAULT_SCARLET_DB_DIR,
+    )
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        base = f"http://127.0.0.1:{port}"
+        with urllib.request.urlopen(f"{base}/overlay.html", timeout=5) as resp:
+            html = resp.read().decode("utf-8")
+            assert "实时战术顾问" in html
+
+        # 1. Empty directory
+        with urllib.request.urlopen(f"{base}/api/scarlet/live_advice", timeout=5) as resp:
+            d0 = json.loads(resp.read().decode("utf-8"))
+            assert d0["status"] == "EMPTY"
+
+        # 2. Write encrypted autoSave1.save
+        raw_save = {
+            "time": 1750225100.0,
+            "gameData": {
+                "level": 2,
+                "hp": 1100,
+                "maxHp": 1100,
+                "mp": 10,
+                "maxMp": 10,
+                "atk": 6,
+                "def": 6,
+                "mdef": 3,
+                "spd": 5,
+                "exp": 84,
+                "gold": 182,
+                "bloodPoint": 3,
+                "hp_pool": 0,
+                "talent_point": 0,
+                "max_talent_point": 3,
+                "gameDifficulty": 1,
+                "item": {"1": 2, "2": 0, "3": 0, "4": 0},
+                "equip": {"weapon": "2", "jewery_1": None},
+                "talent": {"2": 2},
+                "skill": ["10002"],
+                "formula": [],
+                "gameVariables": {
+                    "challengeMode": True,
+                    "SelectMissionId": 5,
+                    "mapName": "遗迹 上层",
+                    "EnteredMaps": ["Relic_00", "Relic_01"],
+                    "skills_battleReady": ["10002"],
+                },
+            },
+            "playerData": {"Player": {"mapKey": "Relic_01", "position": "(12, 11)", "direction": 3}},
+            "mapData": {},
+        }
+        enc = encrypt_godot_gdec(encode_godot_var_string(json.dumps(raw_save, ensure_ascii=False)), passphrase=pw)
+        (tmp_path / "autoSave1.save").write_bytes(enc)
+
+        with urllib.request.urlopen(f"{base}/api/scarlet/live_advice?top_k=4", timeout=5) as resp:
+            d1 = json.loads(resp.read().decode("utf-8"))
+            assert d1["status"] == "OK"
+            assert d1["event"] == "initial"
+            assert d1["advice"]["level"]["id"] == "C1_Relic"
+            assert len(d1["advice"]["recommendations"]) >= 1
+
+        # 3. Cached unchanged poll
+        with urllib.request.urlopen(f"{base}/api/scarlet/live_advice?top_k=4", timeout=5) as resp:
+            d2 = json.loads(resp.read().decode("utf-8"))
+            assert d2["status"] == "OK"
+            assert d2["event"] == "unchanged"
+
+        # 4. POST inline save_dict
+        req = urllib.request.Request(
+            f"{base}/api/scarlet/live_advice",
+            data=json.dumps({"save_dict": raw_save, "top_k": 3}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            d3 = json.loads(resp.read().decode("utf-8"))
+            assert d3["status"] == "OK"
+            assert d3["event"] == "inline"
+            assert len(d3["advice"]["recommendations"]) <= 3
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

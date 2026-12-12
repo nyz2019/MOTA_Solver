@@ -11,10 +11,13 @@ from __future__ import annotations
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import time
-from typing import Optional
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlparse
 
+from .advisor import generate_tactical_advice
 from .context import ContextTracker, FrameCues, ProcessObservation, probe_windows_process
 from .domain import (
     EventSpec,
@@ -24,6 +27,15 @@ from .domain import (
     ScarletState,
     StatTriple,
     WorldSpec,
+)
+from .live_save import (
+    DEFAULT_SCARLET_DB_DIR,
+    LiveSaveSnapshot,
+    SaveError,
+    ScarletDatabase,
+    ScarletSaveWatcher,
+    align_snapshot_to_database,
+    load_scarlet_save_file,
 )
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
 from .solver import solve_exact
@@ -122,11 +134,46 @@ def make_scarlet_server(
     host: str = "127.0.0.1",
     port: int = 8766,
     frame_ttl_ms: int = 1500,
+    userdata_dir: Optional[str | Path] = None,
+    save_passphrase: Optional[str] = None,
+    db_dir: Optional[str | Path] = None,
+    default_top_k: int = 5,
 ) -> ThreadingHTTPServer:
-    """Create a context-gated local HTTP/JSON companion server."""
+    """Create a context-gated local HTTP/JSON companion server with live save advisor."""
     active_world = world or build_toy_reference_world()
     active_ruleset: RuleSet = ruleset or UnverifiedScarletRuleSet()
     tracker = ContextTracker(frame_ttl_ms=frame_ttl_ms)
+
+    resolved_userdata = userdata_dir or os.environ.get("MOTA_SCARLET_USERDATA_DIR")
+    resolved_db_dir = Path(db_dir) if db_dir else DEFAULT_SCARLET_DB_DIR
+    live_state: dict[str, Any] = {
+        "db": None,
+        "watcher": (
+            ScarletSaveWatcher(resolved_userdata, passphrase=save_passphrase)
+            if resolved_userdata
+            else None
+        ),
+        "cache_key": None,
+        "cached_advice": None,
+        "last_event_meta": {},
+    }
+
+    def _get_db() -> ScarletDatabase:
+        if live_state["db"] is None:
+            live_state["db"] = ScarletDatabase(resolved_db_dir)
+        return live_state["db"]
+
+    def _evaluate_snapshot(snap: LiveSaveSnapshot, *, top_k: int, max_room_hops: int = 3) -> dict[str, Any]:
+        cache_key = (snap.content_hash, top_k, max_room_hops)
+        if live_state["cache_key"] == cache_key and live_state["cached_advice"] is not None:
+            return live_state["cached_advice"]
+        db = _get_db()
+        residual = align_snapshot_to_database(snap, db)
+        report = generate_tactical_advice(residual, db, top_k=top_k, max_room_hops=max_room_hops)
+        advice_dict = report.to_dict()
+        live_state["cache_key"] = cache_key
+        live_state["cached_advice"] = advice_dict
+        return advice_dict
 
     def _now_ms() -> int:
         return int(time.monotonic() * 1000)
@@ -167,13 +214,16 @@ def make_scarlet_server(
 
         def do_GET(self) -> None:
             now_ms = _now_ms()
-            if self.path in ("/", "/overlay.html"):
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query)
+            if path in ("/", "/overlay.html"):
                 if OVERLAY_HTML.is_file():
                     self._send_bytes(200, "text/html; charset=utf-8", OVERLAY_HTML.read_bytes())
                 else:
                     self._send_json(404, {"error": "overlay_missing"})
                 return
-            if self.path == "/health":
+            if path == "/health":
                 snap = tracker.snapshot(
                     now_ms,
                     world_state_complete=(active_world.initial_state.completeness == "fully_known_for_ruleset"),
@@ -189,10 +239,11 @@ def make_scarlet_server(
                         "epoch": snap["epoch"],
                         "process_status": snap["process_status"],
                         "solver_allowed": snap["solver_allowed"],
+                        "live_save_enabled": live_state["watcher"] is not None,
                     },
                 )
                 return
-            if self.path == "/api/scarlet/context":
+            if path == "/api/scarlet/context":
                 snap = tracker.snapshot(
                     now_ms,
                     world_state_complete=(active_world.initial_state.completeness == "fully_known_for_ruleset"),
@@ -200,7 +251,7 @@ def make_scarlet_server(
                 )
                 self._send_json(200, snap)
                 return
-            if self.path == "/api/scarlet/plan":
+            if path == "/api/scarlet/plan":
                 result = plan_with_context_gate(
                     tracker,
                     active_world,
@@ -209,6 +260,74 @@ def make_scarlet_server(
                     world_state_complete=(active_world.initial_state.completeness == "fully_known_for_ruleset"),
                 )
                 self._send_json(200, result)
+                return
+            if path in ("/api/scarlet/live_advice", "/api/scarlet/advise"):
+                t0 = time.perf_counter()
+                watcher: Optional[ScarletSaveWatcher] = live_state["watcher"]
+                if watcher is None:
+                    self._send_json(
+                        200,
+                        {
+                            "status": "NO_USERDATA_CONFIGURED",
+                            "event": "unconfigured",
+                            "hint": "启动时传入 --userdata <Godot存档目录> 或设置环境变量 MOTA_SCARLET_USERDATA_DIR",
+                            "elapsed_ms": 0.0,
+                            "advice": None,
+                        },
+                    )
+                    return
+                try:
+                    top_k = int((qs.get("top_k") or [default_top_k])[0])
+                    max_hops = int((qs.get("max_room_hops") or [3])[0])
+                except ValueError:
+                    top_k, max_hops = default_top_k, 3
+                try:
+                    ev = watcher.poll()
+                except SaveError as exc:
+                    self._send_json(
+                        200,
+                        {
+                            "status": "ERROR",
+                            "event": "error",
+                            "error": str(exc),
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                            "advice": None,
+                        },
+                    )
+                    return
+                if ev.snapshot is None:
+                    self._send_json(
+                        200,
+                        {
+                            "status": "EMPTY",
+                            "event": ev.kind,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                            "advice": None,
+                        },
+                    )
+                    return
+                advice_dict = _evaluate_snapshot(ev.snapshot, top_k=top_k, max_room_hops=max_hops)
+                if ev.kind != "unchanged":
+                    live_state["last_event_meta"] = {
+                        "delta_stats": ev.delta_stats,
+                        "newly_cleared_in_room": list(ev.newly_cleared_in_room),
+                        "reverted_in_room": list(ev.reverted_in_room),
+                    }
+                meta = live_state["last_event_meta"]
+                self._send_json(
+                    200,
+                    {
+                        "status": "OK",
+                        "event": ev.kind,
+                        "source_kind": ev.snapshot.source_kind,
+                        "slot_index": ev.snapshot.slot_index,
+                        "delta_stats": meta.get("delta_stats", {}),
+                        "newly_cleared_in_room": meta.get("newly_cleared_in_room", []),
+                        "reverted_in_room": meta.get("reverted_in_room", []),
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                        "advice": advice_dict,
+                    },
+                )
                 return
             self._send_json(404, {"error": "not_found"})
 
@@ -306,6 +425,49 @@ def make_scarlet_server(
                 self._send_json(200, result)
                 return
 
+            if self.path == "/api/scarlet/live_advice":
+                t0 = time.perf_counter()
+                top_k = int(body.get("top_k", default_top_k))
+                max_hops = int(body.get("max_room_hops", 3))
+                if isinstance(body.get("save_dict"), dict):
+                    snap = LiveSaveSnapshot.from_save_dict(
+                        body["save_dict"],
+                        source_path=str(body.get("source_path", "inline.save")),
+                    )
+                    advice_dict = _evaluate_snapshot(snap, top_k=top_k, max_room_hops=max_hops)
+                    self._send_json(
+                        200,
+                        {
+                            "status": "OK",
+                            "event": "inline",
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                            "advice": advice_dict,
+                        },
+                    )
+                    return
+                if body.get("save_file"):
+                    try:
+                        fpath = Path(str(body["save_file"]))
+                        data = load_scarlet_save_file(fpath, passphrase=body.get("passphrase") or save_passphrase)
+                        snap = LiveSaveSnapshot.from_save_dict(
+                            data, source_path=str(fpath), mtime_ns=fpath.stat().st_mtime_ns
+                        )
+                        advice_dict = _evaluate_snapshot(snap, top_k=top_k, max_room_hops=max_hops)
+                        self._send_json(
+                            200,
+                            {
+                                "status": "OK",
+                                "event": "file",
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                                "advice": advice_dict,
+                            },
+                        )
+                    except (OSError, SaveError) as exc:
+                        self._send_json(400, {"status": "ERROR", "error": str(exc)})
+                    return
+                self._send_json(400, {"error": "Provide `save_dict` or `save_file`"})
+                return
+
             self._send_json(404, {"error": "not_found"})
 
         def log_message(self, format, *args) -> None:
@@ -315,11 +477,14 @@ def make_scarlet_server(
 
 
 def main(argv: Optional[list[str]] = None) -> None:
-    parser = argparse.ArgumentParser(description="Chronicle of Scarlet context-gated companion & verifier CLI")
+    parser = argparse.ArgumentParser(description="Chronicle of Scarlet context-gated companion & live tactical advisor")
     parser.add_argument("--serve", action="store_true", help="Run local HTTP/JSON companion server")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8766)
-    parser.add_argument("--userdata", help="Optional path to plaintext Godot userdata folder")
+    parser.add_argument("--userdata", help="Path to Godot userdata folder (for live save watching or summary)")
+    parser.add_argument("--passphrase", default=None, help="Optional save passphrase (or set MOTA_SCARLET_SAVE_PASS)")
+    parser.add_argument("--db-dir", default=str(DEFAULT_SCARLET_DB_DIR), help="Path to datasets/scarlet")
+    parser.add_argument("--top-k", type=int, default=5, help="Default number of top tactical recommendations")
     parser.add_argument("--probe", action="store_true", help="Run read-only Windows process metadata probe")
     parser.add_argument("--toy-check", action="store_true", help="Run synthetic toy-v1 exact solver check")
     args = parser.parse_args(argv)
@@ -328,19 +493,27 @@ def main(argv: Optional[list[str]] = None) -> None:
         print(json.dumps(probe_windows_process(), ensure_ascii=False, indent=2))
         return
 
-    if args.userdata:
-        print(json.dumps(load_scarlet_userdata_summary(args.userdata), ensure_ascii=False, indent=2))
-        return
-
     if args.serve:
-        server = make_scarlet_server(host=args.host, port=args.port)
-        print(f"Scarlet context-gated companion listening on http://{args.host}:{args.port}")
+        server = make_scarlet_server(
+            host=args.host,
+            port=args.port,
+            userdata_dir=args.userdata,
+            save_passphrase=args.passphrase,
+            db_dir=args.db_dir,
+            default_top_k=args.top_k,
+        )
+        mode_note = f" (live save dir: {args.userdata})" if args.userdata else ""
+        print(f"Scarlet companion & tactical advisor listening on http://{args.host}:{args.port}{mode_note}")
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             server.server_close()
+        return
+
+    if args.userdata:
+        print(json.dumps(load_scarlet_userdata_summary(args.userdata), ensure_ascii=False, indent=2))
         return
 
     world = build_toy_reference_world()
