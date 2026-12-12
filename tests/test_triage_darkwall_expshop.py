@@ -1598,6 +1598,44 @@ class CorpusTriageTests(unittest.TestCase):
         self.assertNotIn((4, 3, 0), ir.cells)
         self.assertNotIn((4, 4, 0), ir.cells)
 
+    def test_ce17_top_level_unconditional_enemy_overrides_only(self):
+        ce17 = [
+            _cmd(355, "$data_enemies[1].atk = 1200"),
+            _cmd(655, "$data_enemies[1].pdef = 30"),
+            _cmd(655, "$data_enemies[1].eva = 3"),
+            _cmd(655, "if $game_switches[1]"),
+            _cmd(655, "$data_enemies[1].atk = 9999"),
+            _cmd(655, "end"),
+            _cmd(655, "$data_enemies[1].maxhp = 8888 if $game_switches[2]"),
+            _cmd(111, 0, 1, 0),
+            _cmd(355, "$data_enemies[1].pdef = 7777", indent=1),
+            _cmd(412),
+            _cmd(0),
+        ]
+        # StartMap explicit override for maxhp must win over CE#17 / Enemies.rxdata
+        start_cmds = [
+            _cmd(355, "$game_actors[1].hp=5000"),
+            _cmd(655, "$game_actors[1].str=100"),
+            _cmd(655, "$game_actors[1].dex=50"),
+            _cmd(655, "$data_enemies[1].maxhp = 250"),
+            _cmd(201, 0, 4, 0, 0),
+        ]
+        boss = _event(2, _cmd(117, 1), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(
+            start=start_cmds,
+            floor=[boss],
+            common={1: [_cmd(0)], 17: ce17},
+        )
+        with _fixture_loader(db):
+            ir, _ = load_rmxp_7630("synthetic")
+        monsters = [e for e in ir.events if e.kind == "monster"]
+        boss_ev = next(e for e in monsters if e.at == (4, 2, 0))
+        # value = (hp, atk, pdef, xp, first, magic, hits, solid, gold, ...)
+        val = boss_ev.value
+        self.assertEqual(val[0], 250)   # StartMap override won
+        self.assertEqual(val[1], 1200)  # CE#17 unconditional top-level override applied
+        self.assertEqual(val[2], 30)    # CE#17 unconditional override applied, indent=1 ignored
+
 
 if __name__ == "__main__":
     unittest.main()

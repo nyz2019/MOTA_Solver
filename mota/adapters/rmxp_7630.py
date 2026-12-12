@@ -44,7 +44,7 @@ ACTOR_STAT_RE = re.compile(
 ACTOR_GAIN_RE = re.compile(
     r"\$game_actors\[(?:[^\[\]]+|\[[^\]]+\])+\]\.(hp|str|dex|int)\s*\+=\s*(\d+)"
 )
-ENEMY_OVERRIDE_RE = re.compile(r"\$data_enemies\[(\d+)\]\.(maxhp|atk|pdef|exp|gold)\s*=\s*(\d+)")
+ENEMY_OVERRIDE_RE = re.compile(r"\$data_enemies\[(\d+)\]\.(maxhp|atk|pdef|exp|gold|eva)\s*=\s*(\d+)")
 VAR_ASSIGN_RE = re.compile(r"\$game_variables\[(\d+)\]\s*=\s*(-?\d+(?:\.\d+)?)")
 SW_ASSIGN_RE = re.compile(r"\$game_switches\[(\d+)\]\s*=\s*(true|false)")
 GAIN_ITEM_RE = re.compile(r"\$game_party\.gain_item\(\s*(\d+)\s*,\s*(-?\d+)\s*\)")
@@ -192,6 +192,31 @@ def _parse_ce9_consumable_effects(ce_list, items, vars_init):
     return effects
 
 
+def _extract_unconditional_enemy_overrides(cmds):
+    """Extract deterministic top-level `$data_enemies[id].attr = const` overrides outside branches."""
+    overrides = {}
+    ruby_block_depth = 0
+    for cmd in cmds or ():
+        if getattr(cmd, "indent", 0) > 0:
+            continue
+        if getattr(cmd, "code", 0) not in (355, 655) or not getattr(cmd, "parameters", ()):
+            continue
+        line = string(cmd.parameters[0]).split("#", 1)[0].strip()
+        if not line:
+            continue
+        if re.match(r"^(if|unless|case|for|while|until|begin)\b", line):
+            ruby_block_depth += 1
+            continue
+        if re.match(r"^end\b", line):
+            ruby_block_depth = max(0, ruby_block_depth - 1)
+            continue
+        if ruby_block_depth > 0 or " if " in line or " unless " in line:
+            continue
+        for m in ENEMY_OVERRIDE_RE.finditer(line):
+            overrides.setdefault(int(m.group(1)), {})[m.group(2)] = int(m.group(3))
+    return overrides
+
+
 def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set, ce4_key_map=None):
     start_mid = getattr(sys_obj, "start_map_id", 0) or 0
     vars_init = {54: 1, 55: 1, 57: 1, 58: 0.9, 70: 0.1, 104: 3}
@@ -314,6 +339,12 @@ def _parse_init(fmap, sys_obj, minfos, ce_list, actors, items, playable_set, ce4
                         for cmd in _extract_cmds_selected_branch(getattr(pg, "list", ()) or ()):
                             if cmd.code == 117 and cmd.parameters:
                                 start_ce_calls.add(cmd.parameters[0])
+
+    # Scan unconditional top-level $data_enemies overrides in CE#17 (7630 per-floor parallel script)
+    # before StartMap/init CEs so explicit StartMap overrides still take precedence.
+    if 17 < len(ce_list) and ce_list[17] is not None:
+        for eid, attrs in _extract_unconditional_enemy_overrides(getattr(ce_list[17], "list", ()) or ()).items():
+            enemy_overrides.setdefault(eid, {}).update(attrs)
 
     # Run uncalled 7630 init template CEs first so StartMap overrides always win
     for extra_cid in (6, 21):
@@ -2057,7 +2088,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 atk = int(ov.get("atk", getattr(en, "atk", 0)))
                 pdef = int(ov.get("pdef", getattr(en, "pdef", 0)))
                 exp = int(ov.get("exp", getattr(en, "exp", 0)))
-                eva = int(getattr(en, "eva", 1))
+                eva = int(ov.get("eva", getattr(en, "eva", 1)))
                 ranks = getattr(getattr(en, "element_ranks", None), "values", ()) or ()
 
                 def _has_trait(trait_name):
