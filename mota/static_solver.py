@@ -3595,6 +3595,40 @@ def _cashout_before_scale(
     return results
 
 
+def _has_expensive_key_shop(analysis):
+    """Return True if any shop sells keys at a price exceeding the cheapest stat buy in the same currency."""
+    shops = getattr(analysis, "shops", ())
+    if not shops:
+        return False
+    counts = getattr(getattr(getattr(analysis, "tower", None), "initial", None), "shop_counts", ())
+    min_stat_by_cur = {}
+    max_key_by_cur = {}
+    for sh in shops:
+        cur = getattr(sh, "currency", "gold")
+        for oi, opt in enumerate(getattr(sh, "options", ())):
+            price = sh.price(oi, counts)
+            if price <= 0:
+                continue
+            opt_keys = getattr(opt, "keys", ())
+            if opt_keys and all(qty > 0 for _, qty in opt_keys):
+                prev = max_key_by_cur.get(cur, 0)
+                if price > prev:
+                    max_key_by_cur[cur] = price
+            elif (
+                getattr(opt, "attack", 0) > 0
+                or getattr(opt, "defense", 0) > 0
+                or getattr(opt, "ward", 0) > 0
+            ):
+                prev = min_stat_by_cur.get(cur)
+                if prev is None or price < prev:
+                    min_stat_by_cur[cur] = price
+    return any(
+        max_price > min_stat_by_cur[cur]
+        for cur, max_price in max_key_by_cur.items()
+        if cur in min_stat_by_cur
+    )
+
+
 def _retain_currency_pareto(entries, candidate, use_xp, use_lp=False):
     if not entries:
         return [candidate]
@@ -6572,12 +6606,17 @@ def solve_tower(
                 cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5)
                 cp_bal_heur = _shop_exchange_priority(analysis, 1.45, 1.45, 1.0)
                 cp_w = min(max(width * 2, 500), 650) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
-                rescue_specs = (
+                rescue_specs = [
                     (0.85, cp_heur, True, "85"),
                     (0.80, cp_heur, True, "80"),
                     (0.75, cp_bal_heur, False, "75_nohp"),
                     (0.65, cp_heur, True, "65"),
-                )
+                ]
+                if _has_expensive_key_shop(analysis):
+                    cp_key_reserve_heur = _shop_exchange_priority(
+                        analysis, 1.35, 1.35, key_cost_scale=1.5, gold_mult=1.65
+                    )
+                    rescue_specs.insert(1, (0.80, cp_key_reserve_heur, False, "80_key_reserve"))
                 for anchor in cp_anchors:
                     if best is not None or perf_counter() >= fallback_end:
                         break

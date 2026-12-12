@@ -601,6 +601,67 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         picked2 = _select_r3_anchors([shallow_a, deep_tie_hi], deep_best, prog_mask, limit=2)
         self.assertEqual(picked2, [deep_tie_hi, deep_best])
 
+    def test_expensive_key_shop_gold_reserve_detection_and_solve(self):
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.static_solver import TowerAnalysis, _has_expensive_key_shop, solve_tower
+
+        # 80G stat shop vs 150G blue-key shop; blue door guards red key -> red door -> boss.
+        cells = frozenset((1, x, 0) for x in range(6))
+        events = [
+            EventIR(1, (1, 1, 0), "gold", 150, "GoldBag"),
+            EventIR(2, (1, 2, 0), "door", 1, "BlueDoor"),
+            EventIR(3, (1, 3, 0), "key", (2, 1), "RedKey"),
+            EventIR(4, (1, 4, 0), "door", 2, "RedDoor"),
+            EventIR(5, (1, 5, 0), "monster", (20, 5, 0, 0, 0, 0, 1, 0, 0), "Boss"),
+        ]
+        shops = (
+            ShopIR(
+                0,
+                (1, 0, 1),
+                "StatShop",
+                "gold",
+                ("fixed",),
+                -1,
+                (
+                    ShopOption("+7攻", 80, attack=7),
+                    ShopOption("+7防", 80, defense=7),
+                    ShopOption("+700血", 80, hp=700),
+                ),
+            ),
+            ShopIR(
+                1,
+                (1, 0, -1),
+                "KeyShop",
+                "gold",
+                ("fixed",),
+                -1,
+                (
+                    ShopOption("黄钥匙", 40, keys=((0, 1),)),
+                    ShopOption("蓝钥匙", 150, keys=((1, 1),)),
+                ),
+            ),
+        )
+        init = IRState((1, 0, 0), 500, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0)
+        ir = StaticTowerIR(
+            "syn_expensive_key_reserve",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(ir)
+        self.assertTrue(_has_expensive_key_shop(an))
+        sol, meta = solve_tower(ir, seconds=3, width=40)
+        self.assertIsNotNone(sol, meta)
+        recs = ir.unpack_route(sol)
+        final, _, min_hp = ir.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertGreaterEqual(final.hp, 1)
+
 
 if __name__ == "__main__":
     unittest.main()
