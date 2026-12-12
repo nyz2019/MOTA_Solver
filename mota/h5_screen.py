@@ -29,6 +29,7 @@ from .static_solver import solve_tower
 
 
 DEFAULT_H5_CORPUS = PROJECT_ROOT / "datasets" / "local" / "h5_corpus"
+DEFAULT_LOCAL_H5_ROOT = PROJECT_ROOT / "魔塔大集合" / "h5mota"
 DEFAULT_H5_CATALOG = PROJECT_ROOT / "outputs" / "H5_SCREEN_CATALOG.json"
 DEFAULT_H5_REPORT = REPORTS_DIR / "H5_SCREEN_REPORT.md"
 _SKIP_DIRS = frozenset({
@@ -59,8 +60,26 @@ def _resolve_project_dir(root):
     root_path = Path(root)
     if _is_h5_project_dir(root_path):
         return root_path
-    sub = root_path / "project"
-    return sub if _is_h5_project_dir(sub) else None
+    for sub in (root_path / "project", root_path / "dist" / "project"):
+        if _is_h5_project_dir(sub):
+            return sub
+    return None
+
+
+def _resolve_local_h5_fallback(spec, local_roots=(DEFAULT_LOCAL_H5_ROOT,)):
+    """Return a complete local mota-js project dir matching an `h5mota:<id>` spec, if any."""
+    if not isinstance(spec, str) or not spec.startswith("h5mota:"):
+        return None
+    game_id = spec.split(":", 1)[1].strip()
+    if not game_id or "/" in game_id or "\\" in game_id or game_id in (".", ".."):
+        return None
+    for base in local_roots or ():
+        if base is None:
+            continue
+        pdir = _resolve_project_dir(Path(base) / game_id)
+        if pdir is not None:
+            return pdir
+    return None
 
 
 def discover_h5_projects(root):
@@ -275,11 +294,18 @@ def fetch_h5_text_project(
     offline=False,
     refresh=False,
     opener=None,
+    local_fallback_dir=None,
 ):
     """Fetch only mota-js text files in two phases: 4-file pre-screen before any floors/*.js."""
     base = base_url.rstrip("/")
     dest_root = Path(dest_dir)
     proj_dir = dest_root / "project"
+    screen_root = dest_root
+    if not refresh and _resolve_project_dir(dest_root) is None and local_fallback_dir is not None:
+        resolved_fallback = _resolve_project_dir(local_fallback_dir)
+        if resolved_fallback is not None:
+            proj_dir = resolved_fallback
+            screen_root = resolved_fallback
     tower_name = name or dest_root.name
     fetch_fn = opener or _default_opener
     fetched_files = []
@@ -378,7 +404,7 @@ def fetch_h5_text_project(
                 "fetched_files": fetched_files,
             }
 
-    screen = screen_h5mota_project(dest_root)
+    screen = screen_h5mota_project(screen_root)
     return {
         "name": tower_name,
         "base_url": base,
@@ -386,6 +412,7 @@ def fetch_h5_text_project(
         "prescreen": prescreen,
         "screen": screen,
         "fetched_files": fetched_files,
+        "project_root": str(screen_root),
     }
 
 
@@ -635,12 +662,14 @@ def main():
         base_url = resolve_target_url(spec)
         name = _target_name(spec, base_url)
         dest = args.dest / name
+        fallback_dir = _resolve_local_h5_fallback(spec)
         res = fetch_h5_text_project(
             base_url, dest, name=name, delay=args.delay, max_floors=args.max_floors,
-            offline=args.offline, refresh=args.refresh,
+            offline=args.offline, refresh=args.refresh, local_fallback_dir=fallback_dir,
         )
         res["target"] = spec
-        probe_results.append((dest, res))
+        probe_root = Path(res.get("project_root") or dest)
+        probe_results.append((probe_root, res))
         detail = res.get("blocker") or res["prescreen"].get("blocker") or _primary_blocker(res["screen"] or {})
         print(f"{name}: stage={res['stage']} fetched={len(res['fetched_files'])} detail={detail or '-'}")
 

@@ -730,6 +730,31 @@ def _detect_static_gimmicks(playable_mids, maps):
                     if ENEMY_MUTATION_RE.search(blk):
                         return "dynamic_enemy_mutation"
 
+                for idx_c, c in enumerate(pg_cmds):
+                    if c.code == 111 and len(c.parameters) >= 3 and c.parameters[0] == 0:
+                        sw_id = int(c.parameters[1])
+                        cond_val = int(c.parameters[2])
+                        if sw_id not in STANDARD_SWITCHES and cond_val in (0, 1):
+                            ind = c.indent
+                            in_else = False
+                            then_ops = set()
+                            else_ops = set()
+                            for cj in pg_cmds[idx_c + 1:]:
+                                if cj.indent == ind and cj.code == 411:
+                                    in_else = True
+                                    continue
+                                if cj.indent == ind and cj.code == 412:
+                                    break
+                                if cj.indent < ind:
+                                    break
+                                if cj.code == 121 and len(cj.parameters) >= 3:
+                                    if int(cj.parameters[0]) <= sw_id <= int(cj.parameters[1]):
+                                        (else_ops if in_else else then_ops).add(int(cj.parameters[2]))
+                            if (cond_val == 0 and 1 in then_ops and 0 in else_ops) or (
+                                cond_val == 1 and 0 in then_ops and 1 in else_ops
+                            ):
+                                return "non_monotone_switch_toggle"
+
                 for c in pg_cmds:
                     if c.code == 121 and len(c.parameters) >= 3:
                         for sw in range(c.parameters[0], c.parameters[1] + 1):

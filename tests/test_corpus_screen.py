@@ -561,6 +561,40 @@ end
                 ("S0_pure_static", "S1_classic_static"),
                 lambda r: r.get("static_gimmick") is None,
             ),
+            (
+                "non_monotone_switch_toggle",
+                _make_db({
+                    10: _ev(10, 5, 4, [
+                        _pg([
+                            SimpleNamespace(code=111, indent=0, parameters=[0, 61, 0]),
+                            SimpleNamespace(code=121, indent=1, parameters=[61, 61, 1]),
+                            SimpleNamespace(code=411, indent=0, parameters=[]),
+                            SimpleNamespace(code=121, indent=1, parameters=[61, 61, 0]),
+                            SimpleNamespace(code=412, indent=0, parameters=[]),
+                            _c(0),
+                        ], graphic="Switch"),
+                    ]),
+                }),
+                "S2_gimmick_or_unsupported",
+                lambda r: r.get("static_gimmick") == "non_monotone_switch_toggle",
+            ),
+            (
+                "monotone_switch_not_toggle",
+                _make_db({
+                    10: _ev(10, 5, 4, [
+                        _pg([
+                            SimpleNamespace(code=111, indent=0, parameters=[0, 61, 0]),
+                            SimpleNamespace(code=121, indent=1, parameters=[61, 61, 0]),
+                            SimpleNamespace(code=411, indent=0, parameters=[]),
+                            SimpleNamespace(code=121, indent=1, parameters=[61, 61, 1]),
+                            SimpleNamespace(code=412, indent=0, parameters=[]),
+                            _c(0),
+                        ], graphic="Switch"),
+                    ]),
+                }),
+                ("S0_pure_static", "S1_classic_static"),
+                lambda r: r.get("static_gimmick") is None,
+            ),
         ]
 
         for label, db, expected_tier, pred in cases:

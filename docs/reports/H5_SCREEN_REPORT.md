@@ -4,9 +4,9 @@
 
 - 扫描项目总数：**11**
 - `S0_pure_static`：**2**
-- `S1_classic_static`：**1**
+- `S1_classic_static`：**2**
 - `S2_gimmick_or_unsupported`：**4**
-- 阶段：`full` 5，`prescreen` 2，`phase_a_error` 4
+- 阶段：`full` 6，`prescreen` 2，`phase_a_error` 3
 - `prescreen` 为阶段 A 拒绝，`phase_a_error` / `phase_b_error` 为抓取失败，`full` 已运行完整静态筛查。
 - 阶段 A 的怪物表预警保存在 JSON 的 `enemy_table_warnings`。阶段 B 按楼层实际放置判定阻塞。
 
@@ -14,7 +14,7 @@
 
 | 阻塞类别 / 脚本 | 数量 |
 | :--- | ---: |
-| `fetch_error` | 4 |
+| `fetch_error` | 3 |
 | `nonstandard_gimmick:plugins.js` | 2 |
 | `unsupported_enemy` | 1 |
 | `dynamic_event` | 1 |
@@ -26,7 +26,7 @@
 | `ckcz123__mota-js` | `full` | `S2_gimmick_or_unsupported` | 4 | 1 | 0 | unsupported_enemy:floors/sample0.js (2,0) enemy redWizard: special [15] cannot be modeled by IR | — |
 | `FishieJ__OneStepToHell` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin 'init' | — |
 | `h5mota_51` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin 'init' | — |
-| `h5mota_24` | `phase_a_error` | — | — | — | — | fetch_error:data.js: Missing cached file D:\开发\魔塔\datasets\local\h5_corpus\h5mota_24\project\data.js | — |
+| `h5mota_24` | `full` | `S1_classic_static` | 27 | 245 | 6 | shops=6 | `no_solution_within_budget`（预算 15s） |
 | `h5mota_wucengxiaota` | `phase_a_error` | — | — | — | — | fetch_error:data.js: Missing cached file D:\开发\魔塔\datasets\local\h5_corpus\h5mota_wucengxiaota\project\data.js | — |
 | `h5mota_5cengxiaota9` | `phase_a_error` | — | — | — | — | fetch_error:data.js: Missing cached file D:\开发\魔塔\datasets\local\h5_corpus\h5mota_5cengxiaota9\project\data.js | — |
 | `h5mota_zhlxxttwo` | `full` | `S0_pure_static` | 4 | 45 | 0 | — | `verified`（预算 15s），出塔 HP 10，最低 HP 4，176 条回放记录 |

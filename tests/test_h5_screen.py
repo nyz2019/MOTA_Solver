@@ -8,6 +8,8 @@ from unittest.mock import patch
 from mota.adapters import load_h5mota
 from mota.adapters.h5mota import _STANDARD_PLUGIN_BODIES
 from mota.h5_screen import (
+    _resolve_local_h5_fallback,
+    _resolve_project_dir,
     discover_h5_projects,
     fetch_h5_text_project,
     main,
@@ -345,6 +347,36 @@ class H5ScreenTests(unittest.TestCase):
         )
         self.assertIn("## 三、拒绝的 `functions.js` 哈希", with_funcs)
         self.assertIn("## 四、逐塔筛选明细", with_funcs)
+
+    def test_offline_local_fallback_resolves_dist_project_when_cache_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cache_dest = root / "cache" / "h5mota_24"
+            (cache_dest / "project").mkdir(parents=True)
+            (cache_dest / "project" / "plugins.js").write_text("var plugins_t = {};", encoding="utf-8")
+
+            local_root = root / "local_h5"
+            dist_proj = local_root / "24" / "dist" / "project"
+            for rel, content in _sample_files(shop=True).items():
+                p = dist_proj / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+
+            self.assertEqual(_resolve_project_dir(local_root / "24"), dist_proj)
+            resolved = _resolve_local_h5_fallback("h5mota:24", local_roots=(local_root,))
+            self.assertEqual(resolved, dist_proj)
+            self.assertIsNone(_resolve_local_h5_fallback("h5mota:../escape", local_roots=(local_root,)))
+
+            res = fetch_h5_text_project(
+                "https://example.test/24/project",
+                cache_dest,
+                name="h5mota_24",
+                offline=True,
+                local_fallback_dir=resolved,
+            )
+            self.assertEqual(res["stage"], "full", res)
+            self.assertEqual(res["screen"]["tier"], "S1_classic_static")
+            self.assertEqual(Path(res["project_root"]), dist_proj)
 
 
 if __name__ == "__main__":
