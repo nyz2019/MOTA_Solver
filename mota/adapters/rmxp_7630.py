@@ -54,8 +54,10 @@ RUBY_WHEN_RE = re.compile(r"when\s+(\d+)(?:\s*(\.\.\.|\.\.)\s*(\d+))?")
 RUBY_V49_RE = re.compile(r"\$game_variables\[49\]\s*=\s*(\d+)")
 
 
-EXP_MIN_RE = re.compile(r"\$game_actors\[\s*1\s*\]\.exp\s*>=\s*(\d+)")
-EXP_COST_RE = re.compile(r"\$game_actors\[\s*1\s*\]\.exp\s*-=\s*(\d+)")
+_HERO_ACTOR_RE = r"\$game_actors\[\s*(?:1|\$game_variables\[1\]\s*\+\s*1)\s*\]"
+EXP_MIN_RE = re.compile(_HERO_ACTOR_RE + r"\.exp\s*>=\s*(\d+)")
+EXP_COST_RE = re.compile(_HERO_ACTOR_RE + r"\.exp\s*-=\s*(\d+)")
+ACTOR_LEVEL_GAIN_RE = re.compile(_HERO_ACTOR_RE + r"\.level\s*\+=\s*(\d+)")
 
 
 def _extract_cmds_selected_branch(cmds):
@@ -1005,8 +1007,22 @@ def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
                 gains[p[1]] += p[4]
             elif c.code == 316 and flat_levels and len(p) >= 4 and p[0] in actor_selectors and p[1:3] == [0, 0] and p[3] > 0:
                 continue
-            elif c.code in (355, 655) and p and (match := EXP_COST_RE.fullmatch(string(p[0]).strip())):
-                charges.append(int(match[1]))
+            elif c.code in (355, 655) and p:
+                line = string(p[0]).strip()
+                if not line or line.startswith("#"):
+                    continue
+                if match := EXP_COST_RE.fullmatch(line):
+                    charges.append(int(match[1]))
+                elif match := ACTOR_GAIN_RE.fullmatch(line):
+                    stat_map = {"hp": 0, "str": 2, "dex": 3, "int": 5}
+                    amt = int(match[2])
+                    if amt <= 0:
+                        return None
+                    gains[stat_map[match[1]]] += amt
+                elif flat_levels and (match := ACTOR_LEVEL_GAIN_RE.fullmatch(line)) and int(match[1]) > 0:
+                    continue
+                else:
+                    return None
             else:
                 return None
         if charges != [cost] or not any(gains.values()):
@@ -1407,6 +1423,27 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
     kmap = ce4_key_map or {}
     for pg in pages:
         cmds = [c for c in (getattr(pg, "list", ()) or ()) if c.code]
+        # Collect simple lazy initializations (`if V[k] == 0: V[k] = const`) before choices.
+        lazy_init_vars = {}
+        for k_i in range(len(cmds) - 1):
+            c_cond = cmds[k_i]
+            if c_cond.code == 111 and len(c_cond.parameters) >= 5:
+                if c_cond.parameters[0] == 1 and c_cond.parameters[2] == 0 and c_cond.parameters[3] == 0 and c_cond.parameters[4] == 0:
+                    vid = int(c_cond.parameters[1])
+                    body_k = []
+                    m_i = k_i + 1
+                    while m_i < len(cmds) and cmds[m_i].indent > c_cond.indent:
+                        body_k.append(cmds[m_i])
+                        m_i += 1
+                    if (
+                        len(body_k) == 1
+                        and body_k[0].code == 122
+                        and len(body_k[0].parameters) >= 5
+                        and body_k[0].parameters[:4] == [vid, vid, 0, 0]
+                        and int(body_k[0].parameters[4]) > 0
+                    ):
+                        lazy_init_vars.setdefault(vid, int(body_k[0].parameters[4]))
+
         for idx, cmd in enumerate(cmds):
             if cmd.code != 102 or not cmd.parameters:
                 continue
@@ -1435,6 +1472,30 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
             if not branches:
                 continue
 
+            # Collect shared post-choice gold deduction & linear price increment after 404.
+            shared_cost_const = 0
+            shared_cost_var = None
+            shared_step_vars = {}
+            if j < len(cmds) and cmds[j].code == 404 and cmds[j].indent == c_indent:
+                k_post = j + 1
+                while k_post < len(cmds):
+                    pc = cmds[k_post]
+                    if pc.indent < c_indent:
+                        break
+                    if pc.indent == c_indent:
+                        if pc.code in (102, 111, 115, 402, 403, 404, 411, 412):
+                            break
+                        if pc.code == 125 and len(pc.parameters) >= 3 and pc.parameters[0] == 1:
+                            if pc.parameters[1] == 0:
+                                shared_cost_const += int(pc.parameters[2])
+                            elif pc.parameters[1] == 1:
+                                shared_cost_var = int(pc.parameters[2])
+                        elif pc.code == 122 and len(pc.parameters) >= 5:
+                            v0, v1, op, src, val = pc.parameters[:5]
+                            if v0 == v1 and op == 1 and src == 0:
+                                shared_step_vars[v0] = shared_step_vars.get(v0, 0) + int(val)
+                    k_post += 1
+
             parsed_branches = []
             has_mdef = False
             for b_idx, b_raw in sorted(branches.items()):
@@ -1448,6 +1509,7 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                 d_ward = 0
                 key_gains = {}
                 bad_exp_cost = False
+                exits_early = any(bc.code == 115 for bc in b_cmds)
 
                 for bc in b_cmds:
                     if bc.code == 315 and len(bc.parameters) >= 4 and bc.parameters[1] == 1:
@@ -1471,6 +1533,12 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                             d_ward += gain
                     elif bc.code == 311 and len(bc.parameters) >= 4 and bc.parameters[1] == 0 and bc.parameters[2] == 0:
                         d_hp += int(bc.parameters[3])
+
+                if not exits_early and cost_const == 0 and cost_var is None and (shared_cost_const > 0 or shared_cost_var is not None):
+                    cost_const = shared_cost_const
+                    cost_var = shared_cost_var
+                    for sv_k, sv_v in shared_step_vars.items():
+                        step_vars[sv_k] = step_vars.get(sv_k, 0) + sv_v
 
                 for kind, iid, qty in _item_grants(b_cmds, init_info["ce11_mode"]):
                     if kind == "item":
@@ -1508,9 +1576,10 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                 continue
 
             esc_vars = {(cv, st) for _, cc, cv, st, *_ in parsed_branches if cc == 0 and cv is not None and st > 0}
-            if len(esc_vars) == 1 and len(esc_vars) == 1 and all(cc == 0 and cv is not None and st > 0 for _, cc, cv, st, *_ in parsed_branches):
+            if len(esc_vars) == 1 and all(cc == 0 and cv is not None and st > 0 for _, cc, cv, st, *_ in parsed_branches):
                 var_id, step = next(iter(esc_vars))
-                base = max(int(vars_init.get(var_id, 20)), 1)
+                raw_init = int(vars_init.get(var_id, 0))
+                base = max(raw_init if raw_init > 0 else lazy_init_vars.get(var_id, 20), 1)
                 cid = get_counter(("var", var_id), 0)
                 opts = tuple(
                     ShopOption(lbl, None, hp=hp, attack=atk, defense=dfn, ward=wrd, keys=kt)

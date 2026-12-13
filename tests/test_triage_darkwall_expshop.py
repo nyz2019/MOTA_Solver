@@ -1636,6 +1636,92 @@ class CorpusTriageTests(unittest.TestCase):
         self.assertEqual(val[1], 1200)  # CE#17 unconditional top-level override applied
         self.assertEqual(val[2], 30)    # CE#17 unconditional override applied, indent=1 ignored
 
+    def test_hand_gold_shop_shared_post_choice_cost_and_lazy_init(self):
+        shop = _event(
+            2,
+            _cmd(111, 1, 154, 0, 0, 0),
+            _cmd(122, 154, 154, 0, 0, 15, indent=1),
+            _cmd(412),
+            _cmd(111, 12, b"$game_party.gold>=$game_variables[154]"),
+            _cmd(102, [b"+2 ATK", b"+350 HP", b"Leave"], 4, indent=1),
+            _cmd(402, 0, b"+2 ATK", indent=1),
+            _cmd(355, b"$game_actors[$game_variables[1]+1].str+=2", indent=2),
+            _cmd(402, 1, b"+350 HP", indent=1),
+            _cmd(355, b"$game_actors[$game_variables[1]+1].hp+=350", indent=2),
+            _cmd(402, 2, b"Leave", indent=1),
+            _cmd(115, indent=2),
+            _cmd(403, indent=1),
+            _cmd(115, indent=2),
+            _cmd(404, indent=1),
+            _cmd(125, 1, 1, 154, indent=1),
+            _cmd(122, 154, 154, 1, 0, 1, indent=1),
+            _cmd(412),
+            name="商店",
+        )
+        goal = _event(1, _cmd(117, 1), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(
+            start=[_cmd(125, 0, 0, 40)],
+            floor=[shop, goal],
+            common={1: [_cmd(0)]},
+        )
+        with _fixture_loader(db):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["shops_parsed"], 1)
+        self.assertEqual(audit["ignored_shops"], 0)
+        self.assertEqual(len(ir.shops), 1)
+        s = ir.shops[0]
+        self.assertEqual(s.currency, "gold")
+        self.assertEqual(s.pricing, ("linear", 15, 1))
+        self.assertEqual([(o.label, o.attack, o.hp) for o in s.options], [("+2 ATK", 2, 0), ("+350 HP", 0, 350)])
+        best, _ = static_solver.solve_tower(ir, width=32, seconds=2.0)
+        self.assertIsNotNone(best)
+        records = ir.unpack_route(best)
+        final, _, _ = ir.verify_records(records, require_economy=True)
+        self.assertGreater(final.hp, 0)
+
+    def test_script_exp_shop_dynamic_actor_index(self):
+        exp_shop = _event(
+            2,
+            _cmd(102, [b"80EXP LV+1", b"30EXP ATK+2", b"Esc"], 3),
+            _cmd(402, 0, b"80EXP LV+1"),
+            _cmd(111, 12, b"$game_actors[$game_variables[1]+1].exp>=80", indent=1),
+            _cmd(355, b"$game_actors[$game_variables[1]+1].level+=1", indent=2),
+            _cmd(655, b"$game_actors[$game_variables[1]+1].hp+=400", indent=2),
+            _cmd(655, b"$game_actors[$game_variables[1]+1].str+=2", indent=2),
+            _cmd(655, b"$game_actors[$game_variables[1]+1].dex+=2", indent=2),
+            _cmd(655, b"$game_actors[$game_variables[1]+1].exp-=80", indent=2),
+            _cmd(412, indent=1),
+            _cmd(402, 1, b"30EXP ATK+2"),
+            _cmd(111, 12, b"$game_actors[$game_variables[1]+1].exp>=30", indent=1),
+            _cmd(355, b"$game_actors[$game_variables[1]+1].str+=2", indent=2),
+            _cmd(655, b"$game_actors[$game_variables[1]+1].exp-=30", indent=2),
+            _cmd(412, indent=1),
+            _cmd(402, 2, b"Esc"),
+            _cmd(404),
+            name="商店",
+        )
+        goal = _event(1, _cmd(117, 1), _cmd(354), name="怪物001")
+        db = _rmxp_fixture(floor=[exp_shop, goal], common={1: [_cmd(0)]})
+        # Flat actor levels => parsed cleanly as a static EXP shop
+        with _fixture_loader(db), patch("mota.adapters.rmxp_7630._flat_actor_levels", return_value=True):
+            ir, audit = load_rmxp_7630("synthetic")
+        self.assertEqual(audit["exp_shops_parsed"], 1)
+        self.assertEqual(audit["ignored_shops"], 0)
+        self.assertEqual(
+            [(o.cost, o.hp, o.attack, o.defense) for o in ir.shops[0].options],
+            [(80, 400, 2, 2), (30, 0, 2, 0)],
+        )
+        best, _ = static_solver.solve_tower(ir, width=32, seconds=2.0)
+        self.assertIsNotNone(best)
+        records = ir.unpack_route(best)
+        final, _, _ = ir.verify_records(records, require_economy=True)
+        self.assertGreater(final.hp, 0)
+        # Non-flat actor levels => level+=1 branch must remain strictly rejected
+        with _fixture_loader(db), patch("mota.adapters.rmxp_7630._flat_actor_levels", return_value=False):
+            ir_nf, audit_nf = load_rmxp_7630("synthetic")
+        self.assertEqual(audit_nf["exp_shops_parsed"], 0)
+        self.assertEqual(audit_nf["ignored_shops"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
