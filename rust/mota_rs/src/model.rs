@@ -105,6 +105,7 @@ pub struct ShopData {
     pub pricing: ShopPricing,
     pub counter_id: i32,
     pub remote: bool,
+    pub unlock_event: Option<usize>,
     pub options: Box<[ShopOptionData]>,
 }
 
@@ -556,7 +557,7 @@ impl<B: BitSet> TowerCore<B> {
         }
         if self.has_shops {
             for &si in self.group_shops[gu].iter() {
-                if !vis.intersects(&self.shop_vis_mask[si as usize]) {
+                if !self.is_shop_avail(vis, done, si as usize) {
                     return true;
                 }
             }
@@ -570,6 +571,14 @@ impl<B: BitSet> TowerCore<B> {
             }
         }
         false
+    }
+
+    #[inline]
+    pub fn is_shop_avail(&self, vis: &B, done: &B, shop_idx: usize) -> bool {
+        self.shops[shop_idx]
+            .unlock_event
+            .map_or(true, |ev| done.test(ev))
+            && vis.intersects(&self.shop_vis_mask[shop_idx])
     }
 
     #[inline]

@@ -690,7 +690,7 @@ fn liquidate_surplus_keys<B: BitSet, T: TraceSink>(
         while cur_st.keys.get(c) > keep {
             let mut best_opt: Option<(usize, usize, u32, f64)> = None;
             for si in 0..core.shops.len() {
-                if !vis.intersects(&core.shop_vis_mask[si]) {
+                if !core.is_shop_avail(vis, &cur_st.done, si) {
                     continue;
                 }
                 let sh = &core.shops[si];
@@ -742,12 +742,13 @@ fn is_pure_hp_opt(opt: &crate::model::ShopOptionData) -> bool {
 fn best_pure_fixed_rates<B: BitSet>(
     core: &TowerCore<B>,
     vis: &B,
+    done: &B,
     counts: &ShopCountArray,
 ) -> ([f64; 3], [f64; 3]) {
     let mut best_atk = [0.0f64; 3];
     let mut best_def = [0.0f64; 3];
     for si in 0..core.shops.len() {
-        if !vis.intersects(&core.shop_vis_mask[si]) {
+        if !core.is_shop_avail(vis, done, si) {
             continue;
         }
         let sh = &core.shops[si];
@@ -856,7 +857,7 @@ fn greedy_ad_drain<B: BitSet, T: TraceSink>(
     let bal_tie = atk_bias.abs() <= 1e-12;
     for _ in 0..160 {
         let (best_atk, best_def) = if strict_no_hp {
-            best_pure_fixed_rates(core, vis, &cur_st.shop_counts)
+            best_pure_fixed_rates(core, vis, &cur_st.done, &cur_st.shop_counts)
         } else {
             ([0.0; 3], [0.0; 3])
         };
@@ -888,7 +889,7 @@ fn greedy_ad_drain<B: BitSet, T: TraceSink>(
                 if !allowed.contains(&si) {
                     continue;
                 }
-            } else if !vis.intersects(&core.shop_vis_mask[si]) {
+            } else if !core.is_shop_avail(vis, &cur_st.done, si) {
                 continue;
             }
             let sh = &core.shops[si];
@@ -1003,7 +1004,7 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
     }
 
     let (best_pure_atk, best_pure_def) = if strict_no_hp {
-        best_pure_fixed_rates(core, vis, &start_st.shop_counts)
+        best_pure_fixed_rates(core, vis, &start_st.done, &start_st.shop_counts)
     } else {
         ([0.0; 3], [0.0; 3])
     };
@@ -1011,7 +1012,7 @@ fn cashout_before_boss<B: BitSet, T: TraceSink>(
     let mut best_hp_opts: [Option<(f64, usize, usize, u32)>; 3] = [None, None, None];
     let mut best_ad_rate = [0.0f64; 3];
     for si in 0..core.shops.len() {
-        if !vis.intersects(&core.shop_vis_mask[si]) {
+        if !core.is_shop_avail(vis, &start_st.done, si) {
             continue;
         }
         let sh = &core.shops[si];
@@ -1289,7 +1290,7 @@ fn cashout_before_oneway<B: BitSet, T: TraceSink>(
                 break;
             }
             let (best_atk, best_def) = if strict_no_hp {
-                best_pure_fixed_rates(core, vis, &cur_state.shop_counts)
+                best_pure_fixed_rates(core, vis, &cur_state.done, &cur_state.shop_counts)
             } else {
                 ([0.0; 3], [0.0; 3])
             };
@@ -1389,7 +1390,7 @@ fn cashout_before_oneway<B: BitSet, T: TraceSink>(
             } else {
                 for _ in 0..160 {
                     let (best_atk, best_def) = if strict_no_hp {
-                        best_pure_fixed_rates(core, vis, &cur_state.shop_counts)
+                        best_pure_fixed_rates(core, vis, &cur_state.done, &cur_state.shop_counts)
                     } else {
                         ([0.0; 3], [0.0; 3])
                     };
@@ -1467,7 +1468,7 @@ fn cashout_before_oneway<B: BitSet, T: TraceSink>(
             let mut cur_trace = base_tid;
             for _ in 0..120 {
                 let (best_atk, best_def) = if strict_no_hp {
-                    best_pure_fixed_rates(core, vis, &cur_state.shop_counts)
+                    best_pure_fixed_rates(core, vis, &cur_state.done, &cur_state.shop_counts)
                 } else {
                     ([0.0; 3], [0.0; 3])
                 };
@@ -1569,7 +1570,7 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
     }
 
     let (best_pure_atk, best_pure_def) = if strict_no_hp {
-        best_pure_fixed_rates(core, &entry.vis, &s.shop_counts)
+        best_pure_fixed_rates(core, &entry.vis, &s.done, &s.shop_counts)
     } else {
         ([0.0; 3], [0.0; 3])
     };
@@ -1580,7 +1581,7 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
     let mut any_reachable = false;
 
     for si in 0..core.shops.len() {
-        if !entry.vis.intersects(&core.shop_vis_mask[si]) {
+        if !core.is_shop_avail(&entry.vis, &s.done, si) {
             continue;
         }
         any_reachable = true;
@@ -1931,7 +1932,7 @@ fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
         return;
     }
     for si in 0..core.shops.len() {
-        if !entry.vis.intersects(&core.shop_vis_mask[si]) {
+        if !core.is_shop_avail(&entry.vis, &s.done, si) {
             continue;
         }
         let sh = &core.shops[si];
@@ -2499,7 +2500,7 @@ fn buy_frontier_mand_keys<B: BitSet, T: TraceSink>(
         }
         let mut best: Option<(f64, usize, usize, u32)> = None;
         for si in 0..core.shops.len() {
-            if !vis.intersects(&core.shop_vis_mask[si]) {
+            if !core.is_shop_avail(vis, &cur_st.done, si) {
                 continue;
             }
             let sh = &core.shops[si];
@@ -2773,8 +2774,8 @@ fn classify_reach<B: BitSet, T: TraceSink>(
         let lost_shops: Vec<usize> = if has_cashout_assets {
             (0..core.shops.len())
                 .filter(|&si| {
-                    vis.intersects(&core.shop_vis_mask[si])
-                        && !nv.intersects(&core.shop_vis_mask[si])
+                    core.is_shop_avail(vis, &s.done, si)
+                        && !core.is_shop_avail(&nv, &nxt.done, si)
                 })
                 .collect()
         } else {
@@ -2928,10 +2929,9 @@ fn classify_reach<B: BitSet, T: TraceSink>(
     let opened_gate = core
         .gate_grp
         .map_or(false, |gg| nv.test(gg) && !vis.test(gg));
-    let opened_shop = core.has_shops && nv.xor_intersects(vis, &core.all_shop_vis_mask) && {
-        (0..core.shops.len())
-            .any(|si| nv.intersects(&core.shop_vis_mask[si]) && !vis.intersects(&core.shop_vis_mask[si]))
-    };
+    let opened_shop = core.has_shops
+        && (0..core.shops.len())
+            .any(|si| core.is_shop_avail(&nv, &nxt.done, si) && !core.is_shop_avail(vis, &s.done, si));
 
     if !imm_new_any && !opened_gate && !opened_shop {
         if xp_val >= 0 {
@@ -2981,10 +2981,9 @@ fn classify_reach<B: BitSet, T: TraceSink>(
         let after_gate = core
             .gate_grp
             .map_or(false, |gg| cv.test(gg) && !vis.test(gg));
-        let after_shop = core.has_shops && cv.xor_intersects(vis, &core.all_shop_vis_mask) && {
-            (0..core.shops.len())
-                .any(|si| cv.intersects(&core.shop_vis_mask[si]) && !vis.intersects(&core.shop_vis_mask[si]))
-        };
+        let after_shop = core.has_shops
+            && (0..core.shops.len())
+                .any(|si| core.is_shop_avail(&cv, &cst.done, si) && !core.is_shop_avail(vis, &s.done, si));
 
         if !gained_non_hp && !after_new_any && !after_gate && !after_shop {
             if !gained_any {
@@ -3100,7 +3099,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     || (core.has_shops
                         && core.group_shops[gu]
                             .iter()
-                            .any(|&si| !vis.intersects(&core.shop_vis_mask[si as usize])))
+                            .any(|&si| !core.is_shop_avail(vis, &s.done, si as usize)))
             };
             if !unlocks_non_hp {
                 continue;
@@ -3495,7 +3494,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
         if let Some(m_origin) = core.pick_origin(vis, m_idx) {
             diag.shop_rescue_calls += 1;
             'r1_shops: for si in 0..core.shops.len() {
-                if !vis.intersects(&core.shop_vis_mask[si]) {
+                if !core.is_shop_avail(vis, &s.done, si) {
                     continue;
                 }
                 let sh = &core.shops[si];
@@ -3558,7 +3557,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
         && core.has_shop_funds(s)
     {
         let (r_best_atk, r_best_def) = if strict_no_hp {
-            best_pure_fixed_rates(core, vis, &s.shop_counts)
+            best_pure_fixed_rates(core, vis, &s.done, &s.shop_counts)
         } else {
             ([0.0; 3], [0.0; 3])
         };
@@ -3581,7 +3580,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     _ => (false, 0),
                 };
                 'r2a_shops: for si in 0..core.shops.len() {
-                    if !vis.intersects(&core.shop_vis_mask[si]) {
+                    if !core.is_shop_avail(vis, &s.done, si) {
                         continue;
                     }
                     let sh = &core.shops[si];
@@ -3660,7 +3659,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
             if let Some(m_origin) = core.pick_origin(vis, m_idx) {
                 diag.shop_rescue_calls += 1;
                 'r2b_shops: for si in 0..core.shops.len() {
-                    if !vis.intersects(&core.shop_vis_mask[si]) {
+                    if !core.is_shop_avail(vis, &s.done, si) {
                         continue;
                     }
                     let sh = &core.shops[si];

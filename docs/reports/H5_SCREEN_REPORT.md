@@ -32,5 +32,5 @@
 | `h5mota_zhlxxttwo` | `full` | `S0_pure_static` | 4 | 45 | 0 | — | `verified`（预算 15s），出塔 HP 10，最低 HP 4，176 条回放记录 |
 | `h5mota_Hedgehogqinmin1` | `full` | `S0_pure_static` | 5 | 55 | 0 | — | `verified`（预算 15s），难度 Blind，出塔 HP 119，最低 HP 100，110 条回放记录 |
 | `h5mota_point_practice` | `phase_a_error` | — | — | — | — | fetch_error:data.js: Missing cached file D:\开发\魔塔\datasets\local\h5_corpus\h5mota_point_practice\project\data.js | — |
-| `h5mota_zhlx10` | `full` | `S1_classic_static` | 12 | 134 | 2 | shops=2 | `verified`（预算 15s），出塔 HP 6524，最低 HP 1，435 条回放记录 |
+| `h5mota_zhlx10` | `full` | `S1_classic_static` | 12 | 134 | 2 | shops=2 | `verified`（预算 15s），出塔 HP 5706，最低 HP 25，438 条回放记录 |
 | `h5mota_jdst` | `full` | `S2_gimmick_or_unsupported` | 1 | 6 | 0 | dynamic_event:floors/MT0.js (6,1): script or movement restriction on tile 'lavaNet' | — |

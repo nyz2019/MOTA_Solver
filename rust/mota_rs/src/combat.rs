@@ -362,6 +362,11 @@ impl<B: BitSet> TowerCore<B> {
         origin_cell: u32,
     ) -> Option<StateCore<B>> {
         let shop = &self.shops[shop_idx];
+        if let Some(ev) = shop.unlock_event {
+            if !state.done.test(ev) {
+                return None;
+            }
+        }
         let opt = &shop.options[option_idx];
         let cost = shop.price(option_idx, &state.shop_counts);
 

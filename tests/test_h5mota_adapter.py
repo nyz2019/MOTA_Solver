@@ -620,9 +620,24 @@ class H5motaAdapterTests(unittest.TestCase):
         final, counts, _ = tower.verify_records(list(tower.replay(solution)))
         self.assertEqual((final.xp, counts["shop"]), (0, 1))
 
-    def test_rejects_open_shop_that_adds_remote_permission_or_has_mixed_floor_permissions(self):
+    def test_open_shop_dynamically_unlocks_quick_shopping_and_rejects_mixed_floor_permissions(self):
         self.setup_open_shop(quick=True)
-        self.assert_unsupported("dynamically unlocks quick shopping")
+        # Make F1 shop locked behind a monster or test pre-visit blocked in resolve_shop:
+        tower = load_h5mota(self.root)
+        shop, = tower.shops
+        self.assertTrue(shop.remote)
+        self.assertEqual(shop.unlock_at, (1, 5, 1))
+        # Before touching (1, 5, 1), purchasing via quick shop is strictly illegal!
+        self.assertIsNone(tower.resolve_shop(tower.initial, 0, 0, tower.initial.at))
+        solution, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(solution)
+        recs = tower.unpack_route(solution)
+        final, counts, _ = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(counts["shop"], 1)
+        unlock_step = next(i for i, r in enumerate(recs) if r["事件位置"] == (1, 5, 1) and r["类别"] == "talk")
+        first_buy_step = next(i for i, r in enumerate(recs) if r["类别"] == "shop")
+        self.assertLess(unlock_step, first_buy_step)
+
         self.edit("data.js", "money: 1, exp: 2,", "money: 1, exp: 2, flags: {__shops__: {statShop: {visited: true}}},")
         self.edit("floors/F2.js", "canUseQuickShop: true", "canUseQuickShop: false")
         self.assert_unsupported("availability varies by floor")
@@ -1606,3 +1621,76 @@ class H5motaAdapterTests(unittest.TestCase):
         fin, _, min_hp = true_tower.verify_records(true_tower.unpack_route(sol), require_economy=True)
         self.assertGreaterEqual(min_hp, 1)
         self.assertEqual(fin.at, (4, 1, 0))
+
+    def test_must_enable_false_shop_requires_visit_before_key_sale_and_oracle_blocks_early_use(self):
+        body = "function () { this.openShop = function () {}; }"
+        plugin = len(body), sha256(body.encode()).hexdigest()
+        patcher = patch.dict(_STANDARD_PLUGIN_BODIES, {"shop": (plugin,)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.write("plugins.js", f"var plugins_fixture = {{shop: {body}}};")
+        # F1 has a blue key, an expensive 35G stat shop, and a boss requiring +4 ATK.
+        # F2 (behind a yellow door on F1) hosts `keyShop2` with `mustEnable: false` selling blue keys for 35G.
+        # Unreferenced preview-only shop `ghostShop` (mustEnable: false, no openShop) must not be purchasable.
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,\n                       money: 1, exp: 2,",
+                  "hp: 50, atk: 6, def: 2, mdef: 0, money: 0, exp: 0,")
+        self.edit(
+            "data.js",
+            "firstData: {",
+            "firstData: {\n  shops: ["
+            "{id: 'keyShop2', textInList: '出售钥匙', mustEnable: false, disablePreview: true, choices: [{"
+            "text: '卖出一把蓝钥匙（35）', need: 'true', action: [{type: 'if', condition: '(item:blueKey >= 1)', "
+            "true: [{type: 'setValue', name: 'item:blueKey', operator: '-=', value: '1'}, "
+            "{type: 'setValue', name: 'status:money', operator: '+=', value: '35'}], false: ['无蓝钥匙']}]}]},"
+            "{id: 'ghostShop', textInList: '仅预览不可买', mustEnable: false, choices: [{"
+            "text: '白送攻', need: 'status:money >= 0', action: ["
+            "{type: 'setValue', name: 'status:money', operator: '-=', value: '0'}, "
+            "{type: 'setValue', name: 'status:atk', operator: '+=', value: '99'}]}]}"
+            "],",
+        )
+        self.edit("maps.js", "21: {cls: 'items', id: 'yellowKey'},",
+                  "21: {cls: 'items', id: 'yellowKey'},\n22: {cls: 'items', id: 'blueKey'},\n102: {cls: 'npcs', id: 'trader'},")
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '守卫', hp: 10, atk: 4, def: 1, money: 0, exp: 0, special: 0},
+            boss: {name: '魔王', hp: 20, atk: 9, def: 8, special: 0},
+        };""")
+        self.write("floors/F1.js", """main.floors['F1'] = {
+            floorId: 'F1', canUseQuickShop: true, width: 7, height: 2,
+            map: [[0, 22, 21, 81, 87, 202, 1], [1, 101, 1, 1, 1, 1, 1]],
+            changeFloor: {'4,0': {floorId: 'F2', loc: [0, 0]}},
+            events: {'1,1': [{type: 'choices', choices: [{
+                text: '攻击+4(35G)', need: 'status:money >= 35', action: [
+                    {type: 'setValue', name: 'status:money', operator: '-=', value: '35'},
+                    {type: 'setValue', name: 'status:atk', operator: '+=', value: '4'},
+                ],
+            }]}]},
+            afterBattle: {'5,0': [{type: 'win'}]},
+        };""")
+        self.write("floors/F2.js", """main.floors['F2'] = {
+            floorId: 'F2', canUseQuickShop: true, width: 3, height: 2,
+            map: [[88, 0, 1], [1, 102, 1]],
+            changeFloor: {'0,0': {floorId: 'F1', loc: [4, 0]}},
+            events: {'1,1': [{type: 'openShop', id: 'keyShop2', open: true}]},
+        };""")
+        tower = load_h5mota(self.root)
+        # Unreferenced preview-only ghostShop is excluded; only F1 local shop + F2 gated keyShop2 exist.
+        self.assertEqual([s.name for s in tower.shops], ["商店", "出售钥匙"])
+        sell_idx = 1
+        self.assertEqual(tower.shops[sell_idx].unlock_at, (2, 1, 1))
+        # Cannot sell blue key before visiting F2 (2, 1, 1), even if holding a blue key:
+        state_with_bkey = tower.resolve(tower.initial, tower.event_at[(1, 1, 0)], (1, 0, 0))
+        self.assertGreaterEqual(state_with_bkey.keys[1], 1)
+        self.assertIsNone(tower.resolve_shop(state_with_bkey, sell_idx, 0, state_with_bkey.at))
+
+        sol, _ = solve_tower(tower, seconds=5.0, width=100)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, _ = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.at, (1, 5, 0))
+        unlock_step = next(i for i, r in enumerate(recs) if r["事件位置"] == (2, 1, 1) and r["类别"] == "talk")
+        sell_step = next(i for i, r in enumerate(recs) if r["类别"] == "shop" and r["事件"] == "出售钥匙")
+        self.assertLess(unlock_step, sell_step)
+        # Forged replay attempting to sell before unlock_step is rejected by Replay Oracle
+        forged = [recs[0], dict(recs[sell_step], 起格=recs[0]["结算落点"], 步行=[])]
+        with self.assertRaisesRegex(ValueError, "locked quick shop"):
+            tower.verify_records(forged, require_economy=True)

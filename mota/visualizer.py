@@ -575,6 +575,9 @@ def _extract_h5_sprites(proj_dir, tower, floors, pool):
                         ev_obj = ev_lookup[(x, y)]
                         if m_crop is not None:
                             ev_obj["sprite"] = pool.add(m_crop)
+                        if pos3 not in walkable_set and m_crop is not None:
+                            bc = m_crop.crop((0, m_crop.height - 32, 32, m_crop.height)) if m_crop.height > 32 else m_crop
+                            cell_img.alpha_composite(bc)
                     elif pos3 in shop_pos_set and (x, y) in sh_lookup:
                         if m_crop is not None:
                             sh_lookup[(x, y)]["sprite"] = pool.add(m_crop)
@@ -618,9 +621,35 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
     auto_dir = gmap.get("autotiles")
     char_dir = gmap.get("characters")
 
-    ts_file = dmap.get("tilesets.rxdata") or dmap.get("tileset.rxdata")
-    ac_file = dmap.get("actors.rxdata") or dmap.get("actor.rxdata")
-    mi_file = dmap.get("mapinfos.rxdata") or dmap.get("mapinfo.rxdata")
+    # Respect Game.ini Scripts=Data\Script.rxdata (singular modded RGSS, e.g. LightQ) vs standard plural
+    prefer_singular = False
+    ini_path = top.get("game.ini")
+    if ini_path is not None and ini_path.is_file():
+        try:
+            ini_txt = ini_path.read_text(encoding="gbk", errors="ignore").lower()
+            if "script.rxdata" in ini_txt and "scripts.rxdata" not in ini_txt:
+                prefer_singular = True
+        except OSError:
+            pass
+    if not prefer_singular and "tileset.rxdata" in dmap and "tilesets.rxdata" in dmap:
+        try:
+            ts_pl = load(dmap["tilesets.rxdata"]) or []
+            ts_sg = load(dmap["tileset.rxdata"]) or []
+            n_pl = string(getattr(ts_pl[1], "tileset_name", "")) if len(ts_pl) > 1 and ts_pl[1] else ""
+            n_sg = string(getattr(ts_sg[1], "tileset_name", "")) if len(ts_sg) > 1 and ts_sg[1] else ""
+            if n_pl == "001-Grassland01" and n_sg and n_sg != n_pl:
+                prefer_singular = True
+        except Exception:
+            pass
+
+    if prefer_singular:
+        ts_file = dmap.get("tileset.rxdata") or dmap.get("tilesets.rxdata")
+        ac_file = dmap.get("actor.rxdata") or dmap.get("actors.rxdata")
+        mi_file = dmap.get("mapinfo.rxdata") or dmap.get("mapinfos.rxdata")
+    else:
+        ts_file = dmap.get("tilesets.rxdata") or dmap.get("tileset.rxdata")
+        ac_file = dmap.get("actors.rxdata") or dmap.get("actor.rxdata")
+        mi_file = dmap.get("mapinfos.rxdata") or dmap.get("mapinfo.rxdata")
     if ts_file is None:
         return None
 
@@ -776,6 +805,11 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
                     if pos3 in event_pos_set and (x, y) in ev_lookup:
                         if egfx is not None:
                             ev_lookup[(x, y)]["sprite"] = pool.add(egfx)
+                            if pos3 not in walkable_set:
+                                cx = max(0, (egfx.width - 32) // 2)
+                                cy = max(0, egfx.height - 32)
+                                bc = egfx.crop((cx, cy, min(egfx.width, cx + 32), min(egfx.height, cy + 32)))
+                                cell_img.alpha_composite(bc)
                     elif pos3 in shop_pos_set and (x, y) in sh_lookup:
                         if egfx is not None:
                             sh_lookup[(x, y)]["sprite"] = pool.add(egfx)
@@ -1601,10 +1635,10 @@ input[type="range"] {{ flex: 1; min-width: 150px; accent-color: var(--accent); }
   outline: 2px solid #38bdf8; box-shadow: 0 0 10px rgba(56, 189, 248, 0.8); z-index: 5;
 }}
 .dmg-badge {{
-  position: absolute; right: 1px; bottom: 1px; z-index: 3;
-  font-size: 9.5px; line-height: 1.05; font-weight: 700;
-  padding: 1px 3px; border-radius: 3px; pointer-events: none;
-  background: rgba(2, 6, 23, 0.84); border: 1px solid rgba(51, 65, 85, 0.7);
+  position: absolute; right: 1px; bottom: 0px; z-index: 3;
+  font-size: 8.5px; line-height: 1.0; font-weight: 700;
+  padding: 1px 2.5px; border-radius: 3px; pointer-events: none;
+  background: rgba(2, 6, 23, 0.76); border: 1px solid rgba(51, 65, 85, 0.6);
 }}
 .dmg-zero {{ color: #4ade80; border-color: rgba(74, 222, 128, 0.45); }}
 .dmg-ok {{ color: #fef08a; }}
@@ -1612,9 +1646,9 @@ input[type="range"] {{ flex: 1; min-width: 150px; accent-color: var(--accent); }
 .dmg-dead {{ color: #fb7185; border-color: rgba(251, 113, 133, 0.5); }}
 .dmg-inf {{ color: #94a3b8; }}
 .trait-dot {{
-  position: absolute; left: 2px; top: 2px; z-index: 3;
-  font-size: 8.5px; line-height: 1; font-weight: 700; color: #f472b6;
-  background: rgba(2, 6, 23, 0.78); padding: 1px 2px; border-radius: 2px; pointer-events: none;
+  position: absolute; left: 1px; top: 1px; z-index: 3;
+  font-size: 8px; line-height: 1; font-weight: 700; color: #f9a8d4;
+  background: rgba(2, 6, 23, 0.72); padding: 1px 2px; border-radius: 2px; pointer-events: none;
 }}
 .inspector-box {{
   background: #0b1324; border: 1px solid #1e293b; border-radius: 8px;

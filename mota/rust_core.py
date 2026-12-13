@@ -266,7 +266,8 @@ class RustTowerBridge:
 
         shop_specs = []
         shops = getattr(tower, "shops", ())
-        for sh in shops:
+        shop_unlock_mask = getattr(tower, "shop_unlock_mask", None) or {}
+        for sidx, sh in enumerate(shops):
             pkind = _PRICING_MAP.get(sh.pricing[0], 0)
             p1 = int(sh.pricing[1]) if len(sh.pricing) > 1 else 0
             p2 = int(sh.pricing[2]) if len(sh.pricing) > 2 else 0
@@ -281,6 +282,8 @@ class RustTowerBridge:
                 )
                 for o in sh.options
             ]
+            u_mask = shop_unlock_mask.get(sidx, 0)
+            u_ev = int(u_mask.bit_length() - 1) if u_mask else None
             shop_specs.append((
                 _CURRENCY_MAP[sh.currency],
                 pkind,
@@ -288,6 +291,7 @@ class RustTowerBridge:
                 p2,
                 int(sh.counter_id),
                 bool(sh.remote and getattr(sh, "remote_floors", None) is None),
+                u_ev,
                 opts,
             ))
 

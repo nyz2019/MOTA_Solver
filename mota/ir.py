@@ -67,6 +67,7 @@ class ShopIR:
     options: tuple
     remote: bool = False
     remote_floors: frozenset | None = None
+    unlock_at: tuple | None = None
 
     def price(self, option_idx, shop_counts=()):
         """Compute current cost for option_idx given current global/local shop_counts."""
@@ -244,6 +245,13 @@ class StaticTowerIR:
                 parsed.append((1 << self.event_at[trig_pos], tuple(new_val)))
             if parsed:
                 self.enemy_mutations[self.event_at[target_pos]] = tuple(parsed)
+
+        self.shop_unlock_mask = {}
+        for sidx, sh in enumerate(self.shops):
+            if sh.unlock_at is not None:
+                if sh.unlock_at not in self.event_at:
+                    raise ValueError(f"Unknown shop unlock target {sh.unlock_at!r}")
+                self.shop_unlock_mask[sidx] = 1 << self.event_at[sh.unlock_at]
 
         if self.objective == "full_clear":
             self.required = sum(
@@ -682,6 +690,9 @@ class StaticTowerIR:
 
     def resolve_shop(self, state, shop_idx, option_idx, origin):
         """Apply single shop purchase from contact origin; return new IRState or None."""
+        req = self.shop_unlock_mask.get(shop_idx, 0)
+        if req and (state.done & req) != req:
+            return None
         shop = self.shops[shop_idx]
         opt = shop.options[option_idx]
         shop_counts = getattr(state, "shop_counts", ())
@@ -938,6 +949,9 @@ class StaticTowerIR:
                 if shop_idx is None:
                     raise ValueError((step, "invalid shop input", target))
                 shop = self.shops[shop_idx]
+                req = self.shop_unlock_mask.get(shop_idx, 0)
+                if req and (state.done & req) != req:
+                    raise ValueError((step, "locked quick shop", target))
                 direction = record["接触方向"]
                 valid_contact = (
                     (direction == "remote" and (shop.remote_floors is None or position[0] in shop.remote_floors))

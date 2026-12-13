@@ -58,7 +58,7 @@ mod py_bridge {
     );
 
     type PyShopOptTuple = (Option<i64>, i64, i64, i64, i64, Vec<(u16, i32)>);
-    type PyShopTuple = (u8, u8, i64, i64, i32, bool, Vec<PyShopOptTuple>);
+    type PyShopTuple = (u8, u8, i64, i64, i32, bool, Option<usize>, Vec<PyShopOptTuple>);
 
     type PyR2Scalars = (bool, bool, bool, bool, bool, bool, bool, bool, usize, u32, bool);
     type PyR2StatsA = (i64, i64, i64, (i64, i64, i64), i64, bool);
@@ -853,7 +853,7 @@ mod py_bridge {
 
             let shops: Box<[ShopData]> = shop_specs
                 .into_iter()
-                .map(|(currency, pricing_kind, p1, p2, counter_id, remote, opts)| {
+                .map(|(currency, pricing_kind, p1, p2, counter_id, remote, unlock_event, opts)| {
                     let pricing = match pricing_kind {
                         1 => ShopPricing::Linear(p1, p2),
                         2 => ShopPricing::Quadratic(p1, p2),
@@ -877,6 +877,7 @@ mod py_bridge {
                         pricing,
                         counter_id,
                         remote,
+                        unlock_event,
                         options,
                     }
                 })

@@ -930,11 +930,10 @@ class _Project:
             shop_id for shop_id in self.shop_defs
             if _object(visited.get(shop_id, {}), f"hero.flags.__shops__.{shop_id}").get("visited")
         }
-        self.auto_quick_shops = {
-            shop_id for shop_id, sdef in self.shop_defs.items()
-            if not sdef.get("item") and not sdef.get("commonEvent") and not sdef.get("mustEnable")
-        }
-        self.previsited_shops = self.explicit_visited_shops | self.auto_quick_shops
+        # In mota-js `shop` plugin (`_convertShop`), `mustEnable: false` only unlocks read-only
+        # preview mode; actual purchasing requires `core.isShopVisited(id)` (either pre-set in
+        # `hero.flags.__shops__[id].visited` or unlocked by touching an `openShop` event).
+        self.previsited_shops = set(self.explicit_visited_shops)
         self.scanned_floors = []
         for floor_id, floor in self.floors.items():
             if not keep_post_win and self.goals and self.post_win_portals:
@@ -2554,59 +2553,60 @@ class _Project:
             _reject("unsupported_shop", where, "openShop requires the standard shop plugin")
         if shop_id in self.shop_locations:
             _reject("unsupported_shop", where, f"openShop {shop_id!r} appears at multiple coordinates")
-        self.shop_locations[shop_id] = at
-        if True in self.quick_shop_availability and shop_id not in self.previsited_shops:
-            _reject("unsupported_shop", where, "openShop dynamically unlocks quick shopping")
         if event.get("open") is not True:
             _reject("unsupported_shop", where, "openShop must open the shop immediately")
-        if True not in self.quick_shop_availability:
-            self._add_shop(self.shop_defs[shop_id], where, at, declared=True)
+        self.shop_locations[shop_id] = (at, where)
 
     def _remote_shops(self):
-        diff_xp = 0
-        if self.difficulty is not None:
-            matched = next(
-                (overrides for label, name_val, title_val, overrides, _, _ in self.level_choices
-                 if self.difficulty in (label, name_val, title_val)),
-                (),
-            )
-            diff_xp = sum(val for key, _, val in matched if key == "exp")
-        max_xp = (
-            _number(self.hero.get("exp", 0), "hero.exp")
-            + diff_xp
-            + sum(e.value[3] for e in self.events.values() if e.kind == "monster")
-        )
-        for shop_id, definition in self.shop_defs.items():
-            if shop_id not in self.previsited_shops or True not in self.quick_shop_availability:
-                continue
-            if (
-                shop_id in self.auto_quick_shops
-                and shop_id not in self.explicit_visited_shops
-                and shop_id not in self.shop_locations
-                and max_xp == 0
-                and _is_positive_exp_only_shop(definition, self.common)
-            ):
-                continue
-            where = f"data.js shop {shop_id}"
-            remote_floors = None
-            if len(self.quick_shop_availability) > 1:
-                disabled = self.quick_shop_disabled_floors
-                if not disabled or not all(
-                    not self.can_fly_floor.get(fn, (True, True))[0]
-                    and not self.can_fly_floor.get(fn, (True, True))[1]
-                    for fn in disabled
-                ):
-                    _reject("unsupported_shop", where, "quick shop availability varies by floor")
-                scanned_nums = frozenset(self.floor_numbers[fid] for fid in self.scanned_floors)
-                remote_floors = scanned_nums - disabled
-            if not self.plugins.get("shop"):
-                _reject("unsupported_shop", where, "quick shop requires the standard shop plugin")
-            self._add_shop(
-                definition, where, (0, len(self.shops), 0),
-                remote=True, declared=True, remote_floors=remote_floors,
-            )
+        hidden_never_shown = self.disabled_cells - set(self.remote_show_targets)
+        if True not in self.quick_shop_availability:
+            for shop_id, (at, loc_where) in self.shop_locations.items():
+                if at in hidden_never_shown:
+                    continue
+                self._add_shop(self.shop_defs[shop_id], loc_where, at, declared=True)
+            return
 
-    def _add_shop(self, definition, where, at, *, remote=False, declared=False, remote_floors=None):
+        remote_floors = None
+        if len(self.quick_shop_availability) > 1:
+            disabled = self.quick_shop_disabled_floors
+            if not disabled or not all(
+                not self.can_fly_floor.get(fn, (True, True))[0]
+                and not self.can_fly_floor.get(fn, (True, True))[1]
+                for fn in disabled
+            ):
+                _reject("unsupported_shop", "data.js firstData.shops", "quick shop availability varies by floor")
+            scanned_nums = frozenset(self.floor_numbers[fid] for fid in self.scanned_floors)
+            remote_floors = scanned_nums - disabled
+
+        for shop_id, definition in self.shop_defs.items():
+            where = f"data.js shop {shop_id}"
+            if shop_id in self.explicit_visited_shops:
+                if not self.plugins.get("shop"):
+                    _reject("unsupported_shop", where, "quick shop requires the standard shop plugin")
+                self._add_shop(
+                    definition, where, (0, len(self.shops), 0),
+                    remote=True, declared=True, remote_floors=remote_floors, unlock_at=None,
+                )
+            elif shop_id in self.shop_locations:
+                at, loc_where = self.shop_locations[shop_id]
+                if at in hidden_never_shown:
+                    continue
+                if not self.plugins.get("shop"):
+                    _reject("unsupported_shop", loc_where, "openShop requires the standard shop plugin")
+                sname = definition.get("textInList") or definition.get("id") or "商店"
+                self._add_event(at, "talk", None, f"开启商店：{sname}")
+                if at in self.cell_prereqs:
+                    for bit_idx in range(self.cell_prereqs[at].bit_length()):
+                        if self.cell_prereqs[at] & (1 << bit_idx):
+                            # Preserve remote-show prerequisites if the shop NPC starts hidden
+                            pass
+                self._add_shop(
+                    definition, where, at,
+                    remote=True, declared=True, remote_floors=remote_floors, unlock_at=at,
+                )
+
+    def _add_shop(self, definition, where, at, *, remote=False, declared=False,
+                  remote_floors=None, unlock_at=None):
         if definition.get("item") or definition.get("commonEvent"):
             _reject("unsupported_shop", where, "item shop or common-event shop")
         _executables(definition, where)
@@ -2644,7 +2644,7 @@ class _Project:
         self.shops.append(ShopIR(
             len(self.shops) + 1, at, str(name), "gold" if currency == "status:money" else "xp",
             pricing, counter_id, tuple(option for _, _, _, option in choices), remote,
-            remote_floors=remote_floors,
+            remote_floors=remote_floors, unlock_at=unlock_at,
         ))
         self.report["shops_count"] += 1
 
