@@ -6,7 +6,7 @@ from pathlib import Path
 
 from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 from mota.static_solver import solve_tower
-from mota.visualizer import Image, build_route_payload, main, render_route_html
+from mota.visualizer import Image, _apply_rmxp_hue, build_route_payload, main, render_route_html
 
 
 def _build_synthetic_tower(name="合成测试塔"):
@@ -212,6 +212,26 @@ class VisualizerTests(unittest.TestCase):
             self.assertIn('id="floor-grid"', text)
             for forbidden in ("http" + "://", "https" + "://"):
                 self.assertNotIn(forbidden, text)
+
+    @unittest.skipIf(Image is None, "Pillow not installed")
+    def test_rmxp_character_hue_rotates_rgb_and_preserves_alpha(self):
+        base = Image.new("RGBA", (4, 4), (220, 40, 40, 200))
+        base.putpixel((0, 0), (0, 0, 0, 0))
+        same = _apply_rmxp_hue(base, 0)
+        shifted_120 = _apply_rmxp_hue(base, 120)
+        shifted_240 = _apply_rmxp_hue(base, 240)
+
+        self.assertEqual(same.getpixel((1, 1)), (220, 40, 40, 200))
+        self.assertEqual(shifted_120.getpixel((0, 0))[3], 0)
+        self.assertEqual(shifted_120.getpixel((1, 1))[3], 200)
+        self.assertEqual(shifted_240.getpixel((1, 1))[3], 200)
+        # 120 deg shifts red-dominant into green-dominant; 240 deg into blue-dominant
+        r1, g1, b1, _ = shifted_120.getpixel((1, 1))
+        r2, g2, b2, _ = shifted_240.getpixel((1, 1))
+        self.assertGreater(g1, r1)
+        self.assertGreater(g1, b1)
+        self.assertGreater(b2, r2)
+        self.assertGreater(b2, g2)
 
 
 if __name__ == "__main__":

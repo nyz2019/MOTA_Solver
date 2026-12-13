@@ -291,6 +291,24 @@ def _find_graphic_file(folder, stem):
     return None
 
 
+def _apply_rmxp_hue(img, hue):
+    """Rotate RGBA sprite hue by `hue` degrees (0..359) matching RGSS Bitmap#hue_change."""
+    if img is None:
+        return None
+    deg = int(hue or 0) % 360
+    if deg == 0:
+        return img
+    rgba = img.convert("RGBA")
+    shift = int(round(deg * 256.0 / 360.0)) & 0xFF
+    if shift == 0:
+        return rgba
+    r, g, b, a = rgba.split()
+    h, s, v = Image.merge("RGB", (r, g, b)).convert("HSV").split()
+    h = h.point(lambda x, _s=shift: (x + _s) & 0xFF)
+    nr, ng, nb = Image.merge("HSV", (h, s, v)).convert("RGB").split()
+    return Image.merge("RGBA", (nr, ng, nb, a))
+
+
 def _render_rmxp_autotile(sheet_img, pattern):
     """Compose a 32x32 RMXP autotile from a 96x128 / 384x128 / 32x32 autotile sheet."""
     if sheet_img is None:
@@ -668,7 +686,7 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
             img_cache[key] = Image.open(fp).convert("RGBA") if fp is not None else None
         return img_cache[key]
 
-    def crop_character(char_name, direction=2, pattern=0):
+    def crop_character(char_name, direction=2, pattern=0, hue=0):
         cimg = open_cached(char_dir, char_name)
         if cimg is None:
             return None
@@ -676,7 +694,8 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
         ch = max(1, cimg.height // 4)
         row = {2: 0, 4: 1, 6: 2, 8: 3}.get(int(direction or 2), 0)
         col = max(0, min(3, int(pattern or 0)))
-        return cimg.crop((col * cw, row * ch, (col + 1) * cw, (row + 1) * ch))
+        tile = cimg.crop((col * cw, row * ch, (col + 1) * cw, (row + 1) * ch))
+        return _apply_rmxp_hue(tile, hue)
 
     def crop_tile(tileset_obj, tile_id):
         tid = int(tile_id or 0)
@@ -705,9 +724,10 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
     hero_sprites = {}
     if len(actors) > 1 and actors[1] is not None:
         hname = string(getattr(actors[1], "character_name", "")).strip()
+        hhue = int(getattr(actors[1], "character_hue", 0) or 0)
         if hname:
             for dkey, rm_dir in (("down", 2), ("left", 4), ("right", 6), ("up", 8)):
-                sid = pool.add(crop_character(hname, direction=rm_dir, pattern=0))
+                sid = pool.add(crop_character(hname, direction=rm_dir, pattern=0, hue=hhue))
                 if sid:
                     hero_sprites[dkey] = sid
 
@@ -773,6 +793,7 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
                         cname,
                         direction=getattr(gfx, "direction", 2),
                         pattern=getattr(gfx, "pattern", 0),
+                        hue=getattr(gfx, "character_hue", 0),
                     ),
                     has_cond,
                 )
