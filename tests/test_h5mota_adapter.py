@@ -554,6 +554,91 @@ class H5motaAdapterTests(unittest.TestCase):
                 self.write("plugins.js", f"var plugins_fixture = {{{body}}};")
                 self.assert_unsupported(r"plugins\.js")
 
+    def test_accepts_structural_pure_ui_init_and_viewport_resize_plugins(self):
+        pure_ui_plugins = """var plugins_fixture = {
+            "init": function () {
+                console.log("pure-ui init");
+                this._afterLoadResources = function () {
+                    core.ui.statusBar.init();
+                    core.domStyle.scale = 1;
+                };
+                core.utils.setStatusBarInnerHTML = function (name, value, css) {
+                    if (!core.statusBar[name]) return;
+                    if (typeof value == 'number') value = this.formatBigNumber(value);
+                    var italic = /^[-a-zA-Z0-9'"]*$/.test(value);
+                    var style = 'font-style: ' + (italic ? 'italic' : 'normal') + '; ';
+                    if (css) style += css;
+                    core.statusBar[name].innerHTML = "<span style='" + style + "'>" + value + "</span>";
+                };
+                core.enemys._getCurrentEnemys_sort = function (enemys) {
+                    return enemys.sort(function (a, b) {
+                        if (a.damage == b.damage) return a.experience - b.experience;
+                        return a.damage - b.damage;
+                    });
+                };
+            },
+            "resizeTo13": function () {
+                if (main.mode == 'editor') {
+                    return;
+                }
+                core.__SIZE__ = 13;
+                core.__PIXELS__ = core.__SIZE__ * 32;
+                core.__HALF_SIZE__ = 6;
+                core.actions.SIZE = core.__SIZE__;
+                core.actions.LAST = core.__SIZE__ - 1;
+                core.ui.PIXEL = core.__PIXELS__;
+                core.ui.HPIXEL = core.__PIXELS__ / 2;
+            }
+        };"""
+        self.write("plugins.js", pure_ui_plugins)
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S1_classic_static", audit["gimmick_reasons"])
+        tower = load_h5mota(self.root)
+        self.assertEqual(tower.metadata["engine"], "h5mota")
+
+    def test_rejects_disguised_pure_ui_plugins_mutating_state_or_combat(self):
+        disguised_cases = (
+            (
+                "statusBar_mutates_hero",
+                "init: function () { core.utils.setStatusBarInnerHTML = function (n, v) { core.status.hero.hp += 10; }; }",
+                r"nonstandard_gimmick:plugins\.js",
+            ),
+            (
+                "statusBar_sets_flag",
+                "init: function () { core.utils.setStatusBarInnerHTML = function (n, v) { core.setFlag('buff', 1); }; }",
+                r"nonstandard_gimmick:plugins\.js",
+            ),
+            (
+                "statusBar_template_literal",
+                "init: function () { core.utils.setStatusBarInnerHTML = function (n, v) { core.statusBar[n].innerHTML = `${v}`; }; }",
+                r"nonstandard_gimmick:plugins\.js",
+            ),
+            (
+                "init_overrides_checkBlock",
+                "init: function () { core.control.checkBlock = function () { core.status.hero.hp -= 1; }; }",
+                r"custom_combat_formula:plugins\.js.*checkBlock",
+            ),
+            (
+                "afterLoad_opens_shop",
+                "init: function () { this._afterLoadResources = function () { core.openShop('s1'); }; }",
+                r"nonstandard_gimmick:plugins\.js",
+            ),
+            (
+                "sort_mutates_flag",
+                "init: function () { core.enemys._getCurrentEnemys_sort = function (e) { core.setFlag('s', 1); return e; }; }",
+                r"nonstandard_gimmick:plugins\.js",
+            ),
+            (
+                "resize_mutates_hero",
+                "resizeTo13: function () { core.__SIZE__ = 13; core.status.hero.atk = 999; }",
+                r"nonstandard_gimmick:plugins\.js",
+            ),
+        )
+        for label, entry, pattern in disguised_cases:
+            with self.subTest(case=label):
+                self.write("plugins.js", f"var plugins_fixture = {{{entry}}};")
+                self.assert_unsupported(pattern)
+
     def test_rejects_plugins_outside_single_object_grammar(self):
         for script in (
             "",

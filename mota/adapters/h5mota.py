@@ -124,7 +124,11 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "numpad": ((6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),),
     "sprites": ((5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),),
     "hotReload": ((7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),),
-    "smoothCamera": ((4387, "47c8097804d657b284ab58935a95d0f4a157ebe0c12a9a78bb4e517a240a70e2"),),
+    "smoothCamera": (
+        (4387, "47c8097804d657b284ab58935a95d0f4a157ebe0c12a9a78bb4e517a240a70e2"),
+        (4383, "a97d9ae8c36ee2d81e30aa7d8611fbb8c9fa70a784e6ad6922f5df6291a38f54"),
+    ),
+    "drawHero": ((1516, "f75642fd70fe5c2009bd504e713207eea95c10940adeef93a3e98c2b256ad7fd"),),
     # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
     "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
     # Audited pure UI/FX/UX convenience plugins (non-combat, deterministic).
@@ -137,6 +141,141 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "物品显示信息": ((8154, "d5d4705cc3afb9b17a9cb7903443cfcded0581cbe91c50ae12fde97aeec881a5"),),
 }
 _PLUGIN_COMBAT_KEYS = {"override", "checkBlock", "getDamageInfo", "getDamage", "getEnemyInfo", "battle"}
+_PURE_UI_INIT_METHODS = frozenset({"init", "resize", "clearUI", "drawStatusBar", "updateStatusBar"})
+_PURE_VIEWPORT_PROPS = frozenset({
+    ("core", "__SIZE__"),
+    ("core", "__PIXELS__"),
+    ("core", "__HALF_SIZE__"),
+    ("core", "actions", "SIZE"),
+    ("core", "actions", "HSIZE"),
+    ("core", "actions", "LAST"),
+    ("core", "actions", "CHOICES_LEFT"),
+    ("core", "actions", "CHOICES_RIGHT"),
+    ("core", "ui", "SIZE"),
+    ("core", "ui", "HSIZE"),
+    ("core", "ui", "LAST"),
+    ("core", "ui", "PIXEL"),
+    ("core", "ui", "HPIXEL"),
+})
+_FORBIDDEN_UI_PLUGIN_IDENTS = frozenset({
+    "eval", "Function", "window", "globalThis", "document", "fetch", "XMLHttpRequest",
+    "Proxy", "Reflect", "constructor", "__proto__", "prototype", "setTimeout", "setInterval",
+    "hero", "flags", "setFlag", "addFlag", "removeFlag", "setStatus", "addStatus",
+    "setItem", "addItem", "removeItem", "useItem", "openShop",
+    "battle", "afterBattle", "beforeBattle", "getDamage", "getDamageInfo", "getRealDamage",
+    "getEnemyInfo", "checkBlock", "changeFloor", "moveHero", "insertAction",
+    "events", "maps", "blocks", "items", "lose", "win", "gameOver", "plugin",
+    "random", "rand", "rand2", "main",
+})
+_REGEX_PREFIX_CHARS = frozenset("=([,:;!&|?{+-*~^%")
+_REGEX_PREFIX_WORDS = frozenset({"return", "typeof", "void", "in", "of", "case", "throw"})
+
+
+def _scan_js_block(source, open_brace_idx):
+    """Scan a balanced JS { ... } block, returning (end_idx, stripped_code) or (None, None)."""
+    n = len(source)
+    if open_brace_idx >= n or source[open_brace_idx] != "{":
+        return None, None
+    i = open_brace_idx
+    depth = 0
+    out = []
+    prev_sig = "{"
+    prev_word = ""
+    while i < n:
+        ch = source[i]
+        if ch == "`":
+            return None, None
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == quote:
+                    i += 1
+                    break
+                if c in ("\r", "\n"):
+                    return None, None
+                i += 1
+            else:
+                return None, None
+            out.append(" ")
+            prev_sig = "str"
+            prev_word = ""
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            i += 2
+            while i < n and source[i] not in ("\r", "\n", "\u2028", "\u2029"):
+                i += 1
+            out.append(" ")
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            end = source.find("*/", i + 2)
+            if end == -1:
+                return None, None
+            i = end + 2
+            out.append(" ")
+            continue
+        if ch == "/" and (prev_sig in _REGEX_PREFIX_CHARS or prev_word in _REGEX_PREFIX_WORDS):
+            i += 1
+            in_class = False
+            while i < n:
+                c = source[i]
+                if c == "\\":
+                    i += 2
+                    continue
+                if c == "[":
+                    in_class = True
+                elif c == "]":
+                    in_class = False
+                elif c == "/" and not in_class:
+                    i += 1
+                    while i < n and source[i].isalpha():
+                        i += 1
+                    break
+                elif c in ("\r", "\n"):
+                    return None, None
+                i += 1
+            else:
+                return None, None
+            out.append(" ")
+            prev_sig = "re"
+            prev_word = ""
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                out.append("}")
+                return i + 1, "".join(out)
+        out.append(ch)
+        if not ch.isspace():
+            if ch.isalnum() or ch in ("_", "$"):
+                prev_word = prev_word + ch if prev_sig == "word" else ch
+                prev_sig = "word"
+            else:
+                prev_sig = ch
+                prev_word = ""
+        i += 1
+    return None, None
+
+
+def _is_pure_ui_hook_body(stripped_code, allowed_core_props):
+    """Verify a stripped JS callback body touches only allowed pure-UI core properties."""
+    if not stripped_code:
+        return False
+    if re.search(r"\b(?:core|this)\s*\[", stripped_code):
+        return False
+    for ident in re.findall(r"[A-Za-z_$][\w$]*", stripped_code):
+        if ident in _FORBIDDEN_UI_PLUGIN_IDENTS:
+            return False
+    for match in re.finditer(r"\bcore\s*\.\s*([A-Za-z_$][\w$]*)", stripped_code):
+        if match.group(1) not in allowed_core_props:
+            return False
+    return True
 
 
 def _unquote(token):
@@ -240,6 +379,199 @@ class _LiteralParser:
             self.take(",")
         return entries
 
+    def _take_dotted_ident(self):
+        parts = [self.take().group(0)]
+        while self.accept("."):
+            tok = self.take()
+            if tok.lastgroup != "ident":
+                return None
+            parts.append(tok[0])
+        return tuple(parts)
+
+    def _consume_literal_args(self):
+        if not self.accept("("):
+            return False
+        if self.accept(")"):
+            return True
+        while True:
+            tok = self.current
+            if tok is None or not (
+                tok.lastgroup in ("string", "number") or tok[0] in ("true", "false", "null")
+            ):
+                return False
+            self.take()
+            if self.accept(")"):
+                return True
+            if not self.accept(","):
+                return False
+
+    def _consume_ident_params(self):
+        if not self.accept("("):
+            return None
+        params = []
+        if self.accept(")"):
+            return params
+        while True:
+            tok = self.current
+            if tok is None or tok.lastgroup != "ident":
+                return None
+            params.append(self.take()[0])
+            if self.accept(")"):
+                return params
+            if not self.accept(","):
+                return None
+
+    def _try_parse_pure_ui_init(self, start):
+        self.seek(start)
+        for token in ("function", "(", ")", "{"):
+            if not self.accept(token):
+                return False
+        while not self.accept("}"):
+            if self.accept(";"):
+                continue
+            if self.current is None or self.current.lastgroup != "ident":
+                return False
+            lhs = self._take_dotted_ident()
+            if lhs is None:
+                return False
+            if lhs == ("console", "log"):
+                if not self._consume_literal_args():
+                    return False
+                self.accept(";")
+                continue
+            if lhs == ("this", "_afterLoadResources"):
+                if not (self.accept("=") and self.accept("function") and self.accept("(") and self.accept(")") and self.accept("{")):
+                    return False
+                while not self.accept("}"):
+                    if self.accept(";"):
+                        continue
+                    if self.current is None or self.current.lastgroup != "ident":
+                        return False
+                    sub = self._take_dotted_ident()
+                    if sub is None:
+                        return False
+                    if sub == ("console", "log"):
+                        if not self._consume_literal_args():
+                            return False
+                    elif len(sub) == 4 and sub[:2] == ("core", "ui") and sub[3] in _PURE_UI_INIT_METHODS:
+                        if not self._consume_literal_args():
+                            return False
+                    elif len(sub) == 3 and sub[:2] == ("core", "domStyle"):
+                        if not self.accept("="):
+                            return False
+                        tok = self.current
+                        if tok is None or not (
+                            tok.lastgroup in ("string", "number") or tok[0] in ("true", "false", "null")
+                        ):
+                            return False
+                        self.take()
+                    else:
+                        return False
+                    self.accept(";")
+                self.accept(";")
+                continue
+            if lhs in (
+                ("core", "utils", "setStatusBarInnerHTML"),
+                ("core", "enemys", "_getCurrentEnemys_sort"),
+            ):
+                if not (self.accept("=") and self.accept("function")):
+                    return False
+                if self._consume_ident_params() is None:
+                    return False
+                if self.current is None or self.current[0] != "{":
+                    return False
+                end_idx, stripped = _scan_js_block(self.source, self.current.start())
+                if end_idx is None:
+                    return False
+                allowed_core = (
+                    frozenset({"statusBar", "formatBigNumber", "strlen", "utils"})
+                    if lhs == ("core", "utils", "setStatusBarInnerHTML")
+                    else frozenset()
+                )
+                if not _is_pure_ui_hook_body(stripped, allowed_core):
+                    return False
+                self.seek(end_idx)
+                self.accept(";")
+                continue
+            return False
+        return True
+
+    def _try_parse_pure_ui_viewport_plugin(self, start):
+        self.seek(start)
+        for token in ("function", "(", ")", "{"):
+            if not self.accept(token):
+                return False
+        saw_assign = False
+        while not self.accept("}"):
+            if self.accept(";"):
+                continue
+            if self.accept("if"):
+                if not self.accept("("):
+                    return False
+                cond_lhs = self._take_dotted_ident()
+                if cond_lhs != ("main", "mode"):
+                    return False
+                if not (self.accept("=") and self.accept("=")):
+                    return False
+                self.accept("=")
+                tok = self.current
+                if tok is None or tok.lastgroup != "string" or _unquote(tok[0]) != "editor":
+                    return False
+                self.take()
+                if not self.accept(")"):
+                    return False
+                if self.accept("{"):
+                    if not self.accept("return"):
+                        return False
+                    self.accept(";")
+                    if not self.accept("}"):
+                        return False
+                else:
+                    if not self.accept("return"):
+                        return False
+                    self.accept(";")
+                continue
+            if self.current is None or self.current.lastgroup != "ident":
+                return False
+            lhs = self._take_dotted_ident()
+            if lhs not in _PURE_VIEWPORT_PROPS or not self.accept("="):
+                return False
+            saw_assign = True
+            # Pure arithmetic over numbers and whitelisted viewport constants.
+            expect_operand = True
+            paren_depth = 0
+            while self.current is not None:
+                tok = self.current
+                if not expect_operand and tok[0] in (";", "}"):
+                    break
+                if expect_operand:
+                    if tok[0] == "(":
+                        self.take()
+                        paren_depth += 1
+                    elif tok.lastgroup == "number":
+                        self.take()
+                        expect_operand = False
+                    elif tok.lastgroup == "ident":
+                        rhs = self._take_dotted_ident()
+                        if rhs not in _PURE_VIEWPORT_PROPS:
+                            return False
+                        expect_operand = False
+                    else:
+                        return False
+                else:
+                    if tok[0] == ")" and paren_depth > 0:
+                        self.take()
+                        paren_depth -= 1
+                    elif tok[0] in ("+", "-", "*", "/"):
+                        self.take()
+                        expect_operand = True
+                    else:
+                        return False
+            if expect_operand or paren_depth != 0:
+                return False
+            self.accept(";")
+        return saw_assign
+
     def plugin_function(self, name):
         if self.current is None or self.current[0] != "function":
             self.fail("expected a plugin function or null")
@@ -249,14 +581,16 @@ class _LiteralParser:
                 self.seek(start + length)
                 return True
         if name == "init":
-            # Legacy empty init stubs can only install an empty post-load callback.
-            for token in ("function", "(", ")", "{"):
-                self.take(token)
-            if self.accept("this"):
-                for token in (".", "_afterLoadResources", "=", "function", "(", ")", "{", "}"):
-                    self.take(token)
-                self.accept(";")
-            if self.accept("}"):
+            if self._try_parse_pure_ui_init(start):
+                return True
+            brace_idx = self.source.find("{", start)
+            if brace_idx != -1:
+                _, stripped = _scan_js_block(self.source, brace_idx)
+                hook = _COMBAT_HOOK.search(stripped or "")
+                if hook:
+                    _reject("custom_combat_formula", self.where, f"plugin 'init' overrides combat/damage hook {hook[0]!r}")
+        elif re.fullmatch(r"resizeTo\d+", name) or name == "resizeViewport":
+            if self._try_parse_pure_ui_viewport_plugin(start):
                 return True
         reason = "custom_combat_formula" if name in _PLUGIN_COMBAT_KEYS else "nonstandard_gimmick"
         _reject(reason, self.where, f"unrecognized body for plugin {name!r}")
