@@ -33,7 +33,18 @@ from .rule_learner import (
     fit_combat_rules,
     fit_mp_and_skill_rules,
 )
+from .cradle_full_solver import (
+    CradleFullAction,
+    CradleFullMap,
+    CradleFullPlanResult,
+    CradleFullSimulator,
+    CradleFullState,
+    load_c1_relic_map,
+    solve_cradle_full_map,
+)
 from .cradle_rules import (
+    CRADLE_ENEMY_TRAIT_DEFAULTS,
+    VERIFIED_CRADLE_TRAITS,
     CradleRuleSet,
     build_cradle_loadout,
     compute_atb_enemy_attacks,
@@ -42,15 +53,22 @@ from .cradle_rules import (
     compute_swift_wing_battle_loss,
     cradle_dominance_key,
     load_cradle_world,
+    simulate_cradle_battle,
 )
 from .fast_hud import (
     DEFAULT_MAP_VIEWPORT,
     EXPLORATION_DIGIT_ROIS,
     FastHudDecoder,
     GridTileScanner,
+    RoomGraphBuilder,
     extract_glyph_bitmaps,
 )
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
+from .rust_bridge import (
+    HAS_SCARLET_RUST,
+    solve_cradle_beam_with_rust,
+    solve_cradle_with_rust,
+)
 from .scarlet_rules import (
     ScarletCalamityRuleSet,
     apply_blood_pool_heal,
@@ -112,6 +130,24 @@ __all__ = [
     "parse_tasklist",
     "probe_windows_process",
     "replay_actions",
+    "CradleFullAction",
+    "CradleFullMap",
+    "CradleFullPlanResult",
+    "CradleFullSimulator",
+    "CradleFullState",
+    "load_c1_relic_map",
+    "solve_cradle_full_map",
+    "CRADLE_ENEMY_TRAIT_DEFAULTS",
+    "CradleRuleSet",
+    "VERIFIED_CRADLE_TRAITS",
+    "build_cradle_loadout",
+    "compute_atb_enemy_attacks",
+    "compute_blood_slash",
+    "compute_cradle_vanilla_battle_loss",
+    "compute_swift_wing_battle_loss",
+    "cradle_dominance_key",
+    "load_cradle_world",
+    "simulate_cradle_battle",
     "solve_exact",
     "validate_hud_observation",
 ]

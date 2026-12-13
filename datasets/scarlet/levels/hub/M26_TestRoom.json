@@ -1,0 +1,117 @@
+{
+  "schema_version": "scarlet.level.v1",
+  "category": "hub",
+  "mission_id": 26,
+  "mission_key": "TestRoom",
+  "map_name": "测试房间",
+  "mission_type": 0,
+  "map_type": 1,
+  "min_level": 14,
+  "can_reset": false,
+  "start_map": "TestRoom-0",
+  "start_pos": [
+    12,
+    14
+  ],
+  "source_path": "res://Scene/Map/C1-TestRoom",
+  "minimaps_excluded": [],
+  "summary": {
+    "room_count": 1,
+    "total_monsters": 2,
+    "exp_monsters": 1,
+    "unique_enemy_count": 2,
+    "ability_seed_count": 0,
+    "ability_seeds": []
+  },
+  "rooms": {
+    "TestRoom-0": {
+      "room_id": "TestRoom-0",
+      "map_name": "主城 训练场",
+      "mission_id": 6,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [],
+      "monsters": [
+        {
+          "event": "boss",
+          "pos": [
+            12,
+            7
+          ],
+          "enemy_id": 841,
+          "name": "“命运颉颃者”    蕾米莉亚",
+          "hp": 10000000,
+          "mp": 0,
+          "atk": 500000,
+          "def": 50000,
+          "spd": 14000,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "殷红猎手": "10/80/5/10",
+            "终局计时": "3"
+          },
+          "raw_skills": {
+            "20272": "10/80/5/10",
+            "20025": "3"
+          },
+          "phys_res": 50,
+          "mag_res": 50,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy1",
+          "pos": [
+            3,
+            0
+          ],
+          "enemy_id": 826,
+          "name": "命运刻痕",
+          "hp": 1,
+          "mp": 0,
+          "atk": 1,
+          "def": 1,
+          "spd": 1,
+          "exp": 1,
+          "gold": 1,
+          "skills": {
+            "凡庸之恶": "0",
+            "命落终影": "0"
+          },
+          "raw_skills": {
+            "20207": "0",
+            "20028": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [],
+      "consumables": [],
+      "doors": [],
+      "traps_gears": [],
+      "specials": [
+        {
+          "event": "Camilia",
+          "pos": [
+            12,
+            10
+          ],
+          "script": "ChoiceEvent.gd",
+          "snippet": "['[name]书架[/name]\\n切换你的灯', '切', 'MotaSystem._GameManager.m_GameData.gameVariables[\"player_factional\"] = abs(MotaSystem._GameManager.m_GameData.gameVariables[\"player_factional\"] - 3)\\nMotaSystem._GameM"
+        }
+      ]
+    }
+  }
+}

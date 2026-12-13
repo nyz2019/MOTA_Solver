@@ -1,0 +1,6930 @@
+{
+  "schema_version": "scarlet.codex.skills.v1",
+  "source": "Datatable/Dist/Skill/Skill.gd",
+  "count": 365,
+  "entries": {
+    "0": {
+      "id": 0,
+      "skillName": "",
+      "skillNote": "",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 0,
+      "skillDamageType": [],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "1": {
+      "id": 1,
+      "skillName": "剑连斩",
+      "skillNote": "连续攻击{0}次",
+      "skillIcon": "APEX-相位突破.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 10,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 1,
+      "skillAnimId": 101,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "2": {
+      "id": 2,
+      "skillName": "嗜心斩",
+      "skillNote": "这是一个角色使用的地图技能 /n 对正前方1格目标造成相当于攻击力{0}%的伤害，并回复相当于伤害值{1}%的生命值。",
+      "skillIcon": "",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "3": {
+      "id": 3,
+      "skillName": "灾命之锁·EX",
+      "skillNote": "这是一个角色使用的上级地图技能 /n 对正前方1格目标造成相当于攻击力{0}%的伤害，并对自己造成相当于攻击力{1}%的伤害。/n 如果[color=ff0000]【真红】[/color]已发动，则改为对正前方1格目标造成两次相当于攻击力{2}%的伤害。",
+      "skillIcon": "",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "4": {
+      "id": 4,
+      "skillName": "魔弹术",
+      "skillNote": "这是一个开启后在战斗中一直生效的技能 /n 在下次战斗中，你的攻击将以造成{0}%攻击力的法术魔弹替代。",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "5": {
+      "id": 5,
+      "skillName": "弱点打击",
+      "skillNote": "这是一个被动技能 /n 你在战斗中造成的伤害提高{0}％。",
+      "skillIcon": "APEX-猎杀者.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "6": {
+      "id": 6,
+      "skillName": "炎息术",
+      "skillNote": "这是一个会在战斗中一直使用的技能（通常是敌人使用）/n 你的攻击将被炎息术替代，每次释放消费{0}点法力值，造成{1}%攻击力的法术伤害。",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "7": {
+      "id": 7,
+      "skillName": "狙击增援",
+      "skillNote": "这是一个地图（怪物/npc）的技能，它的技能生效上限为它的法力值 /n 本张地图有友军遭到攻击时，对攻击的敌人造成{0}%攻击力的伤害。",
+      "skillIcon": "",
+      "skillType": 4,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "8": {
+      "id": 8,
+      "skillName": "光耀战旗",
+      "skillNote": "这是一个光环技能 /n 本张地图所有的友军造成的伤害提高10％。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 0,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "9": {
+      "id": 9,
+      "skillName": "测试技能1",
+      "skillNote": "这是测试技能1\n他是个主动技能，\n每{0}次攻击，造成{1}点伤害，并且下次该技能释放时伤害额外增加{2}%",
+      "skillIcon": "APEX-相位牢笼.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 2,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10": {
+      "id": 10,
+      "skillName": "测试技能2",
+      "skillNote": "这是测试技能2，他是个被动技能，攻击力提高{0}点，防御力提高{1}点",
+      "skillIcon": "APEX-护城铁壁.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "11": {
+      "id": 11,
+      "skillName": "测试技能3",
+      "skillNote": "这是一个光环技能，本张地图所有的友军造成的伤害提高{0}%",
+      "skillIcon": "APEX-相位突破.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "12": {
+      "id": 12,
+      "skillName": "测试技能4",
+      "skillNote": "这是一个地图技能，角色每移动1步，造成一次普通攻击伤害。",
+      "skillIcon": "APEX-猎杀者.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 10,
+      "skillDamageCorrect": 5,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10001": {
+      "id": 10001,
+      "skillName": "吸收斩",
+      "skillNote": "对面前{0}格的敌人造成相当于攻击力{1}%的物理伤害，恢复自身相当于攻击力{2}%的生命值。\n如果处于[color=ff33ff]【威压】[/color]状态，造成的伤害提高至{3}%攻击力+{4}％最大生命值。",
+      "skillIcon": "Skill1.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          2
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 107,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10002": {
+      "id": 10002,
+      "skillName": "血嗜斩",
+      "skillNote": "对面前{0}格的敌人造成相当于攻击力{1}%的物理伤害，恢复自身相当于攻击力{2}%的生命值。\n如果处于[color=ff33ff]【威压】[/color]状态，造成的伤害提高至{3}%攻击力+{4}％最大生命值。\n如果不处于[color=ff33ff]【威压】[/color]状态，恢复的生命值改为{5}％攻击力+{6}％最大生命值。",
+      "skillIcon": "Skill1.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          2
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 107,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10003": {
+      "id": 10003,
+      "skillName": "摄魂斩",
+      "skillNote": "该技能不能在战前阶段被携带。\n使用【吸收斩】或者【血嗜斩】后，将【吸收斩】替换为该技能。\n对面前{0}格的敌人造成{1}％攻击力+{2}％最大生命值的物理伤害，并恢复自身{3}％攻击力+{4}％最大生命值的生命值。\n使用后，将该技能替换为原技能。",
+      "skillIcon": "Skill3.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 145,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10004": {
+      "id": 10004,
+      "skillName": "噬魂斩",
+      "skillNote": "该技能不能在战前阶段被携带。\n使用【吸收斩】后，将【吸收斩】替换为该技能。\n对面前{0}格的敌人造成{1}％攻击力+{2}％最大生命值的物理伤害，并恢复自身{3}％攻击力+{4}％最大生命值的生命值。\n使用该技能时，若你不处于[color=ff33ff]【威压】[/color]状态，将该技能替换为原技能。",
+      "skillIcon": "Skill3.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          2
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 145,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10005": {
+      "id": 10005,
+      "skillName": "死告宣言",
+      "skillNote": "你释放地图技能命中敌人或是在开启主动技能与敌人战斗，如果你的3种支线标识状态仅处于[color=ff33ff]【威压】[/color]状态时，对该敌人及其周围{0}步以内的所有敌人施加【告死】效果。\n具有【告死】的敌人防御力下降{1}％，同时受到的伤害提高{2}％。",
+      "skillIcon": "Skill5.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          2,
+          8
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10006": {
+      "id": 10006,
+      "skillName": "死染威压",
+      "skillNote": "你释放地图技能命中敌人或是在开启主动技能与敌人战斗，如果你的3种支线标识状态仅处于[color=ff33ff]【威压】[/color]状态时，对该敌人及其周围{0}步以内的所有敌人施加【告死】效果。\n具有【告死】的敌人防御力下降{1}％，同时受到的伤害提高{2}％。\n如果你处于[color=ff33ff]【威压】[/color]状态，消灭具有【告死】的敌人也会使【告死】传播至{3}步以内的敌人。",
+      "skillIcon": "Skill5.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          2,
+          9
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10007": {
+      "id": 10007,
+      "skillName": "狩猎时刻",
+      "skillNote": "启动后，获得如下效果：\n你将在战前获得先攻阶段，攻击力提高{0}％。\n与你作战的敌人无论防御高低，你发起的攻击总是视为破甲，最低造成{1}％攻击力的伤害。\n如果你处于[color=ff33ff]【威压】[/color]状态，你对战斗中所有[color=#dc143c]非首领[/color]类敌人施加[color=#dc143c]【沉默】[/color]状态，使其主动技能、地图技能失效。",
+      "skillIcon": "Skill7.png",
+      "skillType": 0,
+      "skillAss": {
+        "state": [
+          2,
+          55,
+          56
+        ]
+      },
+      "skillCost": 3,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10008": {
+      "id": 10008,
+      "skillName": "殷红猎手",
+      "skillNote": "启动后，获得如下效果：\n你将在战前获得先攻阶段，攻击力提高{0}％。\n与你作战的敌人无论防御高低，你发起的攻击总是视为破甲，最低造成{1}％攻击力的伤害。\n如果你处于[color=ff33ff]【威压】[/color]状态，你对战斗中所有[color=#dc143c]非首领[/color]类敌人施加[color=#dc143c]【沉默】[/color]状态，使其主动技能、地图技能失效。\n你会在先攻阶段以{2}％攻击力攻击敌人{3}次，你发起的攻击总会额外附带{4}％攻击力的物理伤害。",
+      "skillIcon": "Skill7.png",
+      "skillType": 0,
+      "skillAss": {
+        "state": [
+          2,
+          55,
+          56
+        ]
+      },
+      "skillCost": 3,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10009": {
+      "id": 10009,
+      "skillName": "留空",
+      "skillNote": "为你附加{0}层[color=#98fb98]【法典】[/color]效果，其效果为你携带的[color=#98fb98]【法典】[/color]类装备描述。\n如果你没有携带[color=#98fb98]【法典】[/color]类装备时，该状态没有任何效果。\n[color=#98fb98]【法典】[/color]效果同时对敌我生效，且无视状态免疫。\n每次战斗后，驱散1层[color=#98fb98]【法典】[/color]效果。",
+      "skillIcon": "Skill9.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          12
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 106,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10010": {
+      "id": 10010,
+      "skillName": "留空",
+      "skillNote": "为你附加{0}层[color=#98fb98]【法典】[/color]效果，其效果为你携带的[color=#98fb98]【法典】[/color]类装备描述。\n如果你没有携带[color=#98fb98]【法典】[/color]类装备时，[color=#98fb98]【法典】[/color]状态没有任何效果。\n[color=#98fb98]【法典】[/color]效果同时对敌我生效，且无视状态免疫。\n同时额外施加{1}层[color=#98fb98]【律令加护】[/color]效果，持有[color=#98fb98]【律令加护】[/color]效果使你的造成的伤害提高30％。\n每次战斗后，驱散1层[color=#98fb98]【法典】[/color]与[color=#98fb98]【律令加护】[/color]效果。",
+      "skillIcon": "Skill9.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          12,
+          13
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 106,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10011": {
+      "id": 10011,
+      "skillName": "罪孽天平",
+      "skillNote": "获得{0}层[color=#98fb98]【罪天平】[/color]状态，每次战斗后驱散{1}层，上限为{2}层。\n处于该状态时，你在战斗中造成的所有伤害都会变为真实伤害。\n该结算仅影响伤害类型，不影响其他依托攻击的属性（如增伤、吸血等），会后于我方物理增伤而后先于敌方抗性结算。",
+      "skillIcon": "Skill11.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          14
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0,
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 109,
+      "skillLevel": 0,
+      "skillStateId": 14
+    },
+    "10012": {
+      "id": 10012,
+      "skillName": "原罪之歌",
+      "skillNote": "获得{0}层[color=#98fb98]【罪天平】[/color]状态，每次战斗后驱散{1}层，上限为{2}层。\n每层[color=#98fb98]【罪天平】[/color]状态使你的攻击伤害提升{3}%，同时使你在战斗中造成的所有伤害都变为真实伤害。\n该结算仅影响伤害类型，不影响其他依托攻击的属性（如增伤、吸血等），会后于我方物理增伤而后先于敌方抗性结算。",
+      "skillIcon": "Skill11.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          165
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0,
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 109,
+      "skillLevel": 1,
+      "skillStateId": 165
+    },
+    "10013": {
+      "id": 10013,
+      "skillName": "雪仇斩",
+      "skillNote": "对面前{0}格的敌人造成{1}％攻击力的物理伤害。\n如果处于[color=ffcc66]【复仇】[/color]状态：造成的伤害提高至{2}%攻击力。",
+      "skillIcon": "Skill13.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          3
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 108,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10014": {
+      "id": 10014,
+      "skillName": "雪恨斩",
+      "skillNote": "对面前{0}格的敌人造成{1}％攻击力的物理伤害。\n如果处于[color=ffcc66]【复仇】[/color]状态：造成的伤害提高至{2}%攻击力，同时为目标附加【雪恨】状态。\n每层【雪恨】状态的使敌人攻击力下降{3}％+{4}点，最多可以被叠加{5}层【雪恨】状态。",
+      "skillIcon": "Skill13.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          3,
+          15
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 108,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10015": {
+      "id": 10015,
+      "skillName": "誓仇",
+      "skillNote": "当你受到敌人的地图伤害或是对敌人释放地图技能时，对目标敌人施加[color=#dc143c]【誓仇】[/color]状态。\n你对具有[color=#dc143c]【誓仇】[/color]状态的敌人造成的伤害提高{0}％，最高叠加{1}层。",
+      "skillIcon": "Skill15.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          16
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10016": {
+      "id": 10016,
+      "skillName": "终恨",
+      "skillNote": "当你受到敌人的地图伤害或是对敌人释放地图技能时，对目标敌人施加满层数的[color=#dc143c]【终恨】[/color]状态。\n你对具有[color=#dc143c]【终恨】[/color]状态的敌人造成的伤害提高{0}％，最高叠加{1}层。\n如果你处于[color=ffcc66]【复仇】[/color]状态，具有[color=#dc143c]【终恨】[/color]的敌人释放的地图技能对你造成的伤害降低为0。",
+      "skillIcon": "Skill15.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          3,
+          96
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10017": {
+      "id": 10017,
+      "skillName": "死之导引",
+      "skillNote": "检索前方至多{0}格的第一个敌人，对该敌人造成{1}％攻击力的物理伤害。如果该敌人是[color=#dc143c]非精英/首领[/color]类敌人敌人，则会尽可能将其拉至角色面前。\n如果路径上有不可通行的障碍物，则会拉至障碍物处撞击，对敌人造成相当于角色{2}％最大生命值的伤害。",
+      "skillIcon": "Skill17.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 146,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10018": {
+      "id": 10018,
+      "skillName": "死之呼唤",
+      "skillNote": "检索前方至多{0}格的第一个敌人，对该敌人造成{1}％攻击力的物理伤害。如果该敌人是[color=#dc143c]非精英/首领[/color]敌人，则会尽可能将其拉至角色面前。\n如果路径上有不可通行的障碍物，则会拉至障碍物处撞击，对敌人造成相当于角色{2}％最大生命值的伤害。\n你处于[color=ffcc66]【复仇】[/color]状态时，如果被选中的敌人是[color=#dc143c]非首领[/color]类敌人则会被施加[color=#dc143c]【沉默】[/color]效果，使其主动技能、地图技能失效。",
+      "skillIcon": "Skill17.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          3,
+          55,
+          56
+        ]
+      },
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 146,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10019": {
+      "id": 10019,
+      "skillName": "留空",
+      "skillNote": "使用后受到相当于最大生命值{0}％的伤害，获得{1}层【秽血】效果。\n你对任何其他敌人施加负面效果时，会消耗1层自己拥有的【秽血】，额外为目标附加【腐秽】效果。\n具有【腐秽】效果的敌人将被【沉默】【破坏】，效果等级相当于你的等级。",
+      "skillIcon": "Skill19.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          20,
+          21
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 162,
+      "skillLevel": 0,
+      "skillStateId": 20
+    },
+    "10020": {
+      "id": 10020,
+      "skillName": "留空",
+      "skillNote": "使用后受到相当于最大生命值{0}％的伤害，获得{1}层【秽血】效果。\n你对任何其他敌人施加负面效果时，会消耗1层自己拥有的【秽血】，额外为目标附加【腐秽】效果。\n具有【腐秽】效果的敌人将被【沉默】【破坏】，效果等级相当于你的等级。\n如果你处于[color=ffcc66]【复仇】[/color]状态，地图上每个具有【腐秽】效果的敌人会使你的攻击力和护盾提高{2}％，上限为{3}％。",
+      "skillIcon": "Skill19.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          3,
+          20,
+          21
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 162,
+      "skillLevel": 1,
+      "skillStateId": 20
+    },
+    "10021": {
+      "id": 10021,
+      "skillName": "超生血魂",
+      "skillNote": "如果你的攻击能够破甲敌人，则你在战斗中受到致命伤害时该技能会发动。\n你的生命值降低为1点，并立刻获得战斗胜利，驱散一切你拥有的可驱散的负面状态，获得[color=#98fb98]【行尸走肉】[/color]状态。\n[color=#98fb98]【行尸走肉】[/color]状态会让你受到的伤害降低{0}％，但是该技能将失效。该状态无法被驱散。",
+      "skillIcon": "Skill21.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          22
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10022": {
+      "id": 10022,
+      "skillName": "千年吸血鬼",
+      "skillNote": "如果你的攻击能够破甲敌人，则你在战斗中受到致命伤害时该技能会发动。\n你的生命值降低为1点，并立刻获得战斗胜利，驱散一切你拥有的可驱散的负面状态，获得{0}层[color=#98fb98]【千年暗血】[/color]状态，该状态会让你受到的伤害降低{1}％，且让该技能暂时失效。\n你每次战斗后会驱散1层[color=#98fb98]【千年暗血】[/color]状态。",
+      "skillIcon": "Skill21.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          22,
+          23
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 1,
+      "skillStateId": 23
+    },
+    "10023": {
+      "id": 10023,
+      "skillName": "撕裂斩",
+      "skillNote": "对面前1格的敌人造成{0}％攻击力的物理伤害，而后对自己造成{1}％攻击力的物理伤害。\n如果处于[color=ff0000]【真红】[/color]状态：造成的伤害提高至{2}%攻击力，对自己造成{3}％攻击力的物理伤害后，回复{4}％攻击力的生命值，然后解除[color=ff0000]【真红】[/color]状态。",
+      "skillIcon": "Skill23.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          4
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 111,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10024": {
+      "id": 10024,
+      "skillName": "裂魂斩",
+      "skillNote": "对面前1格的敌人造成{0}％攻击力的物理伤害，而后对自己造成{1}％攻击力的物理伤害。\n如果处于[color=ff0000]【真红】[/color]状态：造成的伤害提高至{2}%攻击力，对自己造成{3}％攻击力的物理伤害后，回复{4}％攻击力的生命值，并回复{5}点法力值，然后解除[color=ff0000]【真红】[/color]状态。",
+      "skillIcon": "Skill23.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          4
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 112,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10025": {
+      "id": 10025,
+      "skillName": "鲜血乱舞",
+      "skillNote": "对你周围{0}步的所有敌人造成{1}％攻击力的物理伤害，对你自己造成{2}％攻击力的物理伤害。\n每命中一个敌人，会恢复你{3}％防御力的生命值。\n如果处于[color=ff0000]【真红】[/color]状态，这个技能的范围扩大至你周围{4}格，而后解除[color=ff0000]【真红】[/color]状态。",
+      "skillIcon": "Skill25.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          4
+        ]
+      },
+      "skillCost": 3,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 131,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10026": {
+      "id": 10026,
+      "skillName": "动脉爆发",
+      "skillNote": "对你周围{0}步的所有敌人造成{1}％攻击力的物理伤害，对你自己造成{2}％攻击力的物理伤害。\n每命中一个敌人，会恢复你{3}％防御力的生命值。\n如果处于[color=ff0000]【真红】[/color]状态，这个技能的范围扩大至你周围{4}格，恢复{5}点法力值，而后解除[color=ff0000]【真红】[/color]状态。",
+      "skillIcon": "Skill25.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          4
+        ]
+      },
+      "skillCost": 3,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 131,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10027": {
+      "id": 10027,
+      "skillName": "坏女孩疾冲",
+      "skillNote": "向前方冲锋至多{0}格，碰到第一个障碍物或者敌人时停下。\n若碰到的是敌人，对敌我双方造成{1}％攻击力的物理伤害。\n若该敌人是[color=#dc143c]非精英/首领[/color]类敌人，还会将其击退。\n敌人被击退至另一个敌人或障碍物上时，均将受到相当于你{2}％最大生命值的伤害。",
+      "skillIcon": "Skill27.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 149,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10028": {
+      "id": 10028,
+      "skillName": "恶女置乱",
+      "skillNote": "向前方冲锋至多{0}格，碰到第一个障碍物或者敌人时停下。\n若碰到的是敌人，对敌我双方造成{1}％攻击力的物理伤害。\n若该敌人是[color=#dc143c]非精英/首领[/color]类敌人，还会将其击退。\n敌人被击退至另一个敌人或障碍物上时，均将受到相当于你{2}％最大生命值的伤害。\n该技能冲锋过程中，你免疫地图技能以及陷阱伤害。\n如果处于[color=ff0000]【真红】[/color]状态，你对所有受到该技能影响的[color=#dc143c]非首领[/color]类敌人施加[color=#dc143c]【破坏】[/color]效果，其被动技能失效。\n如果没有命中任何敌人，则实际法力消费降低为{3}点。",
+      "skillIcon": "Skill27.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          4,
+          55,
+          56
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 149,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10029": {
+      "id": 10029,
+      "skillName": "留空",
+      "skillNote": "立刻驱散你拥有的所有负面效果，为自己附加【梦魇】]效果。\n在你离开该地图时，【梦魇】效果失效。\n你处于【梦魇】状态时，造成的所有伤害提高{0}％。",
+      "skillIcon": "Skill29.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          26
+        ]
+      },
+      "skillCost": 6,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 150,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10030": {
+      "id": 10030,
+      "skillName": "留空",
+      "skillNote": "立刻驱散你拥有的所有负面效果，为自己附加【梦魇】]效果。\n在你离开该地图时，【梦魇】效果失效。\n你处于【梦魇】状态时，造成的所有伤害提高{0}％；\n同时处于[color=ff0000]【真红】[/color]状态时，你的地图技能击中敌人时，会为目标施加【沉默】【破坏】效果。",
+      "skillIcon": "Skill29.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          4,
+          27
+        ]
+      },
+      "skillCost": 6,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 150,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10031": {
+      "id": 10031,
+      "skillName": "吞噬暗影",
+      "skillNote": "每当你使用技能而消费法力值时，每{0}点法力值获得{0}层[color=#98fb98]【暗影】[/color]状态。\n每层[color=#98fb98]【暗影】[/color]状态使你的攻击力、防御力、速度、护盾提高{1}％，上限为{2}％。",
+      "skillIcon": "Skill31.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          28
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 28
+    },
+    "10032": {
+      "id": 10032,
+      "skillName": "终焉噬暗",
+      "skillNote": "每当你使用技能而消费法力值时，每{0}点法力值获得{0}层[color=#98fb98]【暗影】[/color]状态。\n每层[color=#98fb98]【暗影】[/color]状态使你的攻击力、防御力、速度、护盾提高{4}％，上限为{5}％。\n主动释放：对面前直线范围{6}格内的所有敌人造成相当于{1}％攻击力的物理伤害。每有{2}层[color=#98fb98]【暗影】[/color]状态，该技能的技能倍率就会提高{3}％。",
+      "skillIcon": "Skill31.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          170
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 151,
+      "skillLevel": 1,
+      "skillStateId": 28
+    },
+    "10033": {
+      "id": 10033,
+      "skillName": "留空",
+      "skillNote": "每当你使用技能而消费法力值时，每{0}点法力值获得{0}层【暗影】状态，单次技能释放至多获得{4}层。该状态无法被驱散，无法降低层数。\n每层【暗影】状态使你的攻击力、防御力、速度、护盾提高0.1％，上限为18％。\n主动释放：对面前直线范围内第一个敌人造成相当于{1}％攻击力的物理伤害。每有{2}层【暗影】状态，该技能的技能倍率就会提高{3}％。",
+      "skillIcon": "Skill31.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          28
+        ]
+      },
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 151,
+      "skillLevel": 1,
+      "skillStateId": 28
+    },
+    "10034": {
+      "id": 10034,
+      "skillName": "以太飞弹",
+      "skillNote": "获得{0}层[color=#98fb98]【飞弹预备】[/color]状态。\n切换该技能至【飞弹发射】。",
+      "skillIcon": "Skill34.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          29
+        ],
+        "skill": [
+          10035
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 138,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10035": {
+      "id": 10035,
+      "skillName": "飞弹发射",
+      "skillNote": "驱散1层[color=#98fb98]【飞弹预备】[/color]效果，对面前{0}格之内的第一个敌人造成{1}％攻击力的魔法伤害。\n使用后，如果没有[color=#98fb98]【飞弹预备】[/color]状态，则切换至原技能。",
+      "skillIcon": "Skill35.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          29
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 202,
+      "skillLevel": 0,
+      "skillStateId": 29
+    },
+    "10036": {
+      "id": 10036,
+      "skillName": "以太涌动",
+      "skillNote": "获得{0}层[color=#98fb98]【飞弹预备】[/color]状态。\n切换该技能至【飞弹发射】。\n如果你处于[color=6495ed]【协奏】[/color]状态，则会解除该状态，使你的飞弹系数提升至{1}％。",
+      "skillIcon": "Skill34.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5,
+          29
+        ],
+        "skill": [
+          10035
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 138,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10037": {
+      "id": 10037,
+      "skillName": "暗之艺术",
+      "skillNote": "为自己赋予[color=6495ed]【协奏】[/color]状态。",
+      "skillIcon": "Skill37.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 152,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10038": {
+      "id": 10038,
+      "skillName": "血之艺术",
+      "skillNote": "消费{0}%攻击力的血量，为自己赋予[color=6495ed]【协奏】[/color]状态。",
+      "skillIcon": "Skill37.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 152,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10039": {
+      "id": 10039,
+      "skillName": "四元魔法",
+      "skillNote": "初始状态为火属性。\n主动效果：切换至下一个属性。\n被动效果：当你释放一个对敌人释放的地图技能时，根据当前所处属性，额外触发以下效果：\n火：该技能附加目标{0}％最大生命值的魔法伤害。\n水：恢复你攻击力{1}％的生命值。\n风：使目标敌人速度降低{2}％。\n土：该技能无视目标{3}％魔法抗性。\n触发该技能的效果时，切换至下一个属性。",
+      "skillIcon": "Skill39.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30001,
+          30002,
+          30003,
+          30004
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1,
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10040": {
+      "id": 10040,
+      "skillName": "四象魔法",
+      "skillNote": "初始状态为火属性。\n主动效果：切换至下一个属性。\n被动效果：当你释放一个对敌人释放的地图技能时，根据当前所处属性，额外触发以下效果：\n火：该技能附加目标{0}％最大生命值的魔法伤害。\n水：恢复你攻击力{1}％的生命值。\n风：使目标敌人速度降低{2}％。\n土：该技能无视目标{3}％魔法抗性。\n如果你触发该技能时处于[color=6495ed]【协奏】[/color]状态，则会解除[color=6495ed]【协奏】[/color]状态，同时为目标敌人施加全部属性对应的额外效果。\n触发该技能的效果时，切换至下一个属性。",
+      "skillIcon": "Skill39.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30005,
+          30006,
+          30007,
+          30008
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1,
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10041": {
+      "id": 10041,
+      "skillName": "星虹破碎",
+      "skillNote": "释放后切换该技能至【星屑飞瀑】。\n获得2层[color=#98fb98]【星屑】[/color]状态。",
+      "skillIcon": "Skill41.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          39
+        ],
+        "skill": [
+          10042
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 157,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10042": {
+      "id": 10042,
+      "skillName": "星屑飞瀑",
+      "skillNote": "驱散1层[color=#98fb98]【星屑】[/color]效果，对面前直线距离之内的第一个敌人造成{0}％攻击力的魔法伤害，\n并对其之后{1}格的所有敌人造成{2}％攻击力的真实伤害。\n如果你处于[color=6495ed]【协奏】[/color]状态，则会解除该状态，对第一个敌人造成额外的{3}％攻击力的魔法伤害。\n如果使用后没有[color=#98fb98]【星屑】[/color]状态，则切换回原技能。",
+      "skillIcon": "Skill42.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          39
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1,
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 158,
+      "skillLevel": 0,
+      "skillStateId": 39
+    },
+    "10043": {
+      "id": 10043,
+      "skillName": "天幻群星",
+      "skillNote": "释放后切换该技能至【尘星幻灭】。\n获得2层[color=#98fb98]【星屑】[/color]状态。",
+      "skillIcon": "Skill41.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          39
+        ],
+        "skill": [
+          10044
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 157,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10044": {
+      "id": 10044,
+      "skillName": "尘星幻灭",
+      "skillNote": "驱散1层[color=#98fb98]【星屑】[/color]效果，对面前直线距离之内的第一个敌人造成{0}％攻击力的魔法伤害，\n并对其之后{1}格的所有敌人造成{2}％攻击力的真实伤害。\n如果你处于[color=6495ed]【协奏】[/color]状态，则会解除该状态，对第一个敌人造成额外的{3}％攻击力的魔法伤害，再对所有命中的敌人造成最大生命值的{4}％的魔法伤害。\n如果使用后没有[color=#98fb98]【星屑】[/color]状态，则切换回原技能。",
+      "skillIcon": "Skill42.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          39,
+          40
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1,
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 158,
+      "skillLevel": 1,
+      "skillStateId": 39
+    },
+    "10045": {
+      "id": 10045,
+      "skillName": "留空",
+      "skillNote": "召唤3个分身为自己作战。\n每个分身都会模仿本体使用的任何非对自身施加状态的地图技能，使其再释放一遍。\n分身只能造成本体50％的伤害。\n分身不可被驱散，模仿{0}个技能后消失。",
+      "skillIcon": "Skill45.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          41
+        ]
+      },
+      "skillCost": 10,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 159,
+      "skillLevel": 0,
+      "skillStateId": 41
+    },
+    "10046": {
+      "id": 10046,
+      "skillName": "留空",
+      "skillNote": "留空",
+      "skillIcon": "",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 0,
+      "skillDamageType": [],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10047": {
+      "id": 10047,
+      "skillName": "夜刃斩击",
+      "skillNote": "对面前{0}格的敌人造成{1}%攻击力的物理伤害。",
+      "skillIcon": "Skill47.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 103,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10048": {
+      "id": 10048,
+      "skillName": "夜刃魔锋",
+      "skillNote": "攻击面前{0}格的敌人{1}次。如果你处于[color=1e90ff]【充盈】[/color]状态，则这些基础攻击会改为造成{2}%攻击力的魔法伤害（会触发所有攻击特效）。",
+      "skillIcon": "Skill47.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0,
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 120,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10049": {
+      "id": 10049,
+      "skillName": "血夜剑技",
+      "skillNote": "初始状态为【固守姿态】。\n【固守姿态】：\n被动:你受到的所有伤害降低{0}%。你的护盾效果提高{1}%。\n主动:切换至【侵攻姿态】。\n【侵攻姿态】：\n被动:当你处于[color=1e90ff]【充盈】[/color]状态时，你发动的非追击攻击会追击一次。该次追击造成相当于攻击力{2}%的魔法伤害。\n主动:切换为【固守姿态】。",
+      "skillIcon": "Skill49.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30009,
+          30010
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 160,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10050": {
+      "id": 10050,
+      "skillName": "赤血战术",
+      "skillNote": "初始状态为【坚守姿态】。\n【坚守姿态】：\n被动:你受到敌人的物理攻击伤害降低{0}%。你的护盾效果提高{1}%。\n主动:切换至【侵略姿态】。\n【侵略姿态】：\n被动:当你处于[color=1e90ff]【充盈】[/color]状态时，你发动的非追击攻击会追击一次。该次追击造成相当于攻击力{2}%的魔法伤害。\n主动:切换为【坚守姿态】。\n任意姿态下，当你处于[color=1e90ff]【充盈】[/color]状态时，激活另一半姿态的被动效果，但效果减半。",
+      "skillIcon": "Skill49.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          6
+        ],
+        "skill": [
+          30011,
+          30012
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 160,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10051": {
+      "id": 10051,
+      "skillName": "血乱",
+      "skillNote": "获得{0}层的[color=#98fb98]【血乱】[/color]状态，每战斗一次减少一层。\n[color=#98fb98]【血乱】[/color]状态下，你的非追击攻击将额外追击一次，造成{1}％攻击力的魔法伤害，\n处于[color=#98fb98]【血乱】[/color]状态下时，[color=1e90ff]【充盈】[/color]将一直发动。",
+      "skillIcon": "Skill51.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          6,
+          44
+        ]
+      },
+      "skillCost": 6,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 147,
+      "skillLevel": 0,
+      "skillStateId": 44
+    },
+    "10052": {
+      "id": 10052,
+      "skillName": "逆血",
+      "skillNote": "获得{0}层的[color=#98fb98]【血乱】[/color]状态，每战斗一次减少一层。\n[color=#98fb98]【血乱】[/color]状态下，你的非追击攻击将额外追击一次，造成{1}％攻击力的魔法伤害，你的攻击力提高{2}％。\n处于[color=#98fb98]【血乱】[/color]状态下时，[color=1e90ff]【充盈】[/color]将一直发动。",
+      "skillIcon": "Skill51.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          6,
+          125
+        ]
+      },
+      "skillCost": 6,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 147,
+      "skillLevel": 1,
+      "skillStateId": 44
+    },
+    "10053": {
+      "id": 10053,
+      "skillName": "留空",
+      "skillNote": "你每次战斗结束后，如果处于[color=1e90ff]【充盈】[/color]状态，则为自己附加1层【禁约】效果。\n当具有{0}层【禁约】时，驱散之，改为为自己附加1层【密约】效果。\n每层【密约】使你的攻击发动1次追击，该次追击造成{1}%攻击力的魔法伤害。",
+      "skillIcon": "Skill53.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          6,
+          45,
+          46
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 45
+    },
+    "10054": {
+      "id": 10054,
+      "skillName": "留空",
+      "skillNote": "你每次战斗结束后，如果处于[color=1e90ff]【充盈】[/color]状态，则为自己附加1层【禁约】效果。\n当具有{0}层【禁约】时，驱散之，改为为自己附加1层【密约】效果。\n每层【密约】使你的攻击发动1次追击，该次追击造成{1}%攻击力的真实伤害。",
+      "skillIcon": "Skill53.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          6,
+          45,
+          47
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 1,
+      "skillStateId": 45
+    },
+    "10055": {
+      "id": 10055,
+      "skillName": "禁忌恩宠",
+      "skillNote": "你的攻击、防御、速度和护盾提高{0}%。\n当你处于[color=1e90ff]【充盈】[/color]状态时，你会自动攻击距离你1步内的不具有[color=#dc143c]【恩宠】[/color]的所有敌人{1}次，\n而后为其附加【恩宠】状态。该技能造成的攻击伤害不会导致敌人死亡。",
+      "skillIcon": "Skill55.png",
+      "skillType": 1,
+      "skillAss": {
+        "state": [
+          6,
+          48
+        ]
+      },
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 163,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10056": {
+      "id": 10056,
+      "skillName": "新月锐击",
+      "skillNote": "对面前{0}格的敌人造成{1}％攻击力的物理伤害和{2}％护盾的魔法伤害。",
+      "skillIcon": "Skill56.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0,
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 117,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10057": {
+      "id": 10057,
+      "skillName": "暗月锐击",
+      "skillNote": "对面前{0}格的敌人造成{1}％攻击力的物理伤害和{2}％护盾的魔法伤害。\n如果你处于[color=7b68ff]【夜影】[/color]状态，改为造成{3}％护盾的魔法伤害，然后解除[color=7b68ff]【夜影】[/color]状态。",
+      "skillIcon": "Skill56.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          7
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0,
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 117,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10058": {
+      "id": 10058,
+      "skillName": "至黑之夜",
+      "skillNote": "获得[color=#98fb98]【至黑之夜】[/color]效果。\n[color=#98fb98]【至黑之夜】[/color]会在战斗中抵消至多相当于你最大生命值{0}％的伤害。\n若战斗后你的护盾被击破，则驱散[color=#98fb98]【至黑之夜】[/color]状态。\n驱散[color=#98fb98]【至黑之夜】[/color]状态时，你回复{1}点法力值。",
+      "skillIcon": "Skill58.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          49
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 164,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10059": {
+      "id": 10059,
+      "skillName": "漆黑之夜",
+      "skillNote": "获得[color=#98fb98]【漆黑之夜】[/color]效果。\n[color=#98fb98]【漆黑之夜】[/color]会在战斗中抵消至多相当于你最大生命值{0}％的伤害。\n若战斗后你的护盾被击破，则驱散[color=#98fb98]【漆黑之夜】[/color]状态。\n驱散[color=#98fb98]【漆黑之夜】[/color]状态时，你回复{1}点法力值。",
+      "skillIcon": "Skill58.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          50
+        ]
+      },
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 164,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10060": {
+      "id": 10060,
+      "skillName": "暗影诗章",
+      "skillNote": "获得{0}层[color=#98fb98]【匿影】[/color]状态。\n[color=#98fb98]【匿影】[/color]状态下，你免疫地图技能，并且可以消耗{1}层[color=#98fb98]【匿影】[/color]状态穿过[color=#dc143c]非精英/首领[/color]敌人。\n[color=#98fb98]【匿影】[/color]状态下，对着敌人按下空格键会立刻与敌人发动战斗。此时，你将在战斗中强制获取先攻阶段，以{2}％攻击力攻击敌人{3}次，且其他敌人无法响应该敌人发起支援（但可以召唤怪物参与该战斗）。\n[color=#98fb98]【匿影】[/color]状态下，战斗、使用地图技能或者触碰关键事件将会解除该状态。",
+      "skillIcon": "Skill60.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          88
+        ]
+      },
+      "skillCost": 8,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 165,
+      "skillLevel": 0,
+      "skillStateId": 88
+    },
+    "10061": {
+      "id": 10061,
+      "skillName": "暗夜史诗",
+      "skillNote": "获得{0}层[color=#98fb98]【匿影】[/color]状态。\n[color=#98fb98]【匿影】[/color]状态下，你的速度提升{4}%，免疫地图技能，并且可以消耗{1}层[color=#98fb98]【匿影】[/color]状态穿过[color=#dc143c]非精英/首领[/color]敌人。\n[color=#98fb98]【匿影】[/color]状态下，对着敌人按下空格键会立刻与敌人发动战斗。此时，你将在战斗中强制获取先攻阶段，以{2}％攻击力攻击敌人{3}次，且其他敌人无法响应该敌人发起支援（但可以召唤怪物参与该战斗）。\n[color=#98fb98]【匿影】[/color]状态下，战斗、使用地图技能或者触碰关键事件将会解除该状态。",
+      "skillIcon": "Skill60.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          89
+        ]
+      },
+      "skillCost": 8,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 165,
+      "skillLevel": 1,
+      "skillStateId": 88
+    },
+    "10062": {
+      "id": 10062,
+      "skillName": "留空",
+      "skillNote": "留空",
+      "skillIcon": "Skill62.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 166,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10063": {
+      "id": 10063,
+      "skillName": "留空",
+      "skillNote": "留空",
+      "skillIcon": "Skill62.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          7
+        ]
+      },
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 167,
+      "skillLevel": 1,
+      "skillStateId": 0
+    },
+    "10064": {
+      "id": 10064,
+      "skillName": "留空",
+      "skillNote": "留空",
+      "skillIcon": "",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 0,
+      "skillDamageType": [],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "10065": {
+      "id": 10065,
+      "skillName": "天河星坠",
+      "skillNote": "引导召唤天河星坠，轰击面前直线范围内第1个敌人以及其周围{0}步所有区域，造成{1}％护盾的魔法伤害。\n被该技能消灭的敌人会为你恢复{2}点法力值。\n如果你也在该区域中，且处于[color=7b68ff]【夜影】[/color]状态，则会获得{3}层[color=#98fb98]【群星恩宠】[/color]以及[color=#98fb98]【黯淡群星】[/color]效果，而后解除[color=7b68ff]【夜影】[/color]状态。\n[color=#98fb98]【群星恩宠】[/color]提高你{4}％的攻击力、防御力、速度、护盾，每次战斗后驱散1层。\n处于[color=#98fb98]【黯淡群星】[/color]效果时，你无法使用【天河星坠】。每次战斗后驱散1层。",
+      "skillIcon": "Skill65.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          53,
+          54
+        ]
+      },
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 168,
+      "skillLevel": 0,
+      "skillStateId": 54
+    },
+    "10066": {
+      "id": 10066,
+      "skillName": "星穹墓标",
+      "skillNote": "引导召唤天河星坠，轰击面前直线范围内第1个敌人以及其周围{0}步所有区域，造成{1}％护盾的魔法伤害，如果你处于[color=7b68ff]【夜影】[/color]状态，该技能造成的伤害可被【护盾效果】以100%的比例影响。\n（【星穹墓标】的伤害将会直接乘以对应比例的【护盾效果】。）\n被该技能消灭的敌人会为你恢复{2}点法力值。\n如果你也在该区域中，且处于[color=7b68ff]【夜影】[/color]状态，则会获得{3}层[color=#98fb98]【群星恩宠】[/color]以及[color=#98fb98]【黯淡群星】[/color]效果，而后解除[color=7b68ff]【夜影】[/color]状态。\n[color=#98fb98]【群星恩宠】[/color]提高你{4}％的攻击、防御、速度、护盾，每次战斗后驱散1层。\n处于[color=#98fb98]【黯淡群星】[/color]效果时，你无法使用【星穹墓标】。每次战斗后驱散1层。",
+      "skillIcon": "Skill65.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          53,
+          54
+        ]
+      },
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 168,
+      "skillLevel": 1,
+      "skillStateId": 54
+    },
+    "20001": {
+      "id": 20001,
+      "skillName": "爆破冲击",
+      "skillNote": "使用后，同时对角色和该敌人造成{0}点真实伤害。",
+      "skillIcon": "ESkill1.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20002": {
+      "id": 20002,
+      "skillName": "虚张声势",
+      "skillNote": "该敌人的生命值若为满，攻击力提高{0}%。",
+      "skillIcon": "ESkill2.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20003": {
+      "id": 20003,
+      "skillName": "淬火之刃",
+      "skillNote": "如果该敌人的攻击可以破防，则每次攻击额外造成{0}物理伤害。",
+      "skillIcon": "ESkill3.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20004": {
+      "id": 20004,
+      "skillName": "不屈号令",
+      "skillNote": "本地图所有敌人获得{0}%最大生命值提升。同类非同种效果将线性叠加。",
+      "skillIcon": "ESkill4.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20005": {
+      "id": 20005,
+      "skillName": "手弩射击",
+      "skillNote": "当角色进入该敌人无阻挡直线范围内时，以{0}%攻击力对角色攻击一次。\n该伤害可被防御减少。",
+      "skillIcon": "ESkill5.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20006": {
+      "id": 20006,
+      "skillName": "暗刃",
+      "skillNote": "当角色经过距离该敌人1步的位置时，以{0}%攻击力对角色攻击一次。\n该伤害可被防御减少。",
+      "skillIcon": "ESkill6.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20007": {
+      "id": 20007,
+      "skillName": "法力飞弹",
+      "skillNote": "使用后，对角色造成相当于攻击力{0}%的魔法伤害。",
+      "skillIcon": "ESkill7.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20008": {
+      "id": 20008,
+      "skillName": "爆裂化合物",
+      "skillNote": "使用后，对角色造成相当于攻击力{0}%的魔法伤害，同时晕眩角色，持续{1}次行动。",
+      "skillIcon": "ESkill8.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20009": {
+      "id": 20009,
+      "skillName": "钢刃流火",
+      "skillNote": "每{0}次可破防的攻击，会使下一次攻击必定暴击，造成{1}%伤害。",
+      "skillIcon": "ESkill9.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20010": {
+      "id": 20010,
+      "skillName": "裂甲打击",
+      "skillNote": "如果攻击可以破防角色，则降低角色{0}+{1}%的防御力。",
+      "skillIcon": "ESkill10.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20011": {
+      "id": 20011,
+      "skillName": "迅翼追击",
+      "skillNote": "如果攻击可以破防角色，则在每次攻击后立刻追加一次造成{0}%伤害的攻击。\n这次攻击可以触发攻击特效。",
+      "skillIcon": "ESkill11.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20012": {
+      "id": 20012,
+      "skillName": "以太秘剑",
+      "skillNote": "该敌人每次攻击改为造成攻击力{0}%的魔法伤害。",
+      "skillIcon": "ESkill12.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20013": {
+      "id": 20013,
+      "skillName": "盾牌格挡",
+      "skillNote": "受到物理伤害时，使该次伤害减少（{0}+{1}%防御力）点。\n该效果在其他减伤之前发动。\n该技能不会使这次攻击视为不破防（即便受到伤害降低至0）。",
+      "skillIcon": "ESkill13.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20014": {
+      "id": 20014,
+      "skillName": "圣盾格挡",
+      "skillNote": "受到物理伤害时，使该次伤害减少（{0}+{1}%防御力）点。\n该效果在其他减伤之前发动。\n该技能不会使这次攻击视为不破防（即便受到伤害降低至0）。",
+      "skillIcon": "ESkill14.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20015": {
+      "id": 20015,
+      "skillName": "勇气之拳",
+      "skillNote": "瞬发。在本次战斗中，攻击力提高{0}%。",
+      "skillIcon": "ESkill15.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20016": {
+      "id": 20016,
+      "skillName": "撕咬",
+      "skillNote": "如果敌人的攻击可以破防角色，则使角色在战斗中受到的伤害提高{0}%。",
+      "skillIcon": "ESkill16.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20017": {
+      "id": 20017,
+      "skillName": "焰火飞星",
+      "skillNote": "蓄力{0}次行动后，对角色造成相当于攻击力{1}%的魔法伤害。",
+      "skillIcon": "ESkill17.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 5,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20018": {
+      "id": 20018,
+      "skillName": "荆棘环身",
+      "skillNote": "在战斗中受到攻击伤害时，将该伤害的{0}%以魔法伤害反馈给角色。",
+      "skillIcon": "ESkill18.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20019": {
+      "id": 20019,
+      "skillName": "枯朽腐骨",
+      "skillNote": "受到角色的地图技能伤害提高{0}%。",
+      "skillIcon": "ESkill19.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20020": {
+      "id": 20020,
+      "skillName": "无心无血",
+      "skillNote": "角色在战斗中无法恢复生命值。",
+      "skillIcon": "ESkill20.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20021": {
+      "id": 20021,
+      "skillName": "残骸重组",
+      "skillNote": "本地图中，每当有一个类型为【遗骸】的敌人被消灭时，\n该敌人的生命值回复至上限。",
+      "skillIcon": "ESkill21.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20022": {
+      "id": 20022,
+      "skillName": "敲骨吸髓",
+      "skillNote": "本地图中，每当有一个类型为【遗骸】的敌人被消灭时，\n该敌人获得{0}%攻击力提升。",
+      "skillIcon": "ESkill22.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20023": {
+      "id": 20023,
+      "skillName": "蚀骨创痛",
+      "skillNote": "本地图中，所有的类型为【遗骸】的单位攻击力提高{0}%。",
+      "skillIcon": "ESkill23.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20024": {
+      "id": 20024,
+      "skillName": "残躯腐心",
+      "skillNote": "角色在战斗后无法恢复法力值。",
+      "skillIcon": "ESkill24.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20025": {
+      "id": 20025,
+      "skillName": "终局计时",
+      "skillNote": "该敌人被彻底消灭后，战役将结束。\n该敌人还需要被消灭{0}次才会被彻底消灭。",
+      "skillIcon": "ESkill25.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20026": {
+      "id": 20026,
+      "skillName": "神落残影·余烬",
+      "skillNote": "本地图中，每当一个单位被消灭时，依序执行以下条目中的1项：\n①在该单位原位置生成1个岩浆陷阱，通过时造成{0}点陷阱伤害。\n②使全地图的岩浆陷阱造成的伤害提高{1}点。",
+      "skillIcon": "ESkill26.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20027": {
+      "id": 20027,
+      "skillName": "神落残影·烬灭",
+      "skillNote": "本地图中，每当一个单位被消灭时，依序执行以下条目中的1项：\n①在该单位原位置生成1个岩浆陷阱，通过时造成{0}点陷阱伤害。对具有该技能的单位造成最大生命值{1}%的真实伤害。\n②使全地图的岩浆陷阱造成的伤害提高{2}点。对具有该技能的单位造成最大生命值{3}%的真实伤害。",
+      "skillIcon": "ESkill26.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20028": {
+      "id": 20028,
+      "skillName": "命落终影",
+      "skillNote": "该敌人免疫战斗外受到的伤害，且免疫一切负面效果。",
+      "skillIcon": "ESkill28.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20029": {
+      "id": 20029,
+      "skillName": "长河虚像",
+      "skillNote": "该敌人无法在战斗中被击败。",
+      "skillIcon": "ESkill29.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20030": {
+      "id": 20030,
+      "skillName": "魅影射击",
+      "skillNote": "当角色进入该单位无阻挡直线范围内时，以{0}%攻击力对角色攻击一次。\n如果这次攻击伤害不为0，使该敌人获得1层【锐意】。\n每层【锐意】使该单位的攻击伤害提高8％。",
+      "skillIcon": "ESkill30.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20031": {
+      "id": 20031,
+      "skillName": "射击增援",
+      "skillNote": "该敌人周围3格内的敌人释放地图技能不再需要法力值。",
+      "skillIcon": "ESkill31.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20032": {
+      "id": 20032,
+      "skillName": "风暴连箭",
+      "skillNote": "当角色进入该单位无阻挡直线范围内时，以{0}%攻击力对角色攻击{1}次。",
+      "skillIcon": "ESkill32.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20033": {
+      "id": 20033,
+      "skillName": "咒术领域",
+      "skillNote": "该敌人周围3格内的敌人释放地图技能时，附带相当于发动技能的敌人攻击力{0}%的魔法伤害。",
+      "skillIcon": "ESkill33.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20034": {
+      "id": 20034,
+      "skillName": "反击箭雨",
+      "skillNote": "角色在该敌人周围2格内释放地图技能时，以{0}%攻击力对角色攻击一次。",
+      "skillIcon": "ESkill34.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20035": {
+      "id": 20035,
+      "skillName": "射手之恩",
+      "skillNote": "本地图中，每当有敌人释放的地图技能造成伤害时，\n为释放技能的敌人附加{0}层【精准】，而后恢复其1点法力值。\n每层【精准】使该敌人的伤害提高1％。",
+      "skillIcon": "ESkill35.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20036": {
+      "id": 20036,
+      "skillName": "冥府之紫",
+      "skillNote": "本地图中，每当有敌人释放的地图技能造成伤害时，为该敌人附加1层【冥府之紫】效果。\n而后，当该敌人具有{0}层以上【冥府之紫】时，\n会立刻对角色造成{1}攻击力的真实伤害，重复相当于【冥府之紫】层数次。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20037": {
+      "id": 20037,
+      "skillName": "神落残影·锐眼",
+      "skillNote": "本地图中，每当有其他敌人与角色进行战斗时，\n在其他敌人行动时，该敌人会以{0}%攻击力对角色攻击一次。",
+      "skillIcon": "神落残影·锐眼",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20038": {
+      "id": 20038,
+      "skillName": "神落残影·恨灭",
+      "skillNote": "本地图中，每当有其他敌人与角色进行战斗时，\n在其他敌人行动时，该敌人会以{0}%攻击力对角色攻击一次。\n同时，对具有该技能的敌人造成相当于{1}%攻击力的真实伤害。",
+      "skillIcon": "神落残影·恨灭",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20039": {
+      "id": 20039,
+      "skillName": "速战固守",
+      "skillNote": "该敌人的攻击力和速度提高{0}%。",
+      "skillIcon": "ESkill39.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20040": {
+      "id": 20040,
+      "skillName": "部署增援",
+      "skillNote": "当角色与该敌人周围3格的敌人战斗时，为其召唤1个{0}参与战斗。",
+      "skillIcon": "ESkill40.png",
+      "skillType": 4,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 189,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20041": {
+      "id": 20041,
+      "skillName": "战术式·侵攻",
+      "skillNote": "本地图中，所有的类型为【士兵】的单位会在先攻阶段额外攻击{0}次。",
+      "skillIcon": "ESkill41.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20042": {
+      "id": 20042,
+      "skillName": "战术式·坚守",
+      "skillNote": "本地图中，所有的类型为【士兵】的单位受到的地图伤害降低{0}%。",
+      "skillIcon": "ESkill42.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20043": {
+      "id": 20043,
+      "skillName": "战术式·暴走",
+      "skillNote": "本地图中，所有的类型为【士兵】的单位每攻击{0}次，下次攻击便会触发暴击，造成{1}%攻击力的伤害。\n但是，这些单位的防御力会降低{2}%。",
+      "skillIcon": "ESkill43.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20044": {
+      "id": 20044,
+      "skillName": "伏击增援",
+      "skillNote": "战斗开始时，该敌人会召唤1个{0}参与战斗。",
+      "skillIcon": "ESkill44.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20045": {
+      "id": 20045,
+      "skillName": "陷阵之志",
+      "skillNote": "如果该敌人周围3格存在类型为【指挥官】的敌人，则该敌人受到的伤害降低{0}%。",
+      "skillIcon": "ESkill45.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20046": {
+      "id": 20046,
+      "skillName": "战术式·集群",
+      "skillNote": "该敌人和周围2格敌人的最大生命值提高{0}%，范围内每个【士兵】和【指挥官】敌人都会使这个效果提高{1}%。",
+      "skillIcon": "ESkill46.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20047": {
+      "id": 20047,
+      "skillName": "战术式·精英",
+      "skillNote": "该敌人和周围2格敌人的攻击力提高{0}%，范围内每个【指挥官】敌人都会使这个效果提高{1}%。",
+      "skillIcon": "ESkill47.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20048": {
+      "id": 20048,
+      "skillName": "战术式·歼灭",
+      "skillNote": "该敌人和周围2格敌人造成的伤害提高{0}%，范围内每个【士兵】敌人都会使这个效果提高{1}%。",
+      "skillIcon": "ESkill48.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20049": {
+      "id": 20049,
+      "skillName": "神落残影·落子",
+      "skillNote": "本地图中，每当有一个敌人被消灭时，根据敌人的种类执行以下效果：\n①如果该敌人类型为【士兵】，在角色背后的可通行格召唤一个{0}。\n②如果该敌人类型为【指挥官】，为角色周围2格的所有敌人施加1层【士气】。每层【士气】使敌人的最大生命值提高{1}%。\n③如果该敌人为其他类型，则不会发生任何事情。",
+      "skillIcon": "ESkill49.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20050": {
+      "id": 20050,
+      "skillName": "神落残影·攻杀",
+      "skillNote": "本地图中，每当有一个敌人被消灭时，根据敌人的种类执行以下效果：\n①如果该敌人类型为【士兵】，在角色除面前的其他三方向可通行格召唤一个{0}。\n②如果该敌人类型为【指挥官】，为角色周围2格的所有敌人施加2层【杀气】。每层【杀气】使敌人的所有伤害提高{1}%。\n③如果该敌人为其他类型，则不会发生任何事情。",
+      "skillIcon": "ESkill49.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20051": {
+      "id": 20051,
+      "skillName": "神落残影·残局",
+      "skillNote": "本地图中，每当有一个敌人被消灭时，根据敌人的种类执行以下效果：\n①如果该敌人类型为【士兵】，在角色背后的可通行格召唤一个{0}，对具有该技能的单位造成最大生命值{1}%的真实伤害。\n②如果该敌人类型为【指挥官】，在角色除面前的可通行格召唤一个{2}，对具有该技能的单位造成最大生命值{3}%的真实伤害。\n③如果该敌人为其他类型，则会对具有该技能的单位造成最大生命值{4}%的真实伤害。",
+      "skillIcon": "ESkill49.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20052": {
+      "id": 20052,
+      "skillName": "以太核心",
+      "skillNote": "不能和该敌人发起战斗。\n该敌人受到的地图伤害锁定为1点。\n该敌人初始拥有{0}层【供能以太】，在受到1次地图伤害后，移除1层该效果。",
+      "skillIcon": "ESkill52.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20053": {
+      "id": 20053,
+      "skillName": "饱和充能",
+      "skillNote": "对角色造成相当于攻击力{0}%的魔法伤害。\n如果该地图具有【以太核心】，则战斗后为【以太核心】添加1层【供能以太】。",
+      "skillIcon": "ESkill53.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20054": {
+      "id": 20054,
+      "skillName": "晶化以太",
+      "skillNote": "该敌人被消灭后，为本地图的【以太核心】添加{0}层【供能以太】。",
+      "skillIcon": "ESkill54.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20055": {
+      "id": 20055,
+      "skillName": "魔能迸射",
+      "skillNote": "对角色造成相当于攻击力{0}%的魔法伤害。\n如果该地图具有【以太核心】，则会试图消耗{1}层【供能以太】，再造成一次攻击力{2}%的魔法伤害。",
+      "skillIcon": "ESkill55.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20056": {
+      "id": 20056,
+      "skillName": "核心过载",
+      "skillNote": "只有该地图的【以太核心】具有{0}层以上【供能以太】，该技能才能被释放。\n当角色进入该单位周围3格内时，对角色造成相当于攻击力{1}%的魔法伤害。",
+      "skillIcon": "ESkill56.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20057": {
+      "id": 20057,
+      "skillName": "魔能暴走",
+      "skillNote": "只有该地图的【以太核心】具有{0}层以上【供能以太】，该技能才能被释放。\n消耗1层【以太核心】的【供能以太】，对角色造成相当于攻击力{1}%的魔法伤害。",
+      "skillIcon": "ESkill57.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20058": {
+      "id": 20058,
+      "skillName": "魔能束缚",
+      "skillNote": "只有该地图的【以太核心】具有{0}层以上【供能以太】，该技能才有效果。\n本地图中，角色的魔法抗性降低{1}%。",
+      "skillIcon": "ESkill58.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20059": {
+      "id": 20059,
+      "skillName": "摄能改装",
+      "skillNote": "本地图中，每当角色使用对敌人造成伤害的地图技能时，为【以太核心】添加{0}层【供能以太】。",
+      "skillIcon": "ESkill59.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20060": {
+      "id": 20060,
+      "skillName": "咒术爆裂",
+      "skillNote": "蓄力{0}次行动后，消耗当前地图【以太核心】一半的【供能以太】（小数点后无条件进位），\n每消耗1层损毁角色{1}点法力值，对角色造成相当于{2}%攻击力的魔法伤害。",
+      "skillIcon": "ESkill50.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20061": {
+      "id": 20061,
+      "skillName": "神落残影·星生",
+      "skillNote": "本地图中，每当有一个敌人被消灭时，为【以太核心】填充{0}层【供能以太】。\n本地图中，【以太核心】的每层【供能以太】会使角色的受到的伤害提高{1}%。",
+      "skillIcon": "ESkill61.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20062": {
+      "id": 20062,
+      "skillName": "神落残影·碎星",
+      "skillNote": "本地图中，每当有其他敌人与角色进行战斗时，消耗1层【以太核心】的【供能以太】，\n对角色造成相当于{0}%攻击力的魔法伤害。",
+      "skillIcon": "ESkill61.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20063": {
+      "id": 20063,
+      "skillName": "神落残影·湮灭",
+      "skillNote": "本地图中，每当有其他敌人与角色进行战斗时，消耗1层【以太核心】的【供能以太】，\n对角色造成{0}%最大生命值的魔法伤害。\n每当本地图中的【以太核心】的【供能以太】层数降低时，对拥有该技能的单位造成最大生命值{1}%的真实伤害。\n当【以太核心】的【供能以太】层数归零时，对拥有该技能的单位造成最大生命值100％的真实伤害。",
+      "skillIcon": "ESkill61.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20064": {
+      "id": 20064,
+      "skillName": "野蛮生长",
+      "skillNote": "角色在该敌人周围3格发生战斗后，该敌人获得{0}层【生长】。",
+      "skillIcon": "野蛮生长",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20065": {
+      "id": 20065,
+      "skillName": "残心哺育",
+      "skillNote": "角色消灭该敌人后，该敌人附近2格的所有敌人获得1层【生长】。",
+      "skillIcon": "残心哺育",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20066": {
+      "id": 20066,
+      "skillName": "野性觉醒",
+      "skillNote": "只有该敌人获得{0}层【生长】后，该技能才会生效。\n该敌人的攻击力、防御力、速度提高{1}%。",
+      "skillIcon": "野性觉醒",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20067": {
+      "id": 20067,
+      "skillName": "潜能激发",
+      "skillNote": "若该敌人具有至少{0}层【生长】，该敌人会在战后变身为{1}。",
+      "skillIcon": "潜能激发",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20068": {
+      "id": 20068,
+      "skillName": "生命增殖",
+      "skillNote": "若该敌人具有至少{0}层【生长】，该敌人会在战后在周围1步的空位复制1个自身。",
+      "skillIcon": "生命增殖",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20069": {
+      "id": 20069,
+      "skillName": "生之渴求",
+      "skillNote": "本地图中，所有敌人每具有1层【生长】，就会获得{0}%最大生命值提高。",
+      "skillIcon": "生之渴求",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20070": {
+      "id": 20070,
+      "skillName": "增生母巢",
+      "skillNote": "该敌人每获得{0}层【生长】，就会驱散所有【生长】层数，在周围4格的空位召唤1个{1}。",
+      "skillIcon": "增生母巢",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20071": {
+      "id": 20071,
+      "skillName": "食腐嗜求",
+      "skillNote": "该敌人周围2格有敌人被消灭时，该敌人获得{0}层【生长】。",
+      "skillIcon": "食腐嗜求",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20072": {
+      "id": 20072,
+      "skillName": "神落残影·蜕生",
+      "skillNote": "角色每和其他敌人战斗时，该敌人获得{0}层【生长】。\n该敌人获得每具有1层【生长】，造成的伤害提高{1}%，受到的伤害降低{2}%。",
+      "skillIcon": "神落残影·蜕生",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20073": {
+      "id": 20073,
+      "skillName": "神落残影·创生",
+      "skillNote": "角色每和其他敌人战斗时，该敌人获得{0}层【生长】。\n本地图中，所有敌人每具有1层【生长】，造成的伤害提高{1}%，受到的伤害降低{2}%。",
+      "skillIcon": "神落残影·创生",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20074": {
+      "id": 20074,
+      "skillName": "神落残影·抗生",
+      "skillNote": "本地图中，所有敌人每具有1层【生长】，造成的伤害提高{1}%，受到的伤害降低{2}%。\n每当有敌人获得1层【生长】时，就会对拥有该技能的单位造成最大生命值{3}%的真实伤害。",
+      "skillIcon": "神落残影·抗生",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20075": {
+      "id": 20075,
+      "skillName": "不洁墓土",
+      "skillNote": "不能和该敌人发起战斗。\n该敌人无法受到地图伤害。\n每当地图中的敌人被消灭，该敌人获得1层【无终尸骸】。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20076": {
+      "id": 20076,
+      "skillName": "残销埋骨",
+      "skillNote": "该敌人被消灭后，为本地图的【不洁墓土】填充{0}层【无终尸骸】。",
+      "skillIcon": "",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20077": {
+      "id": 20077,
+      "skillName": "不朽决斗",
+      "skillNote": "该敌人会在战后原地复活为{0}。",
+      "skillIcon": "ESkill77.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20078": {
+      "id": 20078,
+      "skillName": "腐朽掠食",
+      "skillNote": "本地图中，【不洁墓土】每具有1层【无终尸骸】，该敌人周围2格的血瓶效果就会下降{0}%。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20079": {
+      "id": 20079,
+      "skillName": "恐惧复生",
+      "skillNote": "为角色添加{0}层【恐惧】效果。\n每层【恐惧】会使得角色的伤害降低{1}%，同时每次行动受到{2}真实伤害。",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20080": {
+      "id": 20080,
+      "skillName": "未终之死",
+      "skillNote": "本地图中，每当一个敌人被消灭时，在角色的背后可通行格复活1个{0}。",
+      "skillIcon": "未终之死",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20081": {
+      "id": 20081,
+      "skillName": "未朽孽愿",
+      "skillNote": "本地图中，每当一个敌人复活时，消耗{0}层【不洁墓土】的【无终尸骸】，\n为复活的敌人提供等同于消耗层数的【孽愿】。\n每层【孽愿】使敌人的攻击和速度提高{1}%。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20082": {
+      "id": 20082,
+      "skillName": "缝合死僵",
+      "skillNote": "该敌人周围3格内的敌人被消灭时不再为【不洁墓土】填充【无终尸骸】，\n改为为该敌人附加1层【腐肉】效果。\n每层【腐肉】使该敌人的攻击和最大生命值提高{0}%。",
+      "skillIcon": "缝合死僵",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20083": {
+      "id": 20083,
+      "skillName": "神落残影·残朽",
+      "skillNote": "本地图中，除了血瓶外的所有生命恢复效果都会转为等量真实伤害。\n每当一个敌人被消灭时，消耗{0}层【不洁墓土】的【无终尸骸】，\n在原位复活那个敌人，同时为其附加【死之呼唤】。\n【死之呼唤】使目标受到的伤害提高{1}％，且该敌人死亡不会为【不洁墓土】添加任何【无终尸骸】。",
+      "skillIcon": "神落残影·残朽",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20084": {
+      "id": 20084,
+      "skillName": "神落残影·冥渊",
+      "skillNote": "本地图中，除了血瓶外的所有生命恢复效果都会转为等量真实伤害。\n每当一个敌人被消灭时，消耗{0}层【不洁墓土】的【无终尸骸】，\n在原位复活那个敌人，同时为其附加【生之罪孽】。\n【生之罪孽】使目标受到和造成的伤害提高{1}％，且该敌人死亡不会为【不洁墓土】添加任何【无终尸骸】。",
+      "skillIcon": "神落残影·冥渊",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20085": {
+      "id": 20085,
+      "skillName": "神落残影·轮回",
+      "skillNote": "本地图中，除了血瓶外的所有生命恢复效果都会转为等量真实伤害。\n每当一个敌人被消灭时，消耗{0}层【不洁墓土】的【无终尸骸】，\n在原位复活那个敌人，同时为其附加【轮回转生】。\n【轮回转生】的敌人死亡时，对拥有该技能的敌人造成最大生命值{1}%的真实伤害。\n且该敌人死亡不会为【不洁墓土】添加任何【无终尸骸】。",
+      "skillIcon": "神落残影·轮回",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20086": {
+      "id": 20086,
+      "skillName": "黑月铭刻",
+      "skillNote": "本地图中每具有1种所有标签为【黑月】的敌人，\n所有标签为【黑月】的敌人攻击力就将提高{0}%。\n如果种类超过{1}种，则所有标签为【黑月】的敌人攻击伤害将变为魔法。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20087": {
+      "id": 20087,
+      "skillName": "白夜机动",
+      "skillNote": "本地图中每具有1种所有标签为【白夜】的敌人，\n所有标签为【白夜】的敌人速度就将提高{0}%。\n如果种类超过{1}种，则所有标签为【白夜】的敌人攻击伤害将变为魔法。",
+      "skillIcon": "白夜机动",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20088": {
+      "id": 20088,
+      "skillName": "月刃黑锋",
+      "skillNote": "使用后，本场战斗中该敌人的攻击无视{0}%的防御力。",
+      "skillIcon": "月刃黑锋",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20089": {
+      "id": 20089,
+      "skillName": "夜佑白刃",
+      "skillNote": "使用后，本场战斗中该敌人的攻击附带自身攻击力{0}%的魔法伤害。",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20090": {
+      "id": 20090,
+      "skillName": "苍黑之夜",
+      "skillNote": "该敌人受到的物理伤害降低{0}%。\n若开战前，角色的生命比例比该敌人高，则该敌人造成的伤害提高{1}%。",
+      "skillIcon": "苍黑之夜",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20091": {
+      "id": 20091,
+      "skillName": "惨白之夜",
+      "skillNote": "该敌人受到的魔法伤害降低{0}%。\n开战前，角色每损失1％法力值，该敌人造成的伤害就会提升{0}%。",
+      "skillIcon": "惨白之夜",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20092": {
+      "id": 20092,
+      "skillName": "极光薄暮",
+      "skillNote": "该敌人周围2格具有【白夜】标签的敌人受到的伤害降低{0}%。",
+      "skillIcon": "极光薄暮",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20093": {
+      "id": 20093,
+      "skillName": "沉星护佑",
+      "skillNote": "该敌人周围2格具有【黑月】标签的敌人受到的伤害降低{0}%。",
+      "skillIcon": "沉星护佑",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20094": {
+      "id": 20094,
+      "skillName": "星月辉光",
+      "skillNote": "该敌人周围2格具有【白夜】或是【黑月】标签的敌人，攻击伤害均变为魔法。",
+      "skillIcon": "星月辉光",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20095": {
+      "id": 20095,
+      "skillName": "新月无明",
+      "skillNote": "本地图中所有【白夜】和【黑月】标签视作同一标签。",
+      "skillIcon": "新月无明",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20096": {
+      "id": 20096,
+      "skillName": "圣祷示现",
+      "skillNote": "该敌人初始拥有{0}层【圣祷】。当角色消灭敌人或是使用地图技能时，驱散1层【圣祷】。\n当该敌人的【圣祷】被完全驱散时，该敌人获得【示现】：攻击提高{1}%，受到的伤害降低{2}%。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20097": {
+      "id": 20097,
+      "skillName": "福音圣恩",
+      "skillNote": "本地图中，每当有敌人的【圣祷】被驱散时，为其回复最大生命值的{0}%。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20098": {
+      "id": 20098,
+      "skillName": "天佑福泽",
+      "skillNote": "该敌人初始拥有{0}层【圣祷】。当角色消灭敌人或是使用地图技能时，驱散1层【圣祷】。\n当该敌人的【圣祷】被完全驱散时，该敌人和周围4格的所有敌人获得【天恩】：最大生命值提高{1}%，受到的伤害降低{2}%。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20099": {
+      "id": 20099,
+      "skillName": "忏悔短祷",
+      "skillNote": "该敌人周围2格的其他敌人【圣祷】被驱散时，使该次驱散的层数加倍。",
+      "skillIcon": "忏悔短祷",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20100": {
+      "id": 20100,
+      "skillName": "赞美诗篇",
+      "skillNote": "该敌人初始拥有{0}层【圣祷】。当角色消灭敌人或是使用地图技能时，驱散1层【圣祷】。\n当该敌人的【圣祷】被完全驱散时，该地图的所有敌人获得【赞美诗】：防御提高{1}%，造成的伤害提高{2}%。",
+      "skillIcon": "赞美诗篇",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20101": {
+      "id": 20101,
+      "skillName": "圣言囚笼",
+      "skillNote": "该敌人初始拥有{0}层【圣祷】。当角色消灭敌人或是使用地图技能时，驱散1层【圣祷】。\n该敌人驱散【圣祷】时，如果角色位于该敌人3格以内，则为角色附加1层【忏悔】：造成的技能伤害降低{1}%，在战斗后驱散1层。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20102": {
+      "id": 20102,
+      "skillName": "殉教圣徒",
+      "skillNote": "该敌人被消灭后，直接驱散周围2格内所有敌人所有的【圣祷】效果。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20103": {
+      "id": 20103,
+      "skillName": "圣恩惩戒",
+      "skillNote": "该敌人初始拥有{0}层【圣祷】。当角色消灭敌人或是使用地图技能时，驱散1层【圣祷】。\n该敌人每具有1层【圣祷】，其造成的伤害就会提升{1}%，受到的伤害就会降低{2}%。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20104": {
+      "id": 20104,
+      "skillName": "神落残影·圣徒",
+      "skillNote": "本地图中，每当有敌人的【圣祷】被完全驱散时，该敌人获得1层【圣徒】。\n每层【圣徒】使得该敌人的攻击、防御、速度提高{0}%。\n如果该敌人具有{1}层【圣徒】，额外使得该敌人受到的伤害降低{1}%。\n如果该敌人具有{2}层【圣徒】，额外使得该敌人造成的伤害提高{2}%。",
+      "skillIcon": "神落残影·圣徒",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20105": {
+      "id": 20105,
+      "skillName": "神落残影·箴言",
+      "skillNote": "本地图中，每当有敌人的【圣祷】被完全驱散时，该敌人获得1层【箴言】。\n每层【箴言】使得所有敌人的攻击、防御、速度提高{0}%。\n如果该敌人具有{1}层【箴言】，额外使得所有敌人受到的伤害降低{1}%。\n如果该敌人具有{2}层【箴言】，额外使得所有敌人造成的伤害提高{2}%。",
+      "skillIcon": "神落残影·箴言",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20106": {
+      "id": 20106,
+      "skillName": "神落残影·天启",
+      "skillNote": "本地图中，每当有敌人的【圣祷】被完全驱散时，该敌人获得1层【天启】。\n每层【天启】使得所有敌人的攻击、防御、速度提高{0}%。\n如果该敌人具有{1}层【天启】，额外使得所有敌人受到的伤害降低{1}%。\n如果该敌人具有{2}层【天启】，额外使得所有敌人造成的伤害提高{2}%。\n如果该敌人具有{3}层【天启】，该敌人立刻被消灭。",
+      "skillIcon": "神落残影·天启",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20107": {
+      "id": 20107,
+      "skillName": "神代遗产",
+      "skillNote": "如果该敌人周围2格不具有带有【神民】的敌人，则该敌人在开始战斗后就会被消灭。",
+      "skillIcon": "神代遗产",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20108": {
+      "id": 20108,
+      "skillName": "神锋血舞",
+      "skillNote": "该敌人获得{0}%吸血。",
+      "skillIcon": "",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20109": {
+      "id": 20109,
+      "skillName": "神机灭刃",
+      "skillNote": "该敌人无视角色{0}%护甲。",
+      "skillIcon": "神机灭刃",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20110": {
+      "id": 20110,
+      "skillName": "神智无心",
+      "skillNote": "该敌人受到的伤害降低{0}%。",
+      "skillIcon": "神智无心",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20111": {
+      "id": 20111,
+      "skillName": "神戮破魂",
+      "skillNote": "该敌人造成的伤害提高{0}%。",
+      "skillIcon": "",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20112": {
+      "id": 20112,
+      "skillName": "神忌之死",
+      "skillNote": "该敌人的攻击力、防御力、速度提高{0}%。",
+      "skillIcon": "神忌之死",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20113": {
+      "id": 20113,
+      "skillName": "神劫灾厄",
+      "skillNote": "当角色进入该单位无阻挡直线范围内时，对角色造成攻击力{0}%的真实伤害。",
+      "skillIcon": "神劫灾厄",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20114": {
+      "id": 20114,
+      "skillName": "神落残影·终局",
+      "skillNote": "该敌人存在时，地图上所有的【神代遗产】均无法触发。",
+      "skillIcon": "神落残影·终局",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20115": {
+      "id": 20115,
+      "skillName": "神落残影·业报",
+      "skillNote": "该敌人存在时，地图上所有的【神代遗产】均无法触发。\n所有的【神构物】的攻击力、防御力、速度提高{0}%。",
+      "skillIcon": "神落残影·业报",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20116": {
+      "id": 20116,
+      "skillName": "神落残影·黄昏",
+      "skillNote": "该敌人存在时，地图上所有的【神代遗产】均无法触发。\n所有的【神构物】的攻击力、防御力、速度提高{0}%。\n当地图上不存在【神构物】时，该敌人立刻被消灭。",
+      "skillIcon": "神落残影·黄昏",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20117": {
+      "id": 20117,
+      "skillName": "猪突猛退",
+      "skillNote": "角色在战斗外对该敌人造成伤害时，该敌人会朝与角色相反的方向逃窜，\n途中撞到其他敌人时会持续对双方造成100%攻击力的地图伤害直到一方死亡。\n撞到障碍物停止时会损失最大生命值的{0}%。",
+      "skillIcon": "ESkill117.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20118": {
+      "id": 20118,
+      "skillName": "秘法·轰晶",
+      "skillNote": "本地图中，每当一个单位被角色在战斗中击败时，依序执行以下条目中的1项：\n①向角色的面前砸下一个【毁绝冰心】，对角色造成攻击力{0}%的魔法伤害。\n②什么也不做。\n③在角色的面前制造一个不可通行的冰脊，对角色造成攻击力{1}%的魔法伤害。",
+      "skillIcon": "ESkill118.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20119": {
+      "id": 20119,
+      "skillName": "坍雪寒裘",
+      "skillNote": "本地图中每个标签为【雪元素】的敌人都会使该敌人防御力提高{0}。",
+      "skillIcon": "ESkill119.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20120": {
+      "id": 20120,
+      "skillName": "凛冬将至",
+      "skillNote": "本地图所有敌人降低{0}点速度，角色降低{1}点速度。",
+      "skillIcon": "ESkill120.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20121": {
+      "id": 20121,
+      "skillName": "雪崩",
+      "skillNote": "蓄力{0}次行动后，对角色造成相当于攻击力{1}%的魔法伤害并减少{2}点速度。",
+      "skillIcon": "ESkill121.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20122": {
+      "id": 20122,
+      "skillName": "冰心之盾",
+      "skillNote": "该敌人受到地图伤害时，若该伤害满{0}则消耗魔法抵消{0}点该伤害。\n对于同时结算的多次伤害，至多抵消{1}次。",
+      "skillIcon": "ESkill122.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20123": {
+      "id": 20123,
+      "skillName": "休克疗法",
+      "skillNote": "使用后对自身造成{0}点真实伤害，之后的{1}次行动内获得{2}点生命恢复。",
+      "skillIcon": "ESkill123.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20124": {
+      "id": 20124,
+      "skillName": "生死与共",
+      "skillNote": "当该敌人周围1格有其他敌人时，该敌人提升{0}%最大生命值。\n当该敌人周围1格没有其他敌人时，该敌人提升{1}%攻击力。",
+      "skillIcon": "ESkill124.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20125": {
+      "id": 20125,
+      "skillName": "守护星芒",
+      "skillNote": "当周围3格内有单位受到地图伤害时对其施加【守护星芒】状态，提升其{0}%最大生命值。\n该状态无法叠加。",
+      "skillIcon": "ESkill125.png",
+      "skillType": 4,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 140,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20126": {
+      "id": 20126,
+      "skillName": "隆隆滚雷",
+      "skillNote": "角色试图与该敌人战斗时，该敌人会朝与角色相反的方向滚去，途中撞到其他敌人时会持续对双方造成100%攻击力的地图伤害直到一方死亡。撞到障碍物停止时会损失最大生命值的{0}%。",
+      "skillIcon": "ESkill126.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20127": {
+      "id": 20127,
+      "skillName": "紧急格挡",
+      "skillNote": "该敌人在战斗中首次受到伤害后获得其最大生命值{0}%点护盾。",
+      "skillIcon": "ESkill127.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20128": {
+      "id": 20128,
+      "skillName": "虚弱之触",
+      "skillNote": "角色在本地图内进行战斗时，攻击力降低{0}%。",
+      "skillIcon": "ESkill128.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20129": {
+      "id": 20129,
+      "skillName": "阻击",
+      "skillNote": "当角色经过距离该敌人1步的位置时，以{0}%攻击力对角色攻击1次，并尝试后退一格。",
+      "skillIcon": "ESkill129.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20130": {
+      "id": 20130,
+      "skillName": "地狱灼烧",
+      "skillNote": "蓄力{0}次行动后，对角色造成{1}次相当于攻击力{2}%的魔法伤害。",
+      "skillIcon": "ESkill130.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20131": {
+      "id": 20131,
+      "skillName": "勇者骄傲",
+      "skillNote": "该敌人的生命值低于50%后的首次行动立刻清除自身所有负面效果，并使自身攻击力提高{0}%。",
+      "skillIcon": "ESkill131.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20132": {
+      "id": 20132,
+      "skillName": "领域掌控",
+      "skillNote": "角色每次在本地图拾取宝石时，该敌人的攻击力提高{0}点。",
+      "skillIcon": "ESkill132.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20133": {
+      "id": 20133,
+      "skillName": "霜花疾行",
+      "skillNote": "角色在本地图移动时会一直向前移动，同时强制与敌人发起战斗。\n在撞到不可通行图块或者连续击穿两个【冰凌】后停止。",
+      "skillIcon": "ESkill133.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20134": {
+      "id": 20134,
+      "skillName": "坍雪寒裘",
+      "skillNote": "本地图中每个标签为【冰元素】的敌人都会使该敌人攻击力提高{0}。",
+      "skillIcon": "ESkill119.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20135": {
+      "id": 20135,
+      "skillName": "卑鄙伎俩",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n在先攻阶段向角色投掷一个虚弱药剂，使角色在接下来{0}次行动中，攻击力降低{1}%。",
+      "skillIcon": "ESkill135.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20136": {
+      "id": 20136,
+      "skillName": "当头棒喝",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n在先攻阶段对角色进行一次{0}%攻击力的普通攻击，并获得等同于该次攻击所造成伤害同等数值的护盾。",
+      "skillIcon": "ESkill136.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20137": {
+      "id": 20137,
+      "skillName": "神行太保",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n在先攻阶段对自身使用，使自身在本场战斗中，速度提升{0}点。",
+      "skillIcon": "ESkill137.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20138": {
+      "id": 20138,
+      "skillName": "激怒",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n在先攻阶段对自身使用，使自身在本场战斗中，造成的伤害提高{0}%，受到的伤害提高{1}%。",
+      "skillIcon": "ESkill138.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20139": {
+      "id": 20139,
+      "skillName": "临时支援",
+      "skillNote": "当本地图内有敌人在先攻阶段使用技能时，为该单位立刻施加一层{0}点的临时护盾。",
+      "skillIcon": "ESkill139.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20140": {
+      "id": 20140,
+      "skillName": "招牌技",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n在先攻阶段对角色造成一次{0}%攻击力的魔法伤害并使其无法行动{1}次。",
+      "skillIcon": "ESkill140.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 4,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20141": {
+      "id": 20141,
+      "skillName": "威吓",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n在先攻阶段对角色施加威吓，使角色在本场战斗中，受到的攻击伤害提高{0}%。",
+      "skillIcon": "ESkill141.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20142": {
+      "id": 20142,
+      "skillName": "蛇刃剑阵",
+      "skillNote": "该敌人周围2格内每存在一个敌人，则自身获得一层【蛇刃】状态。\n如果该敌人的攻击能破防角色，则每层【蛇刃】会在该敌人攻击时额外造成相当于{0}%攻击力的物理伤害。",
+      "skillIcon": "ESkill142.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20143": {
+      "id": 20143,
+      "skillName": "业火焚躯",
+      "skillNote": "该敌人每次行动时失去{0}点生命值，对角色造成{1}点真实伤害。",
+      "skillIcon": "ESkill143.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20144": {
+      "id": 20144,
+      "skillName": "灾孽雷劫",
+      "skillNote": "本地图中，每当一个敌人被消灭时，依序执行以下条目中的1项：\n①对角色以及与角色在同一列的其他敌人造成{0}%攻击力的物理伤害。\n②对角色以及与角色在同一行的其他敌人造成{1}%攻击力的物理伤害。",
+      "skillIcon": "ESkill144.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 174,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20145": {
+      "id": 20145,
+      "skillName": "厄难追击",
+      "skillNote": "本地图中，每当一个敌人被消灭后，对角色与生命值比例最低的已受伤的1个其他敌人造成{0}%攻击力的魔法伤害。",
+      "skillIcon": "ESkill145.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 174,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20146": {
+      "id": 20146,
+      "skillName": "电荷涌动",
+      "skillNote": "该敌人在战斗外受到伤害后，对{1}格内的角色与其他敌人造成所受伤害{0}%的物理伤害。",
+      "skillIcon": "ESkill146.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 175,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20147": {
+      "id": 20147,
+      "skillName": "十万伏特",
+      "skillNote": "蓄力{0}次行动后，对角色造成相当于攻击力{1}%的魔法伤害并眩晕角色{2}次行动。",
+      "skillIcon": "ESkill147.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20148": {
+      "id": 20148,
+      "skillName": "龙之威严",
+      "skillNote": "角色在本地图内进行战斗时，攻击力降低{0}点，防御力降低{1}点，护盾降低{2}点，速度降低{3}点。",
+      "skillIcon": "ESkill148.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20150": {
+      "id": 20150,
+      "skillName": "愤怒之火",
+      "skillNote": "本地图所有敌人获得{0}%攻击力提升。同类非同种效果将线性叠加。",
+      "skillIcon": "ESkill150.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20151": {
+      "id": 20151,
+      "skillName": "幻影守护",
+      "skillNote": "该敌人周围2格内的敌人受到地图伤害时，为其承担所有伤害。\n当范围内有多个【幻影守护】生效时，伤害将全部均摊。",
+      "skillIcon": "ESkill151.png",
+      "skillType": 4,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20152": {
+      "id": 20152,
+      "skillName": "暴怒",
+      "skillNote": "如果该敌人战前生命值不为满，则在战斗中提升{0}%攻击力和{1}点速度，降低{2}%防御力。",
+      "skillIcon": "ESkill152.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20153": {
+      "id": 20153,
+      "skillName": "伏击",
+      "skillNote": "角色经过该敌人周围1步时自动触发战斗。",
+      "skillIcon": "ESkill153.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20154": {
+      "id": 20154,
+      "skillName": "侵体毒素",
+      "skillNote": "该敌人死亡后使角色获得{0}层中毒效果。\n每层中毒效果使战斗中受到的物理伤害增加10%，战后减少1层中毒效果。",
+      "skillIcon": "ESkill154.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 188,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20155": {
+      "id": 20155,
+      "skillName": "献祭冲击",
+      "skillNote": "引发爆炸，对角色造成自身剩余生命{0}%的真实伤害，\n而后对2格以内的敌人造成自身剩余生命{1}%的真实伤害。\n释放该技能后，该敌人会直接死亡。",
+      "skillIcon": "ESkill155.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 139,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20156": {
+      "id": 20156,
+      "skillName": "阻截指令",
+      "skillNote": "与该敌人战斗后，为角色附加{0}层【阻截】状态。\n角色在拥有【阻截】状态时，在角色周围1步有敌人时，敌人会尝试后退一格，并以200%攻击力攻击角色1次。\n该效果对BOSS无效。",
+      "skillIcon": "ESkill156.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20157": {
+      "id": 20157,
+      "skillName": "水天一色",
+      "skillNote": "本地图中每个标签为【水元素】的敌人都会使该敌人攻击力提高{0}，生命提高{1}%。",
+      "skillIcon": "ESkill157.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20158": {
+      "id": 20158,
+      "skillName": "嗜血",
+      "skillNote": "该敌人获得{0}%吸血。",
+      "skillIcon": "ESkill158.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20159": {
+      "id": 20159,
+      "skillName": "夹击",
+      "skillNote": "角色经过两个同种的拥有该技能的敌人中间时，受到{0}%攻击力的真实伤害。",
+      "skillIcon": "ESkill159.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20160": {
+      "id": 20160,
+      "skillName": "忌禁封印",
+      "skillNote": "角色经过两个同种的拥有该技能的敌人中间时，角色的血量（包括血池内血量）暂时降低{0}%。\n在切换地图后返还。",
+      "skillIcon": "ESkill160.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20161": {
+      "id": 20161,
+      "skillName": "追猎",
+      "skillNote": "当角色与该敌人处于同一条可见直线上时，该敌人会在角色每次进行移动时尝试向目标移动一格。\n如果这次移动后，若角色与敌人发生接触（相距1步），则强制发生战斗。",
+      "skillIcon": "ESkill161.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20162": {
+      "id": 20162,
+      "skillName": "追杀",
+      "skillNote": "当角色进入敌人周围{0}格内时开始追杀角色。",
+      "skillIcon": "ESkill162.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20163": {
+      "id": 20163,
+      "skillName": "飞行姿态",
+      "skillNote": "拥有该技能的敌人在其他技能具有【可见直线】概念时，无视地图上的墙体和阻挡差异。\n（例如：射击类地图技能无视与角色之间的墙壁阻隔，永远会视为可击中角色）\n[color=yellow]拥有此技能时该敌人将无法受角色的技能影响产生位移。[/color]",
+      "skillIcon": "ESkill163.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20164": {
+      "id": 20164,
+      "skillName": "魔化武器",
+      "skillNote": "如果该敌人的攻击可以破防，则每次攻击额外附带{0}点魔法伤害。",
+      "skillIcon": "ESkill164.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20165": {
+      "id": 20165,
+      "skillName": "炼金秘药",
+      "skillNote": "使用后，为该敌人增加{1}点攻击力。",
+      "skillIcon": "ESkill165.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20166": {
+      "id": 20166,
+      "skillName": "腐蚀之毒",
+      "skillNote": "泼洒出剧毒，对角色造成{0}点魔法伤害，同时使角色在此次战斗中降低{1}%物理抗性。",
+      "skillIcon": "ESkill166.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20167": {
+      "id": 20167,
+      "skillName": "光之心",
+      "skillNote": "瞬发。在本次战斗中，防御力提高{0}%。",
+      "skillIcon": "ESkill167.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20168": {
+      "id": 20168,
+      "skillName": "冰封禁制",
+      "skillNote": "缴械角色{0}次行动，同时，角色试图行动时还会受到{1}点魔法伤害。",
+      "skillIcon": "ESkill168.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20169": {
+      "id": 20169,
+      "skillName": "炼金矩阵",
+      "skillNote": "本地图中每个标签为【构造体】的敌人都会使该敌人攻击力提高{0}，生命提高{1}%。",
+      "skillIcon": "ESkill169.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20170": {
+      "id": 20170,
+      "skillName": "岩浆迸发",
+      "skillNote": "蓄力{0}次行动后，对角色造成相当于攻击力{1}%的魔法伤害，\n而后使角色降低{2}%物理抗性和{3}%魔法抗性。",
+      "skillIcon": "ESkill170.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20171": {
+      "id": 20171,
+      "skillName": "人工制品",
+      "skillNote": "该敌人初始拥有{0}层【人工制品】。\n每当角色在战斗外给予该敌人负面状态时，驱散1层【人工制品】代替之。",
+      "skillIcon": "ESkill171.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20172": {
+      "id": 20172,
+      "skillName": "圣痕烙印",
+      "skillNote": "该敌人每次破防的攻击都会施加1层【圣痕】状态。\n该敌人每次攻击都会额外造成\"【圣痕】层数×{0}\"点物理伤害。\n【圣痕】最多叠加{1}层，在角色战斗后全部驱散。",
+      "skillIcon": "ESkill172.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20173": {
+      "id": 20173,
+      "skillName": "奥能净化",
+      "skillNote": "瞬发，移除角色{0}%的护盾。",
+      "skillIcon": "ESkill173.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20174": {
+      "id": 20174,
+      "skillName": "幻惑奇术",
+      "skillNote": "瞬发，若该敌人攻击/防御小于角色攻击/防御，\n释放后该敌人的攻击/防御增加【角色攻击/防御与自身攻击/防御之差】的{0}%。\n否则该技能无效。",
+      "skillIcon": "ESkill174.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20175": {
+      "id": 20175,
+      "skillName": "烈火强袭",
+      "skillNote": "该敌人在战斗中的第一次攻击攻击力提高至{0}倍，并降低角色{1}%物理抗性。",
+      "skillIcon": "ESkill175.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20176": {
+      "id": 20176,
+      "skillName": "以太涸绝阵",
+      "skillNote": "被以太涸绝阵影响的角色战斗后的法力值回复-1。\n（法力回复可以为负数，不影响其他法力值回复手段）",
+      "skillIcon": "ESkill176.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20177": {
+      "id": 20177,
+      "skillName": "共亡协志",
+      "skillNote": "本地图中每个标签为【遗骸】的敌人都会使该敌人攻击力提高{0}，生命提高{1}%。",
+      "skillIcon": "ESkill177.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20178": {
+      "id": 20178,
+      "skillName": "不洁狂热",
+      "skillNote": "瞬发，接下来的{0}次行动，获得{1}%吸血。",
+      "skillIcon": "ESkill178.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20179": {
+      "id": 20179,
+      "skillName": "不息恶怨",
+      "skillNote": "本地图所有不具有此技能的敌人最大生命值降低{0}%。\n该敌人死亡后，会给角色留下一层【恶怨】状态。每层【恶怨】使角色在战斗中被动地削减敌人{0}%生命值，\n与无此技能的敌人战斗后驱散全部该状态。",
+      "skillIcon": "ESkill179.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20180": {
+      "id": 20180,
+      "skillName": "奇点炸裂",
+      "skillNote": "该敌人在战斗外受到伤害后会立刻引发奇点炸裂，对该敌人周围{0}格以内的所有单位（包括角色与其他敌人）造成{1}点真实伤害，炸毁{2}格以内的所有墙壁（转变为可通行格），而后该敌人死亡。",
+      "skillIcon": "ESkill180.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 204,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20181": {
+      "id": 20181,
+      "skillName": "圣疗术",
+      "skillNote": "下次行动恢复已损失生命值的{0}%，同时驱散自身所有的负面状态。",
+      "skillIcon": "ESkill181.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20182": {
+      "id": 20182,
+      "skillName": "苦难之雨",
+      "skillNote": "使用后，接下来的第{0}次行动时会对角色和该敌人同时造成{1}+该敌人已损失生命{2}%的魔法伤害。",
+      "skillIcon": "ESkill182.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20183": {
+      "id": 20183,
+      "skillName": "孽罪之诅",
+      "skillNote": "在本地图内与敌人战斗后，获得{0}层【罪孽】状态。\n每层罪孽为角色提升1%攻击力，降低1%防御力。（防御力最低降为0）",
+      "skillIcon": "ESkill183.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20184": {
+      "id": 20184,
+      "skillName": "血之泪",
+      "skillNote": "角色在本地图释放对敌人造成伤害的地图技能时，流失等同于角色自身攻击力{0}%的生命值。\n（流失不视为对自身造成伤害。）",
+      "skillIcon": "ESkill184.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20185": {
+      "id": 20185,
+      "skillName": "终结旅程",
+      "skillNote": "瞬发，造成{0}%攻击力的物理伤害。\n如果角色生命比例低于该敌人施法时的生命比例，则该伤害提高100倍。",
+      "skillIcon": "ESkill185.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 10,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20186": {
+      "id": 20186,
+      "skillName": "反击风暴",
+      "skillNote": "战斗中每次受到角色攻击或追击时，对角色造成{0}%攻击力的真实伤害。\n（仅【攻击】与【追击】可以触发该技能，角色的附加伤害/造成伤害不计入在内。）",
+      "skillIcon": "ESkill186.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20187": {
+      "id": 20187,
+      "skillName": "祭魔之焰",
+      "skillNote": "瞬发，造成{0}%攻击力的魔法伤害并烧毁角色{1}点法力值。",
+      "skillIcon": "ESkill187.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20188": {
+      "id": 20188,
+      "skillName": "溯洄",
+      "skillNote": "角色在本地图内造成技能伤害时，将实际伤害值储存为【洄】并记录于角色状态栏。\n与拥有本技能的敌人战斗时将消耗全部【洄】，恢复该敌人等同储存数值{0}%的生命。\n（同地图内多个【溯洄】光环不会叠加）",
+      "skillIcon": "ESkill188.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20189": {
+      "id": 20189,
+      "skillName": "溯游",
+      "skillNote": "角色在本地图内造成技能伤害时，将实际伤害值其储存为【游】并记录于角色状态栏。\n与拥有本技能的敌人战斗时将消耗全部【游】，对角色造成储存数值{0}%的真实伤害。\n（同地图内多个【溯游】光环不会叠加）",
+      "skillIcon": "ESkill189.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20190": {
+      "id": 20190,
+      "skillName": "适应装甲",
+      "skillNote": "该敌人每次在战斗外受到物理或魔法伤害后提升{0}%魔法抗性和{1}%技能抗性。\n该技能不会使敌人的原始抗性高于100%。",
+      "skillIcon": "ESkill190.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20191": {
+      "id": 20191,
+      "skillName": "时间之嫉",
+      "skillNote": "当角色所具有的【洄】【游】状态数值不同时，该技能才会生效。\n本地图的敌人被击败后进入【静滞】状态，角色可以直接穿过，且会在角色进行1次战斗后复活。",
+      "skillIcon": "ESkill191.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20192": {
+      "id": 20192,
+      "skillName": "罪与罚",
+      "skillNote": "当角色所具有的【洄】【游】状态数值相同且均不为0时，该技能才会生效。\n角色每击败一个敌人，就会对拥有本技能的敌人造成{0}%最大生命值的伤害。",
+      "skillIcon": "ESkill192.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20193": {
+      "id": 20193,
+      "skillName": "定罪",
+      "skillNote": "该敌人战前生命为满时才会发动。\n消耗该敌人{0}%的生命，对角色造成{1}%攻击力的魔法伤害并为其添加{2}层【罪孽】。\n每层罪孽为角色提升1%攻击力，降低1%防御力。（防御力最低降为0）",
+      "skillIcon": "ESkill193.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20194": {
+      "id": 20194,
+      "skillName": "偿赎",
+      "skillNote": "角色拥有【罪孽】状态时才会发动。\n对角色造成攻击力{0}%的魔法伤害，并在战后降低其{1}层【罪孽】。",
+      "skillIcon": "ESkill194.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20195": {
+      "id": 20195,
+      "skillName": "蔑恶",
+      "skillNote": "角色拥有【罪孽】状态时才会发动。\n对角色造成攻击力{0}%的魔法伤害，角色的每层【罪孽】会提升该技能{1}%最终伤害。\n战后清除角色身上的全部【罪孽】。",
+      "skillIcon": "ESkill195.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20196": {
+      "id": 20196,
+      "skillName": "无终怨仇",
+      "skillNote": "当该敌人生命不为满且与角色处于同一条可见直线上时，\n该敌人会在角色每次进行移动时尝试向目标移动{0}步。\n如果这次移动后，若角色与敌人发生接触（相距1步），则强制发生战斗。",
+      "skillIcon": "ESkill161.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20197": {
+      "id": 20197,
+      "skillName": "护身鳞甲",
+      "skillNote": "在战斗中受到攻击或追击伤害时，使该次伤害最终减少（{0}+{1}%防御力）点。",
+      "skillIcon": "ESkill13.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 102,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20198": {
+      "id": 20198,
+      "skillName": "真实视域",
+      "skillNote": "该敌人周围2格内的敌人获得【真视】状态。\n当角色处于【匿影】状态，靠近拥有【真视】状态的敌人时（相距1步），会强制发生战斗。",
+      "skillIcon": "ESkill198.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20199": {
+      "id": 20199,
+      "skillName": "厄难龙袭",
+      "skillNote": "本地图中，每当一个单位被角色在战斗中击败时，依序执行以下条目中的1项：\n①：在角色{0}格后降落，向角色发起冲击，对路径上所有单位造成{1}点真实伤害。期间角色无法行动。\n②、③：什么也不做。\n④、⑤：在该单位原位置生成1个通过时造成{2}点陷阱伤害的【龙息陷阱】。\n如果当前地图没有其他单位，该敌人会立刻降落。\n该敌人占地大小为3*3，其冲锋效果会对3列生效。\n此外，该敌人在经过【龙息陷阱】时不会死亡，改为受到陷阱伤害的50％。",
+      "skillIcon": "ESkill199.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20200": {
+      "id": 20200,
+      "skillName": "警戒",
+      "skillNote": "瞬发，对角色施加{0}层【警戒】状态，并造成（{1}*【警戒】层数）点魔法伤害。\n每层该状态都会使敌人造成的伤害增加5%。",
+      "skillIcon": "ESkill200.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 10,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 1,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20201": {
+      "id": 20201,
+      "skillName": "木桩",
+      "skillNote": "战斗中，移除角色的所有护盾，该单位第{0}次行动后死亡，并对角色造成相当于该单位已损失生命值的伤害。",
+      "skillIcon": "ESkill155.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 139,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20202": {
+      "id": 20202,
+      "skillName": "猩红诅咒",
+      "skillNote": "战斗中，包括先攻阶段在内，角色的前{0}次行动将改为以{1}%攻击力攻击自身。\n这些攻击不会触发任何特效（如吸血、追击等）。",
+      "skillIcon": "ESkill202.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20203": {
+      "id": 20203,
+      "skillName": "自卫反击",
+      "skillNote": "该单位是你的友军。\n你不能与该单位发起战斗，且其无法受到你地图技能的伤害，但该单位会受到其他敌人的地图伤害。\n当有其他敌人进入该单位周围1步范围时，该单位会自动与其战斗，\n双方不停受到相当于对方100%攻击力的地图伤害直到一方死亡。",
+      "skillIcon": "ESkill203.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20204": {
+      "id": 20204,
+      "skillName": "无畏冲锋",
+      "skillNote": "该单位是你的友军。\n你不能与该单位发起战斗，且其无法受到你地图技能的伤害，但该单位会受到其他敌人的地图伤害。\n当该单位直线视野范围内有敌人的生命值低于{0}%时，该单位会向其发起冲锋，突进到对应位置并将其斩杀。\n对BOSS单位无效。",
+      "skillIcon": "ESkill204.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20205": {
+      "id": 20205,
+      "skillName": "军团协同",
+      "skillNote": "该单位是你的友军。\n你不能与该单位发起战斗，且其无法受到你地图技能的伤害，但该单位会受到其他敌人的地图伤害。\n该单位存活时，角色和本地图所有种类为【友军】的单位在战斗中的攻击力提高{0}%，该效果可以叠加。",
+      "skillIcon": "ESkill205.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20206": {
+      "id": 20206,
+      "skillName": "完美打击",
+      "skillNote": "瞬发，对角色造成{0}点物理伤害。本地图每存在一个具有该技能的敌人，伤害增加{1}点。",
+      "skillIcon": "ESkill206.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20207": {
+      "id": 20207,
+      "skillName": "凡庸之恶",
+      "skillNote": "如果角色没有精通任何一个觉醒天赋，则本地图所有的敌人不可被击败。\n该技能的发动无法被任何效果无效。\n[color=ff33ff]你不愿成为主角，那你便失去了续写故事的资格。[/color]",
+      "skillIcon": "ESkill148.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20208": {
+      "id": 20208,
+      "skillName": "永冻之诅",
+      "skillNote": "你无法与该敌人周围{0}步范围内的宝石、血瓶、魔晶、钥匙、道具等绝大多数非敌人事件互动。\n但你能够穿过上述的事件。",
+      "skillIcon": "ESkill208.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20209": {
+      "id": 20209,
+      "skillName": "晶体共鸣",
+      "skillNote": "本地图中所有敌人攻击、防御、护盾、速度、最大生命值分别提升地图上非能力之种宝石总量的{0}%、{1}%、{2}%、{3}%、{4}%。",
+      "skillIcon": "ESkill209.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20210": {
+      "id": 20210,
+      "skillName": "鹰眼戍卫",
+      "skillNote": "在本地图内，角色每次发起战斗后，该敌人获得{0}层【监视】状态。\n该敌人每具有{1}层【监视】状态，在角色进入其周边1步区域时，就会立刻与角色发起战斗。\n（当具有多层【监视】状态时，伏击的范围会扩大。）",
+      "skillIcon": "ESkill210.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20211": {
+      "id": 20211,
+      "skillName": "晶体共鸣",
+      "skillNote": "地图上非能力之种宝石内含有的攻击、防御、护盾、速度、最大生命值分别以{0}%、{1}%、{2}%、{3}%、{4}%的比例增加到该敌人身上。",
+      "skillIcon": "ESkill209.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20212": {
+      "id": 20212,
+      "skillName": "逆序秘仪",
+      "skillNote": "本地图中，角色的攻击力和防御力数值互换。\n（在完成计算所有的实际攻击力和防御力之后，该数值会互换。）",
+      "skillIcon": "ESkill212.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20213": {
+      "id": 20213,
+      "skillName": "绝望祷言",
+      "skillNote": "该敌人死亡后立刻提高周围{0}格内所有单位{1}点生命值。",
+      "skillIcon": "ESkill213.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20214": {
+      "id": 20214,
+      "skillName": "重压",
+      "skillNote": "全力冲撞，对角色造成自身剩余生命{0}%的魔法伤害。",
+      "skillIcon": "ESkill214.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 139,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20215": {
+      "id": 20215,
+      "skillName": "电荷蓄积",
+      "skillNote": "该敌人每位移1步，都会增加1点最大法力值及1点法力值。",
+      "skillIcon": "ESkill215.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20216": {
+      "id": 20216,
+      "skillName": "速效坚盾",
+      "skillNote": "张开一道屏障，驱散自身所有负面状态，并获得自身剩余生命{0}%点护盾。",
+      "skillIcon": "ESkill216.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 10,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 139,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20217": {
+      "id": 20217,
+      "skillName": "折翼命运",
+      "skillNote": "本地图中，每当有一个敌人被消灭时，根据敌人的种类执行以下效果：\n①拨动命运之轮，[color=ff33ff][s]对角色造成相当于攻击力100％的伤害，但是做不到。[/s][/color]\n②拨动命运之轮，[color=ff33ff][shake rate=5 level=10]而后全场所有敌人感到恐惧。[/shake][/color]\n③[color=ff33ff][s]试图拨动命运之轮，但是做不到。[/s][/color]\n[color=ff33ff]渺小的人类，你们真的认为，自己拥有撼动命运的资格？[/color]",
+      "skillIcon": "ESkill155.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20218": {
+      "id": 20218,
+      "skillName": "焦渴",
+      "skillNote": "使用后，根据角色当前生命，每损失1%最大生命便增加该敌人{0}%攻击力。\n（角色损失50%生命时达到最大值，最低提升{1}%攻击力）",
+      "skillIcon": "ESkill218.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20219": {
+      "id": 20219,
+      "skillName": "圣光庇护",
+      "skillNote": "本地图中，所有敌人受到的地图伤害降低{0}%。",
+      "skillIcon": "ESkill219.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20220": {
+      "id": 20220,
+      "skillName": "火之祝福",
+      "skillNote": "该单位是你的友军。\n你不能与该单位发起战斗，且其无法受到你地图技能的伤害，但该单位会受到其他敌人的地图伤害。\n角色与该单位2格以内的敌人战斗时额外增加{0}点速度。",
+      "skillIcon": "ESkill220.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20221": {
+      "id": 20221,
+      "skillName": "命运之锁",
+      "skillNote": "战斗开始时，对角色造成{0}点真实伤害。\n[color=ff33ff]该技能的释放无法被任何能力阻止，因为这是来自命运的馈赠与诅咒，超越过去、现在与未来，突破所有存在与不存在的因与果。[/color]\n[color=ff33ff][shake rate=5 level=10]无法对同一个目标使用两次。[/shake][/color]\n[color=f1002a][shake rate=5 level=10]从你第一次战胜【命运】的那一刻起……[/shake][/color]",
+      "skillIcon": "ESkill221.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20222": {
+      "id": 20222,
+      "skillName": "星河祈愿",
+      "skillNote": "本地图中每个标签为【神】的敌人都会使该敌人攻击力提高{0}，生命提高{1}%。",
+      "skillIcon": "ESkill222.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20223": {
+      "id": 20223,
+      "skillName": "不灭火种",
+      "skillNote": "该敌人被消灭后，在原位置四方向的空地上生成一个{0}。",
+      "skillIcon": "ESkill26.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20224": {
+      "id": 20224,
+      "skillName": "狂怒连击",
+      "skillNote": "如果攻击可以破防角色，则在每次行动后以{0}%攻击力追加{1}次攻击。\n这些攻击都可以触发攻击特效（但是无法触发该技能自身）。",
+      "skillIcon": "ESkill224.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20225": {
+      "id": 20225,
+      "skillName": "暴风连打",
+      "skillNote": "使用后，以{0}%攻击力对角色攻击{1}次。\n这些攻击都可以触发攻击特效。",
+      "skillIcon": "ESkill225.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 4,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20226": {
+      "id": 20226,
+      "skillName": "诸神黄昏·余烬",
+      "skillNote": "本地图中，每当一个单位被消灭时，依序执行以下条目中的1项：\n①在该单位原位置生成1个【毁灭之炎陷阱】，角色通过时造成{0}点陷阱伤害。该技能不会让陷阱重复生成。\n②使全地图的【毁灭之炎陷阱】造成的伤害提高{1}点。",
+      "skillIcon": "ESkill26.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20227": {
+      "id": 20227,
+      "skillName": "诸神黄昏·烬灭",
+      "skillNote": "本地图中，每当一个单位被角色战斗或用技能消灭时，依序执行以下条目中的1项：\n①、②、③：什么也不做。\n④引爆全图的【毁灭之炎陷阱】，对2格以内所有单位（【毁灭之源】除外）造成{0}点真实伤害，并在其原地留下一团可以通过的【余烬】。\n⑤将全地图的【余烬】复活为【毁灭之源】。",
+      "skillIcon": "ESkill26.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20228": {
+      "id": 20228,
+      "skillName": "生苦之炎",
+      "skillNote": "该敌人被消灭后，在原位置生成1个【毁灭之炎陷阱】，通过时造成{0}点陷阱伤害。",
+      "skillIcon": "ESkill228.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20229": {
+      "id": 20229,
+      "skillName": "光铸机动",
+      "skillNote": "当该敌人横纵可见直线上有其他敌人与角色发起战斗时，\n该敌人会立刻前往支援作战。",
+      "skillIcon": "ESkill229.png",
+      "skillType": 4,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20230": {
+      "id": 20230,
+      "skillName": "列阵之军",
+      "skillNote": "角色与该敌人发起战斗时，\n该敌人会召唤周围{0}步以内的所有存在可通行路径的敌军与其一同作战。",
+      "skillIcon": "ESkill230.png",
+      "skillType": 4,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20231": {
+      "id": 20231,
+      "skillName": "军团护佑",
+      "skillNote": "使用后，本场战斗中所有敌人都会增加{0}%物理抗性。",
+      "skillIcon": "ESkill231.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20232": {
+      "id": 20232,
+      "skillName": "腐朽诅咒",
+      "skillNote": "该敌人死亡后使角色获得{0}层【坏死】。\n拥有该状态时，角色在战斗中每次行动都会失去相当于【坏死】层数点生命值。",
+      "skillIcon": "ESkill232.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20233": {
+      "id": 20233,
+      "skillName": "溃烂爆发",
+      "skillNote": "瞬发，造成{0}点魔法伤害。\n每层【坏死】会使该伤害提高{1}点，释放后清除【坏死】层数。",
+      "skillIcon": "ESkill233.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 3,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20234": {
+      "id": 20234,
+      "skillName": "腐乱暴风",
+      "skillNote": "角色在本地图内进行战斗时，每拥有{0}层【坏死】，便降低1%攻击力、防御力、护盾、速度。",
+      "skillIcon": "ESkill234.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20235": {
+      "id": 20235,
+      "skillName": "绝望枯萎",
+      "skillNote": "该敌人死亡后使角色获得{0}层【枯萎】，每次战斗减少1层。拥有该状态时：\n①地图上的血瓶与黄宝石将处于“虚化”而无法拾取，角色和敌人与其触碰时将直接穿过。\n②角色无法以任何方式回复生命值。",
+      "skillIcon": "ESkill235.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20236": {
+      "id": 20236,
+      "skillName": "融甲领域",
+      "skillNote": "角色在本地图内进行战斗时，物理和魔法抗性降低{0}%。",
+      "skillIcon": "ESkill236.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20237": {
+      "id": 20237,
+      "skillName": "血祭魂牵",
+      "skillNote": "该敌人试图施法但是法力值不足时，会燃烧自身生命值代替法力值消耗。\n每{0}%生命值可以替代1点法力值（但不会致死）。",
+      "skillIcon": "ESkill237.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20238": {
+      "id": 20238,
+      "skillName": "狂战怒吼",
+      "skillNote": "强迫角色接下来的{0}次行动改为攻击该敌人，\n期间自身物理抗性提升{1}%。",
+      "skillIcon": "ESkill238.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20239": {
+      "id": 20239,
+      "skillName": "灼魂连箭",
+      "skillNote": "该敌人每次成功在战斗外对角色造成伤害时，给予角色{0}层【灼烧】。\n每层【灼烧】降低角色3%防御。\n在角色击败一个具有该技能的敌人后，立刻驱散所有【灼烧】状态。",
+      "skillIcon": "ESkill239.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20240": {
+      "id": 20240,
+      "skillName": "以太域场",
+      "skillNote": "当角色进入该单位周围{0}格内时，对角色造成相当于攻击力{1}%的魔法伤害。",
+      "skillIcon": "ESkill240.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20241": {
+      "id": 20241,
+      "skillName": "日耀金光",
+      "skillNote": "本地图所有敌人获得{0}%防御力提升。同类非同种效果将线性叠加。",
+      "skillIcon": "ESkill241.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20242": {
+      "id": 20242,
+      "skillName": "禁军戍卫",
+      "skillNote": "在本地图内，角色每次发起战斗后，该敌人获得{0}层【整备】状态。\n角色与该敌人发起战斗时，该敌人会召唤周围【整备】步数以内的所有存在可通行路径的敌军与其一同作战。",
+      "skillIcon": "ESkill242.png",
+      "skillType": 3,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20243": {
+      "id": 20243,
+      "skillName": "淘汰之刃",
+      "skillNote": "瞬发，造成{0}%攻击力的真实伤害。\n如果释放技能前角色生命比例低于{1}%则会被直接淘汰（无视锁血），否则在战后为角色添加{2}层【枯萎】状态。\n该技能的释放不会被【沉默】影响。",
+      "skillIcon": "ESkill243.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20244": {
+      "id": 20244,
+      "skillName": "夺命追猎",
+      "skillNote": "该敌人在战斗外受到伤害时会立刻跳向角色触发战斗。\n以这种方式触发战斗时，该敌人会提升{0}%攻击力和{1}%速度。",
+      "skillIcon": "ESkill244.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20245": {
+      "id": 20245,
+      "skillName": "不灭之躯",
+      "skillNote": "该敌人不会受到除普通攻击以外的伤害。\n当该敌人受到最终大于1的伤害时，将其置为1点。\n（同时也免疫普通攻击附带的追击、附加伤害）",
+      "skillIcon": "ESkill245.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20246": {
+      "id": 20246,
+      "skillName": "巨龙风暴",
+      "skillNote": "瞬发，造成{0}次该敌人当前生命值{1}%的物理伤害和{2}次该敌人已损失生命值{3}%的魔法伤害。",
+      "skillIcon": "ESkill199.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 10,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0,
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20247": {
+      "id": 20247,
+      "skillName": "支配",
+      "skillNote": "该敌人不会受到蓝耗低于{0}的地图技能造成的伤害。",
+      "skillIcon": "",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20248": {
+      "id": 20248,
+      "skillName": "法力虚空",
+      "skillNote": "瞬发，造成角色已损失法力值{0}倍的真实伤害。\n该技能的释放不会被【沉默】影响。",
+      "skillIcon": "ESkill248.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20249": {
+      "id": 20249,
+      "skillName": "八百比命之炎",
+      "skillNote": "与该敌人{0}格范围以内的敌人战斗时，\n角色将在战前受到{0}点魔法伤害并降低{1}%魔法抗性。\n减少的魔法抗性会在战后以【命炎】状态保留，持续至战役结束。",
+      "skillIcon": "",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20250": {
+      "id": 20250,
+      "skillName": "虚招破敌",
+      "skillNote": "该敌人拥有先攻阶段时才能使用。\n瞬发，以{1}%攻击力攻击角色{0}次。\n每次攻击都会在战斗中使角色降低{2}%防御力和{3}%物理抗性。",
+      "skillIcon": "ESkill250.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20251": {
+      "id": 20251,
+      "skillName": "阴阳神灭斩",
+      "skillNote": "使用后，{0}回合内每回合对角色造成攻击力{0}%的物理和魔法伤害。\n如果角色携带了队友或存在分身则会造成10倍伤害。",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20252": {
+      "id": 20252,
+      "skillName": "永冻之河",
+      "skillNote": "该敌人死亡后，本场战役内降低角色[0]点攻击力、防御力和{1}点护盾，并使其获得{2}层【永冻】状态。\n存在【永冻】时速度降低10%，且地图内所有的宝石、血瓶、钥匙全部冰封，无法拾取但可以穿过。\n每次战斗后减少1层。",
+      "skillIcon": "",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20253": {
+      "id": 20253,
+      "skillName": "夜之恩反",
+      "skillNote": "该敌人死亡后，所有同名敌人增加{0}%攻击力和防御力，\n所有同类型敌人增加{1}%攻击力和防御力。（同名和同类型可叠加）",
+      "skillIcon": "",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20254": {
+      "id": 20254,
+      "skillName": "宿命·王权崩解",
+      "skillNote": "[color=ff33ff]王座四分五裂，唯有回归尘土。\n执行者啊，你将迎来自己的终点。[/color]\n场上所有种类为【命运】的其他敌人获得系数为{0}的【绝望枯萎】。",
+      "skillIcon": "EndSkill1.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20255": {
+      "id": 20255,
+      "skillName": "宿命·恨火消弭",
+      "skillNote": "[color=ffcc66]恨火烧却原野，独留灰白残渣。\n复仇者啊，你将迎来自己的终点。[/color]\n场上所有种类为【命运】的其他敌人获得系数为{0}%的【终结旅程】。",
+      "skillIcon": "EndSkill2.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20256": {
+      "id": 20256,
+      "skillName": "宿命·赤银解离",
+      "skillNote": "[color=ff0000]赤红猎却生灵，空余死寂之城。\n猎杀者啊，你将迎来自己的终点。[/color]\n场上所有种类为【命运】的其他敌人获得系数为{0}%的【凋零风暴】。",
+      "skillIcon": "EndSkill3.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20257": {
+      "id": 20257,
+      "skillName": "宿命·万籁俱寂",
+      "skillNote": "[color=6495ed]歌剧行至终章，仅剩残音绝响。\n魔术师啊，你将迎来自己的终点。[/color]\n场上所有种类为【命运】的其他敌人获得系数为{0}%的【不协和弦】。",
+      "skillIcon": "EndSkill4.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20258": {
+      "id": 20258,
+      "skillName": "宿命·以太逸散",
+      "skillNote": "[color=1e90ff]禁忌终得解脱，唯独一纸空文。\n破禁者啊，你将迎来自己的终点。[/color]\n场上所有种类为【命运】的其他敌人获得系数为{0}%/{1}%的【适应装甲】。",
+      "skillIcon": "EndSkill5.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20259": {
+      "id": 20259,
+      "skillName": "宿命·黑夜行将",
+      "skillNote": "[color=7b68ff]长夜终将落幕，残存无垠苍穹。\n反抗者啊，你将迎来自己的终点。[/color]\n场上所有种类为【命运】的其他敌人获得系数为{0}%/{1}%的【夺命追猎】。",
+      "skillIcon": "EndSkill6.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20260": {
+      "id": 20260,
+      "skillName": "无厌之手",
+      "skillNote": "该敌人死亡后，角色会自动拾取{0}步范围内的所有宝物，无视阻碍。",
+      "skillIcon": "",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        0
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20261": {
+      "id": 20261,
+      "skillName": "灵动迅捷",
+      "skillNote": "该敌人免疫先攻阶段和战斗回合阶段角色前{0}次行动造成的一切伤害与附加效果。\n（也包括这些行动附加的伤害，也会免疫真实伤害）",
+      "skillIcon": "ESkill261.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20262": {
+      "id": 20262,
+      "skillName": "白夜之章",
+      "skillNote": "当场上[color=ffcc66]所有敌人[/color]种类均包含【白夜】时才会发动。\n所有【白夜使徒】和【白夜神】将会在被击败后立刻以满状态于原地复活。\n[color=CDB5B1]可是命运啊，它从不回头。[/color]",
+      "skillIcon": "ESkill262.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20263": {
+      "id": 20263,
+      "skillName": "缓慢剑法",
+      "skillNote": "该敌人前{0}次行动时造成的物理伤害减少{1}%，且速度减少{2}%。",
+      "skillIcon": "ESkill263.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20264": {
+      "id": 20264,
+      "skillName": "污浊暗血",
+      "skillNote": "在战斗中杀死该敌人时，使角色立刻回复该敌人最大生命值{0}%的生命值，同时使角色获得实际回复生命值{1}%层数的【血污】状态。\n【血污】：战斗开始时与角色前3次行动时都会伴随与【血污】层数同等数值的生命流失。\n战斗后驱散所有层数的【血污】。",
+      "skillIcon": "ESkill264.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20265": {
+      "id": 20265,
+      "skillName": "不协和弦",
+      "skillNote": "该敌人的生命不会因战斗外伤害降低至最大生命值{0}%以下。",
+      "skillIcon": "ESkill265.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20266": {
+      "id": 20266,
+      "skillName": "动作如潮",
+      "skillNote": "瞬发，接下来的{0}次行动速度提高{1}%。",
+      "skillIcon": "ESkill266.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 2,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20267": {
+      "id": 20267,
+      "skillName": "虚幻之命",
+      "skillNote": "将{0}%当前生命值以{1}%的效率转换为护盾。",
+      "skillIcon": "ESkill267.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 5,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20268": {
+      "id": 20268,
+      "skillName": "完美空间",
+      "skillNote": "本地图中，每当一个单位被消灭时，指针将以最近路径拨向该位置，顺时针优先。\n当指针拨动时，根据其拨动的方向，产生如下效果：\n顺时针：【命运之仆】生命值流失{0}，攻击力增加{1}。\n逆时针：【命运之仆】攻击力减少{2}，最大生命值与生命值增加{3}。\n只有本地图没有其他敌人时，才可以与【命运之仆】进行战斗。",
+      "skillIcon": "ESkill268.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20269": {
+      "id": 20269,
+      "skillName": "凋零风暴",
+      "skillNote": "本地图中，角色除血瓶外的生命回复降低{0}％。",
+      "skillIcon": "ESkill269.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20270": {
+      "id": 20270,
+      "skillName": "宿命·永恒之咒",
+      "skillNote": "本地图中，每当一个单位被消灭时，依序执行以下条目中的1项：\n①：对角色造成{0}点真实伤害，而后对角色周围{1}格的单位施加【命定之咒】。\n②、③、④、⑤：什么也不做。\n⑥：驱散地图上所有单位的【命定之咒】，被成功驱散的【命定之咒】会对该单位造成{2}点真实伤害。\n被施加【命定之咒】的单位相当于同时被【沉默】与【破坏】。",
+      "skillIcon": "Skill11.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20271": {
+      "id": 20271,
+      "skillName": "完美空间",
+      "skillNote": "你将进入【命运之仆】领域。",
+      "skillIcon": "ESkill268.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20272": {
+      "id": 20272,
+      "skillName": "殷红猎手",
+      "skillNote": "战斗开始时，释放此技能，并获得以下效果：\n1.获取先攻阶段（若角色也有获取先攻阶段的效果，则比拼速度）。\n2.在先攻阶段以{1}％攻击力攻击角色{2}次。\n3.在这场战斗中，攻击力提高{0}%，攻击额外附带{3}％攻击力的物理伤害。",
+      "skillIcon": "Skill7.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20273": {
+      "id": 20273,
+      "skillName": "无情威慑",
+      "skillNote": "战斗中，该敌人剩余生命比例高于50%时，获得以下效果：\n1.攻击伤害增强{0}%。\n2.攻击力提高{1}%。\n3.获得{2}%攻击吸血。",
+      "skillIcon": "ESkill273.png",
+      "skillType": 1,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20274": {
+      "id": 20274,
+      "skillName": "命运之锁",
+      "skillNote": "战斗开始时，对角色造成{0}点真实伤害。\n[color=ff33ff]该技能无法使用！该技能无法使用！该技能无法使用！该技能无法使用！该技能无无无无5555555无无無无无无無無無無無无无无無無無無无无无[shake rate=5 level=10]法对同一个目标使用两2二2貳貳22二貳次！！[/shake][/color]\n[color=f1002a]过去的命运，再也无法束缚现在的你了。\n你要迈向未来，打破这束缚着你和她的，命运之锁。[/color]",
+      "skillIcon": "ESkill221.png",
+      "skillType": 0,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 1,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        2
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "20275": {
+      "id": 20275,
+      "skillName": "毁灭脚步",
+      "skillNote": "每当该单位使用【宿命·永恒之咒】的⑥效果时，为角色施加{0}层【毁灭意志】。\n当【毁灭意志】抵达{1}层时，【命定之咒】将不再影响角色。\n同时，角色会无视所有敌人的【命落终影】技能。",
+      "skillIcon": "ESkill26.png",
+      "skillType": 2,
+      "skillAss": {},
+      "skillCost": 0,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 0,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30001": {
+      "id": 30001,
+      "skillName": "星火崩坠",
+      "skillNote": "主动效果：切换至【冰晶集束】。\n被动效果：当你的地图技能对敌人造成伤害时，该技能附加目标{0}％最大生命值的魔法伤害，然后切换至【冰晶集束】。",
+      "skillIcon": "SSkill1.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30002
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 153,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30002": {
+      "id": 30002,
+      "skillName": "冰晶集束",
+      "skillNote": "主动效果：切换至【熏风之咒】。\n被动效果：当你的地图技能对敌人造成伤害时，恢复你攻击力{0}％的生命值，然后切换至【熏风之咒】。",
+      "skillIcon": "SSkill2.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30003
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 154,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30003": {
+      "id": 30003,
+      "skillName": "熏风之咒",
+      "skillNote": "主动效果：切换至【苦厄碎岩】。\n被动效果：当你的地图技能对敌人造成伤害时，使目标敌人速度降低{0}％，然后切换至【苦厄碎岩】。",
+      "skillIcon": "SSkill3.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30004
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 155,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30004": {
+      "id": 30004,
+      "skillName": "苦厄碎岩",
+      "skillNote": "主动效果：切换至【星火崩坠】。\n被动效果：当你的地图技能对敌人造成伤害时，该技能无视目标{0}％魔法抗性，然后切换至【星火崩坠】。",
+      "skillIcon": "SSkill4.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30001
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 156,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30005": {
+      "id": 30005,
+      "skillName": "狱火崩坠",
+      "skillNote": "主动效果：切换至【冰晶乱流】。\n被动效果：当你的地图技能对敌人造成伤害时，该技能附加目标{0}％最大生命值的魔法伤害。\n如果你触发该技能时处于[color=6495ed]【协奏】[/color]状态，则会解除[color=6495ed]【协奏】[/color]状态，同时为目标敌人施加全部属性对应的额外效果，然后切换至【冰晶乱流】。",
+      "skillIcon": "SSkill1.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30006
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        1
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 153,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30006": {
+      "id": 30006,
+      "skillName": "冰晶乱流",
+      "skillNote": "主动效果：切换至【哭风之咒】。\n被动效果：当你的地图技能对敌人造成伤害时，恢复你攻击力{0}％的生命值。\n如果你触发该技能时处于[color=6495ed]【协奏】[/color]状态，则会解除[color=6495ed]【协奏】[/color]状态，同时为目标敌人施加全部属性对应的额外效果，然后切换至【哭风之咒】。",
+      "skillIcon": "SSkill2.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30007
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 154,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30007": {
+      "id": 30007,
+      "skillName": "哭风之咒",
+      "skillNote": "主动效果：切换至【凶厄碎岩】。\n被动效果：当你的地图技能对敌人造成伤害时，使目标敌人速度降低{0}％。\n如果你触发该技能时处于[color=6495ed]【协奏】[/color]状态，则会解除[color=6495ed]【协奏】[/color]状态，同时为目标敌人施加全部属性对应的额外效果，然后切换至【凶厄碎岩】。",
+      "skillIcon": "SSkill3.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30008
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 155,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30008": {
+      "id": 30008,
+      "skillName": "凶厄碎岩",
+      "skillNote": "主动效果：切换至【狱火崩坠】。\n被动效果：当你的地图技能对敌人造成伤害时，该技能无视目标{0}％魔法抗性。\n如果你触发该技能时处于[color=6495ed]【协奏】[/color]状态，则会解除[color=6495ed]【协奏】[/color]状态，同时为目标敌人施加全部属性对应的额外效果，然后切换至【狱火崩坠】。",
+      "skillIcon": "SSkill4.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30005
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 156,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30009": {
+      "id": 30009,
+      "skillName": "固守姿态",
+      "skillNote": "被动:你受到的攻击伤害降低{0}%，护盾效果提高{1}%。\n主动:切换至【侵攻姿态】。",
+      "skillIcon": "SSkill9.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30010
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 161,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30010": {
+      "id": 30010,
+      "skillName": "侵攻姿态",
+      "skillNote": "被动:当你处于[color=1e90ff]【充盈】[/color]状态时，你发动的非追击攻击会追击一次。该次追击造成相当于攻击力{0}%的魔法伤害。\n主动:切换为【固守姿态】。",
+      "skillIcon": "SSkill10.png",
+      "skillType": 3,
+      "skillAss": {
+        "skill": [
+          30009
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 160,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30011": {
+      "id": 30011,
+      "skillName": "坚守姿态",
+      "skillNote": "被动:你受到的攻击伤害降低{0}%，护盾效果提高{1}%。\n如果处于[color=1e90ff]【充盈】[/color]状态时，你发动的非追击攻击会追击一次。该次追击造成相当于攻击力{2}%的魔法伤害。\n主动:切换至【侵略姿态】。",
+      "skillIcon": "SSkill9.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30012
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 161,
+      "skillLevel": 0,
+      "skillStateId": 0
+    },
+    "30012": {
+      "id": 30012,
+      "skillName": "侵略姿态",
+      "skillNote": "被动:当你处于[color=1e90ff]【充盈】[/color]状态时，你发动的非追击攻击会追击一次。该次追击造成相当于攻击力{0}%的魔法伤害。\n如果处于[color=1e90ff]【充盈】[/color]状态，你受到的攻击伤害降低{1}%，护盾效果提高{2}%。\n主动:切换为【坚守姿态】。",
+      "skillIcon": "SSkill10.png",
+      "skillType": 3,
+      "skillAss": {
+        "state": [
+          5
+        ],
+        "skill": [
+          30011
+        ]
+      },
+      "skillCost": 1,
+      "skillUsePoint": 0,
+      "skillDamageCorrect": 1,
+      "skillDamageType": [
+        3
+      ],
+      "skillResistable": 0,
+      "skillAnimId": 160,
+      "skillLevel": 0,
+      "skillStateId": 0
+    }
+  }
+}

@@ -1,0 +1,3440 @@
+{
+  "schema_version": "scarlet.codex.equips.v1",
+  "source": "Datatable/Dist/Equip/Equip.gd",
+  "count": 185,
+  "entries": {
+    "2": {
+      "id": 2,
+      "equipName": "腐朽树枝",
+      "equipNote": "攻击力+1。",
+      "equipPrice": 2,
+      "equipLevel": 1,
+      "equipType": 10,
+      "equipIcon": "Equip2.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 1
+      },
+      "equipLabel": [
+        1
+      ],
+      "equipStateId": 0
+    },
+    "3": {
+      "id": 3,
+      "equipName": "锈铁短棍",
+      "equipNote": "攻击力+2。",
+      "equipPrice": 40,
+      "equipLevel": 1,
+      "equipType": 10,
+      "equipIcon": "Equip3.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 2
+      },
+      "equipLabel": [
+        6
+      ],
+      "equipStateId": 0
+    },
+    "4": {
+      "id": 4,
+      "equipName": "佣兵双剑",
+      "equipNote": "攻击力+4。\n速度+1。",
+      "equipPrice": 160,
+      "equipLevel": 1,
+      "equipType": 10,
+      "equipIcon": "Equip4.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 4,
+        "SPD": 1
+      },
+      "equipLabel": [
+        4
+      ],
+      "equipStateId": 0
+    },
+    "5": {
+      "id": 5,
+      "equipName": "制式铁剑",
+      "equipNote": "攻击力+5。",
+      "equipPrice": 250,
+      "equipLevel": 1,
+      "equipType": 10,
+      "equipIcon": "Equip5.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 5
+      },
+      "equipLabel": [
+        0
+      ],
+      "equipStateId": 0
+    },
+    "6": {
+      "id": 6,
+      "equipName": "勇气之剑",
+      "equipNote": "攻击力+7。",
+      "equipPrice": 350,
+      "equipLevel": 1,
+      "equipType": 10,
+      "equipIcon": "Equip6.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 7
+      },
+      "equipLabel": [
+        3
+      ],
+      "equipStateId": 0
+    },
+    "7": {
+      "id": 7,
+      "equipName": "骑士阔剑",
+      "equipNote": "攻击力+8。\n防御力-2。",
+      "equipPrice": 350,
+      "equipLevel": 1,
+      "equipType": 10,
+      "equipIcon": "Equip7.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 8,
+        "DEF": -2
+      },
+      "equipLabel": [
+        5
+      ],
+      "equipStateId": 0
+    },
+    "8": {
+      "id": 8,
+      "equipName": "夜焰",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】【可转换】\n攻击力+24。\n最大生命值+1000。\n当你处于[color=ff33ff]【威压】[/color]状态时，你的攻击无视敌人5％防御力。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip8.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 24,
+        "MAXHP": 1000
+      },
+      "equipLabel": [
+        0
+      ],
+      "equipStateId": 0
+    },
+    "9": {
+      "id": 9,
+      "equipName": "赤红怒号",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】【可转换】\n攻击力+36。\n最大生命值+1500。\n当你处于[color=ff33ff]【威压】[/color]状态时，你的攻击无视敌人6％防御力。\n激活【血族】：获得12％攻击吸血。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip9.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 36,
+        "MAXHP": 1500
+      },
+      "equipLabel": [
+        0,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "10": {
+      "id": 10,
+      "equipName": "血色新月",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n攻击力+75。\n最大生命值+2500。\n激活【血族】：\n当你处于[color=ff33ff]【威压】[/color]状态时，获得以下效果：\n1.攻击力+20％；\n2.获得15％攻击吸血。",
+      "equipPrice": 17500,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip10.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 75,
+        "MAXHP": 2500
+      },
+      "equipLabel": [
+        0,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "11": {
+      "id": 11,
+      "equipName": "孽罪根除",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n攻击力+125。\n最大生命值+4000。\n激活【血族】：\n当你处于[color=ff33ff]【威压】[/color]状态时，获得以下效果：\n1.攻击力+30％；\n2.攻击力高于你的攻击力的敌人对你造成的伤害降低15％；\n3.你对攻击力低于你的攻击力的敌人造成的伤害提高25％。",
+      "equipPrice": 32000,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip11.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 125,
+        "MAXHP": 4000
+      },
+      "equipLabel": [
+        0,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "12": {
+      "id": 12,
+      "equipName": "杜兰达尔",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n攻击力+225。\n攻击力+15％。\n最大生命值+6000。\n激活【血族】：\n当你处于[color=ff33ff]【威压】[/color]状态时，获得以下效果：\n1.四维属性+20％；\n2.攻击力高于你的攻击力的敌人对你造成的伤害降低25％，你对其造成的伤害提高10％；\n3.你对攻击力低于你的攻击力的敌人造成的伤害提高25％，其对你造成的伤害降低10％。",
+      "equipPrice": 50000,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip12.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 225,
+        "ATKPER": 0.15,
+        "MAXHP": 6000
+      },
+      "equipLabel": [
+        0,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "13": {
+      "id": 13,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 0,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip13.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 495
+      },
+      "equipLabel": [
+        0
+      ],
+      "equipStateId": 0
+    },
+    "14": {
+      "id": 14,
+      "equipName": "作废",
+      "equipNote": "只有觉醒为【绯红执行者】时，这把武器才拥有效果。\n攻击力+575。\n[color=ff33ff]【威压】[/color]发动时，你的攻击无视敌人25％的物理抗性。\n激活【法典】：激活时，所有角色立刻恢复所有生命值。\n本张地图内，生命值低于25％的单位将立刻被斩杀。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip14.png",
+      "equipAss": {
+        "state": [
+          2
+        ]
+      },
+      "equipArr": {
+        "ATK": 575
+      },
+      "equipLabel": [
+        0
+      ],
+      "equipStateId": 0
+    },
+    "15": {
+      "id": 15,
+      "equipName": "黄昏",
+      "equipNote": "只有觉醒为[color=ff33ff]【绯红执行者】[/color]且精通时，这把武器才拥有效果。\n\n攻击力+495。\n攻击力+20％。\n最大生命值+25％。\n\n激活【血族】：\n当你处于[color=ff33ff]【威压】[/color]状态时，获得以下效果：\n1.四维属性+30％；\n2.敌人对你造成的伤害降低15％，你对其造成的伤害提高15％；\n3.你的[color=#ff8080]主动技能[/color]实际消费降低1点；\n4.你和类别为【神】的敌人交战时，攻击伤害提高25％。\n\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip15.png",
+      "equipAss": {
+        "state": [
+          2
+        ],
+        "talent": [
+          11
+        ]
+      },
+      "equipArr": {
+        "ATK": 495,
+        "ATKPER": 0.2,
+        "MAXHPPER": 0.25
+      },
+      "equipLabel": [
+        0,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "16": {
+      "id": 16,
+      "equipName": "恨火/悲怮",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】【可转换】\n攻击力+24。\n当你处于[color=ffcc66]【复仇】[/color]状态时，速度+4％。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip16.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "ATK": 24
+      },
+      "equipLabel": [
+        4
+      ],
+      "equipStateId": 0
+    },
+    "17": {
+      "id": 17,
+      "equipName": "断音/灭韵",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】【可转换】\n攻击力+36。\n当你处于[color=ffcc66]【复仇】[/color]状态时，速度+6％。\n激活【血族】：你受到的普通攻击伤害减少6％。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip17.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "ATK": 36
+      },
+      "equipLabel": [
+        4,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "18": {
+      "id": 18,
+      "equipName": "渎神/罚罪",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n攻击力+85。\n激活【血族】：\n当你处于[color=ffcc66]【复仇】[/color]状态时，获得以下效果：\n1.速度+10％；\n2.攻击力+15％；\n3.你受到的普通攻击伤害减少8％。",
+      "equipPrice": 17500,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip18.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "ATK": 85
+      },
+      "equipLabel": [
+        4,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "19": {
+      "id": 19,
+      "equipName": "公理/悖论",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n攻击力+140。\n激活【血族】：\n当你处于[color=ffcc66]【复仇】[/color]状态时，获得以下效果：\n1.速度+13％；\n2.攻击力+22％；\n3.你受到的普通攻击伤害减少10％；\n4.战斗回合阶段，你普通攻击造成的伤害和效果额外结算一次，但攻击伤害降低45％。",
+      "equipPrice": 32000,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip19.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "ATK": 140
+      },
+      "equipLabel": [
+        4,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "20": {
+      "id": 20,
+      "equipName": "赫伦汀/纳格林",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n攻击力+250。\n攻击力+10％。\n速度+10％。\n激活【血族】：\n当你处于[color=ffcc66]【复仇】[/color]状态时，获得以下效果：\n1.四维属性+20％；\n2.你受到的普通攻击伤害减少12％；\n3.战斗回合阶段，你普通攻击造成的伤害和效果额外结算一次，但攻击伤害降低35％。",
+      "equipPrice": 50000,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip20.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "ATK": 250,
+        "ATKPER": 0.1,
+        "SPDPER": 0.1
+      },
+      "equipLabel": [
+        4,
+        9
+      ],
+      "equipStateId": 57
+    },
+    "21": {
+      "id": 21,
+      "equipName": "作废",
+      "equipNote": "攻击力+455。\n最大生命值+10%。\n[color=ffcc66]【复仇】[/color]发动时，你会直接斩杀生命值低于10％的敌人。",
+      "equipPrice": 0,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip21.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "ATK": 455,
+        "MAXHPPER": 0.1
+      },
+      "equipLabel": [
+        4,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "22": {
+      "id": 22,
+      "equipName": "作废",
+      "equipNote": "只有觉醒为【绯红歼灭者】时，这把武器才拥有效果。\n攻击力+500。\n最大生命值+20%。\n激活【血族】：你每缺损1％生命值，提高0.4％攻击力。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip22.png",
+      "equipAss": {
+        "talent": [
+          24
+        ]
+      },
+      "equipArr": {
+        "ATK": 500,
+        "MAXHPPER": 0.2
+      },
+      "equipLabel": [
+        4
+      ],
+      "equipStateId": 0
+    },
+    "23": {
+      "id": 23,
+      "equipName": "创生/毁灭",
+      "equipNote": "只有觉醒为[color=ffcc66]【绯红歼灭者】[/color]且精通时，这把武器才拥有效果。\n\n攻击力+495。\n攻击力+15％。\n速度+15％。\n\n激活【血族】：\n当你处于[color=ffcc66]【复仇】[/color]状态时，获得以下效果：\n1.四维属性+30％；\n2.你受到的普通攻击伤害减少15％；\n3.战斗回合阶段，你普通攻击造成的伤害和效果额外结算一次，但攻击伤害降低28％；\n4.战斗回合阶段，你会直接斩杀生命值低于10％的敌人。\n\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip23.png",
+      "equipAss": {
+        "state": [
+          3
+        ],
+        "talent": [
+          24
+        ]
+      },
+      "equipArr": {
+        "ATK": 495,
+        "ATKPER": 0.15,
+        "SPDPER": 0.15
+      },
+      "equipLabel": [
+        4,
+        9
+      ],
+      "equipStateId": 58
+    },
+    "24": {
+      "id": 24,
+      "equipName": "帝陨",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】【可转换】\n攻击力+24。\n当你处于[color=ff0000]【真红】[/color]状态时，你的物理伤害提高6％。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip24.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATK": 24
+      },
+      "equipLabel": [
+        1
+      ],
+      "equipStateId": 0
+    },
+    "25": {
+      "id": 25,
+      "equipName": "暴君",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】【可转换】\n攻击力+36。\n当你处于[color=ff0000]【真红】[/color]状态时，你的物理伤害提高8％。\n激活【血族】：你的技能伤害提高10％。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip25.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATK": 36
+      },
+      "equipLabel": [
+        1,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "26": {
+      "id": 26,
+      "equipName": "死神低语",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+82。\n激活【血族】：\n当你处于[color=ff0000]【真红】[/color]状态时，获得以下效果：\n1.攻击力+20％；\n2.你的物理伤害提高15％；\n3.你的技能伤害提高15％。",
+      "equipPrice": 17500,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip26.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATK": 82
+      },
+      "equipLabel": [
+        1,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "27": {
+      "id": 27,
+      "equipName": "血腥创痕",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+136。\n你的技能伤害提高15％。\n激活【血族】：\n当你处于[color=ff0000]【真红】[/color]状态时，获得以下效果：\n1.攻击力+30％；\n2.你的物理伤害提高20％。\n3.你的物理穿透提高7％。",
+      "equipPrice": 32000,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip27.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATK": 136,
+        "SKDAMRAT": 15
+      },
+      "equipLabel": [
+        1,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "28": {
+      "id": 28,
+      "equipName": "阿佐特",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+235。\n攻击力+15％。\n你的技能伤害提高20％。\n激活【血族】：\n当你处于[color=ff0000]【真红】[/color]状态时，获得以下效果：\n1.四维属性+20％；\n2.你的物理伤害提高25％；\n3.你的物理穿透提高8％。",
+      "equipPrice": 50000,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip28.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATK": 235,
+        "ATKPER": 0.15,
+        "SKDAMRAT": 20
+      },
+      "equipLabel": [
+        1,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "29": {
+      "id": 29,
+      "equipName": "作废",
+      "equipNote": "攻击力+455。\n你的技能伤害提高16％。\n[color=ff0000]【真红】[/color]发动时，你的攻击永远视为破甲，同时攻击造成的伤害提高15％。",
+      "equipPrice": 0,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip29.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATK": 455,
+        "SKDAMRAT": 16
+      },
+      "equipLabel": [
+        1
+      ],
+      "equipStateId": 0
+    },
+    "30": {
+      "id": 30,
+      "equipName": "作废",
+      "equipNote": "只有觉醒为【绯红猎杀者】时，这把武器才拥有效果。\n攻击力+500。\n你的技能伤害提高24％。\n你对自己造成伤害时，获得1层【欺瞒】效果，每层【欺瞒】效果使你攻击力提高5％，上限4层。\n当你具有4层【欺瞒】时战斗，驱散全部，为你回复相当于500％攻击力的生命值。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip30.png",
+      "equipAss": {
+        "state": [
+          59
+        ],
+        "talent": [
+          37
+        ]
+      },
+      "equipArr": {
+        "ATK": 500,
+        "SKDAMRAT": 24
+      },
+      "equipLabel": [
+        1
+      ],
+      "equipStateId": 59
+    },
+    "31": {
+      "id": 31,
+      "equipName": "湮灭",
+      "equipNote": "只有觉醒为[color=ff0000]【绯红猎杀者】[/color]且精通时，这把武器才拥有效果。\n\n攻击力+495。\n攻击力+20％。\n你的技能伤害提高25％。\n你对自己造成的伤害降低35％。\n\n激活【血族】：\n当你处于[color=ff0000]【真红】[/color]状态时，获得以下效果：\n1.四维属性+30％；\n2.你的物理伤害提高30％；\n3.你的物理穿透提高10％；\n4.你释放地图技能对敌人造成伤害时，若也对自己造成伤害，则会对你周围一格范围内的敌人造成100％该伤害；若未对自己造成伤害，则该技能伤害提高25％。\n\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip31.png",
+      "equipAss": {
+        "state": [
+          4
+        ],
+        "talent": [
+          37
+        ]
+      },
+      "equipArr": {
+        "ATK": 495,
+        "ATKPER": 0.2,
+        "SKDAMRAT": 25
+      },
+      "equipLabel": [
+        1,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "32": {
+      "id": 32,
+      "equipName": "微光月影",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】【可转换】\n攻击力+26。\n当你处于[color=1e90ff]【充盈】[/color]状态时，你的攻击附带4％攻击力的魔法伤害。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip32.png",
+      "equipAss": {
+        "state": [
+          6
+        ]
+      },
+      "equipArr": {
+        "ATK": 24
+      },
+      "equipLabel": [
+        3
+      ],
+      "equipStateId": 0
+    },
+    "33": {
+      "id": 33,
+      "equipName": "黑夜魔刃",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】【可转换】\n攻击力+39。\n当你处于[color=1e90ff]【充盈】[/color]状态时，你的攻击附带6％攻击力的魔法伤害。\n激活【血族】：你的攻击再额外附带5％攻击力的魔法伤害。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip33.png",
+      "equipAss": {
+        "state": [
+          6
+        ]
+      },
+      "equipArr": {
+        "ATK": 39
+      },
+      "equipLabel": [
+        3,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "34": {
+      "id": 34,
+      "equipName": "暗黑裂断",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+75。\n激活【血族】：\n当你处于[color=1e90ff]【充盈】[/color]状态时，获得以下状态：\n1.攻击力+20％；\n2.你的攻击和追击额外附带5.5％攻击力的魔法伤害。",
+      "equipPrice": 17500,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip34.png",
+      "equipAss": {
+        "state": [
+          6
+        ]
+      },
+      "equipArr": {
+        "ATK": 75
+      },
+      "equipLabel": [
+        3,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "35": {
+      "id": 35,
+      "equipName": "真理魔剑",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+135。\n激活【血族】：\n当你处于[color=1e90ff]【充盈】[/color]状态时，获得以下状态：\n1.攻击力+30％；\n2.你的攻击和追击额外附带7％攻击力的魔法伤害；\n3.战斗回合阶段，你第一次行动的攻击和追击附带1点法力值损毁。",
+      "equipPrice": 32000,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip35.png",
+      "equipAss": {
+        "state": [
+          6
+        ]
+      },
+      "equipArr": {
+        "ATK": 135
+      },
+      "equipLabel": [
+        3,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "36": {
+      "id": 36,
+      "equipName": "格拉默",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+225。\n攻击力+15％。\n激活【血族】：\n当你处于[color=1e90ff]【充盈】[/color]状态时，获得以下状态：\n1.四维属性+20％；\n2.你的攻击和追击额外附带8％攻击力的魔法伤害；\n3.战斗回合阶段，你第一次行动的攻击和追击附带1点法力值损毁。",
+      "equipPrice": 50000,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip36.png",
+      "equipAss": {
+        "state": [
+          6
+        ]
+      },
+      "equipArr": {
+        "ATK": 225,
+        "ATKPER": 0.15
+      },
+      "equipLabel": [
+        3,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "37": {
+      "id": 37,
+      "equipName": "作废",
+      "equipNote": "攻击力+455。\n你的攻击附带8％攻击力的魔法伤害。\n你的追击会附带1点法力值焚毁。\n如果目标法力值为0，则追击的伤害提高25％。",
+      "equipPrice": 0,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip37.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 455,
+        "ATKMAGDAM": 8
+      },
+      "equipLabel": [
+        3
+      ],
+      "equipStateId": 0
+    },
+    "38": {
+      "id": 38,
+      "equipName": "Q.E.D.",
+      "equipNote": "只有觉醒为[color=1e90ff]【绯红破禁者】[/color]且精通时，这把武器才拥有效果。\n\n攻击力+495。\n攻击力+20％。\n\n激活【血族】：\n当你处于[color=1e90ff]【充盈】[/color]状态时，获得以下状态：\n1.四维属性+30％；\n2.你的攻击和追击额外附带10％攻击力的魔法伤害；\n3.战斗回合阶段，你第一次行动的攻击和追击附带1点法力值损毁；\n4.你造成的伤害提高25％。\n\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip38.png",
+      "equipAss": {
+        "state": [
+          6
+        ],
+        "talent": [
+          72
+        ]
+      },
+      "equipArr": {
+        "ATK": 495,
+        "ATKPER": 0.2
+      },
+      "equipLabel": [
+        3,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "39": {
+      "id": 39,
+      "equipName": "作废",
+      "equipNote": "只有觉醒为【绯红破禁者】时，这把武器才拥有效果。\n攻击力+500。\n你的攻击附带12％攻击力的魔法伤害。\n如果你的法力值为满，你的追击伤害视为真实伤害。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip39.png",
+      "equipAss": {
+        "talent": [
+          72
+        ]
+      },
+      "equipArr": {
+        "ATK": 500,
+        "ATKMAGDAM": 12
+      },
+      "equipLabel": [
+        3
+      ],
+      "equipStateId": 0
+    },
+    "40": {
+      "id": 40,
+      "equipName": "四元理论",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】【可转换】\n攻击力+28。\n当你处于[color=6495ed]【协奏】[/color]状态时，你获得4％魔法穿透。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip40.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "ATK": 28
+      },
+      "equipLabel": [
+        6
+      ],
+      "equipStateId": 0
+    },
+    "41": {
+      "id": 41,
+      "equipName": "未终之愿",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】【可转换】\n攻击力+42。\n当你处于[color=6495ed]【协奏】[/color]状态时，你获得5％魔法穿透。\n激活【血族】：你的技能命中敌人时，附加1点法力值损毁。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip41.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "ATK": 42
+      },
+      "equipLabel": [
+        6,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "42": {
+      "id": 42,
+      "equipName": "北极星",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+85。\n激活【血族】：\n当你处于[color=6495ed]【协奏】[/color]状态时，获得以下效果：\n1.攻击力+24％；\n2.你获得10％魔法穿透。",
+      "equipPrice": 17500,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip42.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "ATK": 85
+      },
+      "equipLabel": [
+        6,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "43": {
+      "id": 43,
+      "equipName": "银河天光",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+140。\n你获得7％魔法穿透。\n激活【血族】：\n当你处于[color=6495ed]【协奏】[/color]状态时，获得以下效果：\n1.攻击力+32％；\n2.你释放的[color=#ff80c0]地图技能[/color]在命中敌人后，对其周围一格的敌人造成50％攻击力的魔法伤害。",
+      "equipPrice": 32000,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip43.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "ATK": 140,
+        "MAGRESBRK": 0.07
+      },
+      "equipLabel": [
+        6,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "44": {
+      "id": 44,
+      "equipName": "西格纳斯",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+250。\n攻击力+18％。\n你获得8％魔法穿透。\n激活【血族】：\n当你处于[color=6495ed]【协奏】[/color]状态时，获得以下效果：\n1.四维属性+20％；\n2.你释放的[color=#ff80c0]地图技能[/color]在命中敌人后，对其周围一格的敌人造成67％攻击力的魔法伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip44.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "ATK": 250,
+        "ATKPER": 0.18,
+        "MAGRESBRK": 0.08
+      },
+      "equipLabel": [
+        6,
+        9
+      ],
+      "equipStateId": 60
+    },
+    "45": {
+      "id": 45,
+      "equipName": "作废",
+      "equipNote": "攻击力+455。\n你无视敌人10％魔法抗性。\n你释放技能时，会为自己附加1层【天琴】效果。\n当你具有7层【天琴】效果时，为你恢复14％最大生命值，获得1层【天穹】效果，然后驱散所有的【天琴】效果。\n每层【天穹】效果让你的技能额外无视敌人4％魔法抗性。",
+      "equipPrice": 0,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip45.png",
+      "equipAss": {
+        "state": [
+          61,
+          62
+        ]
+      },
+      "equipArr": {
+        "ATK": 455,
+        "MAGRESBRK": 0.1
+      },
+      "equipLabel": [
+        6
+      ],
+      "equipStateId": 61
+    },
+    "46": {
+      "id": 46,
+      "equipName": "作废",
+      "equipNote": "只有觉醒为【绯红魔术师】时，这把武器才拥有效果。\n攻击力+500。\n你无视敌人15％魔法抗性。\n你的所有技能命中敌人时，若其没有【尘埃】状态，为其附加【尘埃】。若其拥有【尘埃】，则驱散之，该次技能的伤害提高100％，且会回复你等同于伤害的生命值。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip46.png",
+      "equipAss": {
+        "state": [
+          63
+        ],
+        "talent": [
+          59
+        ]
+      },
+      "equipArr": {
+        "ATK": 500,
+        "MAGRESBRK": 0.15
+      },
+      "equipLabel": [
+        6
+      ],
+      "equipStateId": 0
+    },
+    "47": {
+      "id": 47,
+      "equipName": "奇点",
+      "equipNote": "只有觉醒为[color=6495ed]【绯红魔术师】[/color]且精通时，这把武器才拥有效果。\n\n攻击力+495。\n攻击力+24％。\n你获得10％魔法穿透。\n\n激活【血族】：\n当你处于[color=6495ed]【协奏】[/color]状态时，获得以下效果：\n1.四维属性+30％；\n2.你释放的[color=#ff80c0]地图技能[/color]在命中敌人后，对其周围一格的敌人造成75％攻击力的魔法伤害；\n3.你释放的[color=#ff80c0]地图技能[/color]在命中敌人后，为自己附加1层【逆以太】状态；\n4.当你具有24层【逆以太】状态时，你下一次[color=#ff80c0]地图技能[/color]在命中敌人后，还会引爆该敌人，引发一次范围为3格的奇点爆炸，造成240％攻击力的魔法伤害。\n伤害由内向外递减，每远离中心一格伤害降低25％。\n而后，驱散所有的【逆以太】状态。\n\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip47.png",
+      "equipAss": {
+        "state": [
+          5,
+          64
+        ],
+        "talent": [
+          59
+        ]
+      },
+      "equipArr": {
+        "ATK": 495,
+        "ATKPER": 0.24,
+        "MAGRESBRK": 0.1
+      },
+      "equipLabel": [
+        6,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "48": {
+      "id": 48,
+      "equipName": "失心重剑",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】【可转换】\n攻击力+28。\n当你处于[color=7b68ff]【夜影】[/color]状态时，你的护盾值提高8％。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip48.png",
+      "equipAss": {
+        "state": [
+          7
+        ]
+      },
+      "equipArr": {
+        "ATK": 28
+      },
+      "equipLabel": [
+        5
+      ],
+      "equipStateId": 0
+    },
+    "49": {
+      "id": 49,
+      "equipName": "亵渎",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】【可转换】\n攻击力+42。\n当你处于[color=7b68ff]【夜影】[/color]状态时，你的护盾值提高10％。\n激活【血族】：你每次行动后，都会对所有敌人造成额外1.5％护盾值的魔法伤害。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip49.png",
+      "equipAss": {
+        "state": [
+          7
+        ]
+      },
+      "equipArr": {
+        "ATK": 42
+      },
+      "equipLabel": [
+        5,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "50": {
+      "id": 50,
+      "equipName": "残夜灾星",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+85。\n激活【血族】：\n当你处于[color=7b68ff]【夜影】[/color]状态时，获得以下效果：\n1.攻击力+20％；\n2.护盾+15％；\n3.你每次行动后，都会对所有敌人造成额外2％护盾值的魔法伤害。",
+      "equipPrice": 17500,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip50.png",
+      "equipAss": {
+        "state": [
+          7
+        ]
+      },
+      "equipArr": {
+        "ATK": 85
+      },
+      "equipLabel": [
+        5,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "51": {
+      "id": 51,
+      "equipName": "生于哀伤",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+140。\n护盾+10％。\n激活【血族】：\n当你处于[color=7b68ff]【夜影】[/color]状态时，获得以下效果：\n1.攻击力+30％；\n2.你的地图伤害提高20％；\n3.你每次行动后，都会对所有敌人造成额外2.5％护盾值的魔法伤害。",
+      "equipPrice": 32000,
+      "equipLevel": 3,
+      "equipType": 10,
+      "equipIcon": "Equip51.png",
+      "equipAss": {
+        "state": [
+          7
+        ]
+      },
+      "equipArr": {
+        "ATK": 140,
+        "MDEFPER": 0.1
+      },
+      "equipLabel": [
+        5,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "52": {
+      "id": 52,
+      "equipName": "卡拉德波加",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+250。\n护盾+300。\n攻击力+18％。\n护盾+15％。\n激活【血族】：\n当你处于[color=7b68ff]【夜影】[/color]状态时，获得以下效果：\n1.四维属性+20％；\n2.你的地图伤害提高25％；\n3.你每次行动后，都会对所有敌人造成额外4％护盾值的魔法伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip52.png",
+      "equipAss": {
+        "state": [
+          7
+        ]
+      },
+      "equipArr": {
+        "ATK": 250,
+        "MDEF": 300,
+        "ATKPER": 0.18,
+        "MDEFPER": 0.15
+      },
+      "equipLabel": [
+        5,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "53": {
+      "id": 53,
+      "equipName": "作废",
+      "equipNote": "攻击力+455。\n你的护盾值提高17％。\n你的基础攻击的40％转化为护盾。",
+      "equipPrice": 0,
+      "equipLevel": 4,
+      "equipType": 10,
+      "equipIcon": "Equip53.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 455,
+        "MDEFPER": 0.17
+      },
+      "equipLabel": [
+        5
+      ],
+      "equipStateId": 0
+    },
+    "54": {
+      "id": 54,
+      "equipName": "作废",
+      "equipNote": "只有觉醒为【绯红反抗者】时，这把武器才拥有效果。\n攻击力+500。\n你的护盾值提高25％。\n[color=7b68ff]【夜影】[/color]解除时，你恢复相当于你护盾值100％的生命值。\n该恢复效果会被护盾效果提高强化。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip54.png",
+      "equipAss": {
+        "state": [
+          7
+        ],
+        "talent": [
+          85
+        ]
+      },
+      "equipArr": {
+        "ATK": 500,
+        "MDEFPER": 0.25
+      },
+      "equipLabel": [
+        5
+      ],
+      "equipStateId": 0
+    },
+    "55": {
+      "id": 55,
+      "equipName": "永劫",
+      "equipNote": "只有觉醒为[color=7b68ff]【绯红反抗者】[/color]且精通时，这把武器才拥有效果。\n\n攻击力+495。\n护盾+600。\n攻击力+24％。\n护盾+20％。\n\n激活【血族】：\n当你处于[color=7b68ff]【夜影】[/color]状态时，获得以下效果：\n1.四维属性+30％；\n2.你的地图伤害提高30％；\n3.你每次行动后，都会对所有敌人造成额外6％护盾值的魔法伤害；\n4.你的护盾效果会以10％的比例增加至你的受到伤害降低上，最多增加25％。\n\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip55.png",
+      "equipAss": {
+        "state": [
+          7
+        ],
+        "talent": [
+          85
+        ]
+      },
+      "equipArr": {
+        "ATK": 495,
+        "MDEF": 600,
+        "ATKPER": 0.24,
+        "MDEFPER": 0.2
+      },
+      "equipLabel": [
+        5,
+        9
+      ],
+      "equipStateId": 0
+    },
+    "56": {
+      "id": 56,
+      "equipName": "破碎护石",
+      "equipNote": "攻击力+2。\n防御力+2。",
+      "equipPrice": 100,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip56.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 2,
+        "DEF": 2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "57": {
+      "id": 57,
+      "equipName": "黄铜项链",
+      "equipNote": "护盾+15。",
+      "equipPrice": 100,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip57.png",
+      "equipAss": {},
+      "equipArr": {
+        "MDEF": 15
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "58": {
+      "id": 58,
+      "equipName": "生铁护戒",
+      "equipNote": "魔法抗性+4％。",
+      "equipPrice": 40,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip58.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAGDAMRES": 4
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "59": {
+      "id": 59,
+      "equipName": "麻布鞋",
+      "equipNote": "速度+2。\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 130,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip59.png",
+      "equipAss": {},
+      "equipArr": {
+        "SPD": 2
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "60": {
+      "id": 60,
+      "equipName": "未琢璞玉",
+      "equipNote": "物理抗性+2％。",
+      "equipPrice": 40,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip60.png",
+      "equipAss": {},
+      "equipArr": {
+        "PHYDAMRES": 2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "61": {
+      "id": 61,
+      "equipName": "血之碎牙",
+      "equipNote": "你的物理伤害+2％。",
+      "equipPrice": 45,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip61.png",
+      "equipAss": {},
+      "equipArr": {
+        "PHYDAMRAT": 2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "62": {
+      "id": 62,
+      "equipName": "平凡契约",
+      "equipNote": "[color=ff00ff]【不可向上合成】[/color]\n如果你装备了5件稀有度为[color=#ffffff]普通[/color]的装备，\n则获得攻击力+8，防御力+6，护盾+25，速度+3。",
+      "equipPrice": 500,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip62.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 8,
+        "DEF": 6,
+        "MDEF": 25,
+        "SPD": 3
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "63": {
+      "id": 63,
+      "equipName": "残破锁钥",
+      "equipNote": "战役开始时，你获得1把黄钥匙。\n[color=#80ffff](钥匙盒类装备同时只能装备一件)[/color]",
+      "equipPrice": 60,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip63.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        11
+      ],
+      "equipStateId": 0
+    },
+    "64": {
+      "id": 64,
+      "equipName": "血晶粉末",
+      "equipNote": "血瓶效果提高5％。",
+      "equipPrice": 60,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip64.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.05
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "65": {
+      "id": 65,
+      "equipName": "破碎魔珠",
+      "equipNote": "你的最大法力值+2。\n你的法力值归零之后，为你补充4点法力值。\n(该回复效果每场战役只会触发1次。)",
+      "equipPrice": 65,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip65.png",
+      "equipAss": {
+        "state": [
+          65
+        ]
+      },
+      "equipArr": {
+        "MAXSP": 2
+      },
+      "equipLabel": [],
+      "equipStateId": 65
+    },
+    "66": {
+      "id": 66,
+      "equipName": "硬质护符",
+      "equipNote": "攻击力+8。\n防御力+3。",
+      "equipPrice": 1000,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip66.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 8,
+        "DEF": 3
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "67": {
+      "id": 67,
+      "equipName": "无名项链",
+      "equipNote": "护盾+30。\n魔法抗性+10％。",
+      "equipPrice": 800,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip67.png",
+      "equipAss": {},
+      "equipArr": {
+        "MDEF": 30,
+        "MAGDAMRES": 10
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "68": {
+      "id": 68,
+      "equipName": "钢铁护戒",
+      "equipNote": "防御力+10。\n物理抗性+3.5％。",
+      "equipPrice": 900,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip68.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEF": 10,
+        "PHYDAMRES": 3.5
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "69": {
+      "id": 69,
+      "equipName": "轻灵便鞋",
+      "equipNote": "速度+6。\n速度+8％。\n你在先攻阶段会额外以100％攻击力攻击敌人两次。\n\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 1400,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip69.png",
+      "equipAss": {},
+      "equipArr": {
+        "SPD": 6,
+        "SPDPER": 0.08
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "70": {
+      "id": 70,
+      "equipName": "嗜血魔石",
+      "equipNote": "攻击力+4。\n攻击吸血+5％。",
+      "equipPrice": 600,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip70.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 4,
+        "ATKVAM": 0.05
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "71": {
+      "id": 71,
+      "equipName": "以太魔石",
+      "equipNote": "护盾+21。\n魔法伤害+8％。",
+      "equipPrice": 620,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip71.png",
+      "equipAss": {},
+      "equipArr": {
+        "MDEF": 21,
+        "MAGDAMRAT": 8
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "72": {
+      "id": 72,
+      "equipName": "暴乱刻印",
+      "equipNote": "攻击力+4。\n物理伤害+5％。",
+      "equipPrice": 600,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip72.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 4,
+        "PHYDAMRAT": 5
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "73": {
+      "id": 73,
+      "equipName": "龙血晶体",
+      "equipNote": "攻击力+4。\n你造成的物理和魔法伤害+3％。",
+      "equipPrice": 700,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip73.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 4,
+        "MAGDAMRAT": 3,
+        "PHYDAMRAT": 3
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "74": {
+      "id": 74,
+      "equipName": "心晶残液",
+      "equipNote": "防御力+4。\n你的物理抗性和魔法抗性+3％。\n血瓶效果提高5％。",
+      "equipPrice": 700,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip74.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEF": 4,
+        "PHYDAMRES": 3,
+        "MAGDAMRES": 3,
+        "HPGETRAT": 0.05
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "75": {
+      "id": 75,
+      "equipName": "古旧锁钥",
+      "equipNote": "战役开始时，你获得3把黄钥匙。\n[color=#80ffff](钥匙盒类装备同时只能装备一件)[/color]",
+      "equipPrice": 410,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip75.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        11
+      ],
+      "equipStateId": 0
+    },
+    "76": {
+      "id": 76,
+      "equipName": "血晶吊坠",
+      "equipNote": "战役开始时，如果你使用补给品，为你的血池填充75％最大生命值。",
+      "equipPrice": 400,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip76.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "77": {
+      "id": 77,
+      "equipName": "魔珠吊坠",
+      "equipNote": "你的最大法力值+4。\n你的法力值归零之后，为你补充8点法力值。\n(该回复效果每场战役只会触发1次。)",
+      "equipPrice": 415,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip77.png",
+      "equipAss": {
+        "state": [
+          66
+        ]
+      },
+      "equipArr": {
+        "MAXSP": 4
+      },
+      "equipLabel": [],
+      "equipStateId": 66
+    },
+    "78": {
+      "id": 78,
+      "equipName": "斗争契约",
+      "equipNote": "[color=ff00ff]【不可向上合成】[/color]\n如果你装备了5件稀有度为[color=#0080ff]优良[/color]的装备，则获得以下效果：\n攻击力+10，防御力+10，护盾+30，速度+8。\n攻击力+6％，防御力+6％，护盾+6％。",
+      "equipPrice": 2500,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip78.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 10,
+        "DEF": 10,
+        "MDEF": 30,
+        "SPD": 8,
+        "ATKPER": 0.06,
+        "DEFPER": 0.06,
+        "MDEFPER": 0.06
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "79": {
+      "id": 79,
+      "equipName": "晦明阵眼石·阴",
+      "equipNote": "攻击力+20。",
+      "equipPrice": 2750,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip79.png",
+      "equipAss": {
+        "equip": [
+          80
+        ]
+      },
+      "equipArr": {
+        "ATK": 20
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "80": {
+      "id": 80,
+      "equipName": "晦明阵眼石·阳",
+      "equipNote": "防御力+15。\n护盾+60。",
+      "equipPrice": 2750,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip80.png",
+      "equipAss": {
+        "equip": [
+          79
+        ]
+      },
+      "equipArr": {
+        "DEF": 15,
+        "MDEF": 60
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "81": {
+      "id": 81,
+      "equipName": "吸血鬼乳牙",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n攻击力+25。\n攻击吸血+10％。\n激活【血族】：当你处于[color=ff33ff]【威压】[/color]状态时，你的攻击伤害+14％。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip81.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 25,
+        "ATKVAM": 0.1
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "82": {
+      "id": 82,
+      "equipName": "使魔·伊壁鸠鲁",
+      "equipNote": "你从血瓶中获得的生命值减少20％。\n你从技能中回复的生命值提高150％。",
+      "equipPrice": 4500,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip82.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": -0.2,
+        "SKHEAL": 1.5
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "83": {
+      "id": 83,
+      "equipName": "赫尔墨斯之靴",
+      "equipNote": "速度+18。\n速度+25％。\n你在先攻阶段会额外以100％攻击力攻击敌人两次。\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 7500,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip83.png",
+      "equipAss": {},
+      "equipArr": {
+        "SPD": 18,
+        "SPDPER": 0.25
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "84": {
+      "id": 84,
+      "equipName": "四液补药",
+      "equipNote": "最大法力值+10。\n你每消耗2点法力值，就会恢复3％最大生命值。\n（一次性消耗不足2点法力值时，不激活该效果。）",
+      "equipPrice": 5000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip84.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXSP": 10
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "85": {
+      "id": 85,
+      "equipName": "月之坠饰",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n魔法抗性+25％。\n你免疫战斗中敌人对你造成的前两次普通攻击伤害。\n当你处于[color=6495ed]【协奏】[/color]状态时，获得以下效果：\n1.你造成的物理和魔法伤害+15％；\n2.当你装备的武器类型为【杖】时，所有敌人的攻击力降低10％。\n[color=#80ffff](挂坠类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip85.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "MAGDAMRES": 25
+      },
+      "equipLabel": [
+        14
+      ],
+      "equipStateId": 0
+    },
+    "86": {
+      "id": 86,
+      "equipName": "晨曦魔咒",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n你造成的追击伤害提高25％。\n你的每次攻击和追击附加额外6％攻击力的魔法伤害。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip86.png",
+      "equipAss": {},
+      "equipArr": {
+        "EXTATKRAT": 25
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "87": {
+      "id": 87,
+      "equipName": "嗜能护盾",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n防御力+15％。\n护盾+25％。\n所有敌人的速度降低16％。\n激活【血族】：你每次发动攻击后，若你攻击的敌人拥有护盾，将其清除，而后获得该值50％的临时护盾。\n（临时护盾可享受护盾效果加成，不参与其他和护盾值挂钩的计算）\n[color=#80ffff](魔盾类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip87.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.15,
+        "MDEFPER": 0.25
+      },
+      "equipLabel": [
+        9,
+        12
+      ],
+      "equipStateId": 0
+    },
+    "88": {
+      "id": 88,
+      "equipName": "钢之心",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n防御力+15。\n防御力+18％。\n当你处于[color=ffcc66]【复仇】[/color]状态时，攻击力+15，物理抗性+15％。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip88.png",
+      "equipAss": {
+        "state": [
+          3
+        ]
+      },
+      "equipArr": {
+        "DEF": 15,
+        "DEFPER": 0.18
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "89": {
+      "id": 89,
+      "equipName": "神月镜盾",
+      "equipNote": "攻击力-5％。\n防御力+18％。\n物理抗性+10％。\n魔法抗性+15％。\n与你战斗的敌人每次出手攻击后会受到角色防御力6％的真实伤害。\n[color=#80ffff](魔盾类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip89.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": -0.05,
+        "DEFPER": 0.18,
+        "PHYDAMRES": 10,
+        "MAGDAMRES": 15
+      },
+      "equipLabel": [
+        12
+      ],
+      "equipStateId": 0
+    },
+    "90": {
+      "id": 90,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 0,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip90.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 1
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "91": {
+      "id": 91,
+      "equipName": "谢幕曲",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+11％。\n护盾+60。\n魔法伤害+16％。\n当你退出[color=6495ed]【协奏】[/color]状态时，恢复最大生命值0.5％的生命值。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip91.png",
+      "equipAss": {
+        "state": [
+          5
+        ]
+      },
+      "equipArr": {
+        "ATKPER": 0.11,
+        "MDEF": 60,
+        "MAGDAMRAT": 16
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "92": {
+      "id": 92,
+      "equipName": "纹石",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+12％。\n防御力+12。\n若你处于[color=ff0000]【真红】[/color]状态，你在战斗中的第7次行动后，对所有敌人造成1次200％攻击力的物理伤害。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip92.png",
+      "equipAss": {
+        "state": [
+          4
+        ]
+      },
+      "equipArr": {
+        "ATKPER": 0.12,
+        "DEF": 12
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "93": {
+      "id": 93,
+      "equipName": "血夜短刃",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+8％。\n激活【血族】：若你处于[color=1e90ff]【充盈】[/color]状态，你发动的非追击攻击会追击2次，每次追击造成10％攻击力的魔法伤害。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip93.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.08
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "94": {
+      "id": 94,
+      "equipName": "钥匙盒",
+      "equipNote": "[color=ff00ff]【不可向上合成】[/color]\n战役开始时，你获得3把黄钥匙和1把蓝钥匙。\n[color=#80ffff](钥匙盒类装备同时只能装备一件)[/color]",
+      "equipPrice": 1600,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip94.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        11
+      ],
+      "equipStateId": 0
+    },
+    "95": {
+      "id": 95,
+      "equipName": "热血魔戒",
+      "equipNote": "战役开始时，如果你使用补给品，为你的血池填充250％最大生命值。",
+      "equipPrice": 1600,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip95.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "96": {
+      "id": 96,
+      "equipName": "魔核之心",
+      "equipNote": "[color=ff00ff]【不可向上合成】[/color]\n你的最大法力值+6。\n你的法力值归零之后，为你补充8点法力值。\n（该效果每场战役最多触发3次。）",
+      "equipPrice": 2400,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip96.png",
+      "equipAss": {
+        "state": [
+          67
+        ]
+      },
+      "equipArr": {
+        "MAXSP": 6
+      },
+      "equipLabel": [],
+      "equipStateId": 67
+    },
+    "97": {
+      "id": 97,
+      "equipName": "真红之核",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n你的最大生命值+35％。\n你的最大法力值+4。\n战役开始时，为你的血池填充80％最大生命值。\n激活【血族】：当你处于[color=ff33ff]【威压】[/color]状态时，攻击力+10％，防御力+10％。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip97.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHPPER": 0.35,
+        "MAXSP": 4
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "98": {
+      "id": 98,
+      "equipName": "红月密卷",
+      "equipNote": "防御力+0.5％*等级。\n（最多提升7.5％，于15级时。）\n激活【血族】：额外获得攻击力+1.2％*等级。\n（最多提升18％，于15级时。）",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip98.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "99": {
+      "id": 99,
+      "equipName": "血族悬赏令",
+      "equipNote": "你和类别为【人类】的敌人交战时，攻击伤害提高20％。\n当你处于【幻梦无暇】模式下的战役时，获得以下效果：\n1.四维属性提高5%；\n2.你从战役中获得的金币+75%。",
+      "equipPrice": 5000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip99.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "100": {
+      "id": 100,
+      "equipName": "红血魔药",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】【可转换】\n血瓶效果提升10％。\n当你处于[color=ff33ff]【威压】[/color]状态时，你每具有1％生命值，就会提高0.22％攻击力。\n（最高提升16.5％，于75％生命值时。）\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip100.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.1
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "101": {
+      "id": 101,
+      "equipName": "红莲魔药",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】【可转换】\n血瓶效果提升10％。\n当你处于[color=ffcc66]【复仇】[/color]状态时，你每缺损1％生命值，就会提高0.3％攻击力。\n（最高提升22.5％，于25％生命值时。）\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip101.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.1
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "102": {
+      "id": 102,
+      "equipName": "赤影魔药",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】【可转换】\n血瓶效果提升10％。\n当你处于[color=ff0000]【真红】[/color]状态时，你对敌人造成的技能伤害提高33％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip102.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.1
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "103": {
+      "id": 103,
+      "equipName": "群星魔药",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】【可转换】\n血瓶效果提升10％。\n当你处于[color=6495ed]【协奏】[/color]状态时，\n你释放的地图技能对敌人造成伤害时，若该敌人不在你一格范围内，则该伤害提高25％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip103.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.1
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "104": {
+      "id": 104,
+      "equipName": "以太魔药",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】【可转换】\n血瓶效果提升10％。\n当你处于[color=1e90ff]【充盈】[/color]状态时，你造成的追击伤害提高50％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip104.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.1
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "105": {
+      "id": 105,
+      "equipName": "月影魔药",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】【可转换】\n血瓶效果提升10％。\n当你处于[color=7b68ff]【夜影】[/color]状态时，你的防御力提高10％，护盾效果提高50％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip105.png",
+      "equipAss": {},
+      "equipArr": {
+        "HPGETRAT": 0.1
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "106": {
+      "id": 106,
+      "equipName": "恶念护符",
+      "equipNote": "激活【血族】：攻击力+25％，防御力+15％。\n每场战役中，你每完成一次战斗，获得一层【囤积恶念】状态。\n【囤积恶念】：每层使你的攻击力提高5点。\n具有20层该状态时，你的攻击伤害提高10％。\n最多拥有20层该状态。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip106.png",
+      "equipAss": {
+        "state": [
+          68
+        ]
+      },
+      "equipArr": {},
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 68
+    },
+    "107": {
+      "id": 107,
+      "equipName": "滴泪之赎",
+      "equipNote": "攻击力+8％。\n防御力+25％。\n物理抗性+10％。\n魔法抗性+20％。\n与你战斗的敌人每次出手攻击后会受到角色防御力8％的真实伤害。\n每场战役中，你每完成一次战斗，获得一层【救赎仁善】状态。\n【救赎仁善】：每层使你的防御力提高5点。\n具有20层该状态时，你的物理抗性提高10％。\n最多拥有20层该状态。\n[color=#80ffff](魔盾类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip107.png",
+      "equipAss": {
+        "state": [
+          69
+        ]
+      },
+      "equipArr": {
+        "ATKPER": 0.08,
+        "DEFPER": 0.25,
+        "PHYDAMRES": 10,
+        "MAGDAMRES": 20
+      },
+      "equipLabel": [
+        12
+      ],
+      "equipStateId": 69
+    },
+    "108": {
+      "id": 108,
+      "equipName": "山铜固片",
+      "equipNote": "攻击力+20％。\n防御力+20％。\n你的护盾效果提升35％。\n你受到的伤害降低16％。\n战斗中，你受到敌人对你造成的前两次魔法伤害时，你免疫该伤害，并将50％该伤害返还给敌人。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip108.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.2,
+        "MDEFEFFECT": 0.35,
+        "ALLDAMRES": 16
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "109": {
+      "id": 109,
+      "equipName": "卢恩石板",
+      "equipNote": "最大生命值+10.5％。\n攻击力+10.5％。\n防御力+10.5％。\n护盾+10.5％。\n速度+10.5％。\n护盾效果+21％。\n物理伤害+10.5％。\n魔法伤害+10.5％。\n物理抗性+10.5％。\n魔法抗性+10.5％。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip109.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHPPER": 0.105,
+        "ATKPER": 0.105,
+        "DEFPER": 0.105,
+        "MDEFPER": 0.105,
+        "SPDPER": 0.105,
+        "MDEFEFFECT": 0.21,
+        "PHYDAMRAT": 10.5,
+        "MAGDAMRAT": 10.5,
+        "PHYDAMRES": 10.5,
+        "MAGDAMRES": 10.5
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "110": {
+      "id": 110,
+      "equipName": "祭献之颅",
+      "equipNote": "最大法力值+10。\n你的地图伤害降低33％。\n你从血瓶中获得的生命值减少30％。\n你从技能中回复的生命值提高175％。\n玩家每次与敌人[color=#8080ff]接触战斗[/color]后，额外恢复1点法力值。\n你每消耗2点法力值，就会恢复4％最大生命值。\n（一次性消耗不足2点法力值时，不激活该效果，也不进行累积。）",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip110.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAPDAMRAT": -33,
+        "MAXSP": 10,
+        "HPGETRAT": -0.3,
+        "SKHEAL": 1.75
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "111": {
+      "id": 111,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip111.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.2,
+        "ATKVAM": 0.15
+      },
+      "equipLabel": [
+        8
+      ],
+      "equipStateId": 0
+    },
+    "112": {
+      "id": 112,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip112.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.2,
+        "MAGDAMRES": 25
+      },
+      "equipLabel": [
+        8
+      ],
+      "equipStateId": 0
+    },
+    "113": {
+      "id": 113,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip113.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.2,
+        "PHYDAMRAT": 15
+      },
+      "equipLabel": [
+        8
+      ],
+      "equipStateId": 0
+    },
+    "114": {
+      "id": 114,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip114.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.2,
+        "SPDPER": 0.15
+      },
+      "equipLabel": [
+        8
+      ],
+      "equipStateId": 0
+    },
+    "115": {
+      "id": 115,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip115.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.25,
+        "DEFPER": 0.25
+      },
+      "equipLabel": [
+        8
+      ],
+      "equipStateId": 0
+    },
+    "116": {
+      "id": 116,
+      "equipName": "深渊曼德拉",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n攻击力+10％。\n防御力+20％。\n攻击吸血+15％。\n激活【血族】：当你处于[color=ff33ff]【威压】[/color]状态时，获得以下效果：\n1.你的攻击伤害提高20％;\n2.你的攻击无视敌人7％防御力。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip116.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.1,
+        "DEFPER": 0.2,
+        "ATKVAM": 0.15
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "117": {
+      "id": 117,
+      "equipName": "月见秘药",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+15％。\n防御力+20％。\n你的最大生命值+20％。\n你释放技能对自己造成伤害后，立刻回复100％该伤害的生命值。\n当你处于[color=ff0000]【真红】[/color]状态时，你受到的普通攻击伤害降低20％。\n激活【血族】：你对敌人和自己同时造成伤害时，对敌人的伤害提高30％。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip117.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.15,
+        "DEFPER": 0.2,
+        "MAXHPPER": 0.2
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "118": {
+      "id": 118,
+      "equipName": "晶中之眼",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+10％。\n防御力+20％。\n你造成的追击伤害提高40％。\n你的每次攻击和追击附加额外8％攻击力的魔法伤害。\n当你处于[color=1e90ff]【充盈】[/color]状态，且与敌人战斗时，若该敌人周围2格内没有其他敌人，该敌人受到的伤害提高40％。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip118.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.1,
+        "DEFPER": 0.2,
+        "EXTATKRAT": 40
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "119": {
+      "id": 119,
+      "equipName": "钴蓝恋歌",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n防御力+20％。\n魔法抗性+35％。\n你免疫战斗中敌人对你造成的前两次普通攻击伤害。\n当你处于[color=6495ed]【协奏】[/color]状态时，获得以下效果：\n1.你造成的伤害+20％;\n2.敌人的技能抗性降低5％;\n3.当你装备的武器类型为【杖】时，所有敌人的攻击力降低15％;\n[color=#80ffff](挂坠类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip119.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.2,
+        "MAGDAMRES": 35
+      },
+      "equipLabel": [
+        14
+      ],
+      "equipStateId": 0
+    },
+    "120": {
+      "id": 120,
+      "equipName": "无光之盾",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n防御力+10％。\n护盾+40％。\n所有敌人的速度降低21％。\n激活【血族】：\n1.战斗回合阶段，给敌我双方获得等同于80％玩家护盾值的临时护盾。\n2.你每次行动时，若敌人拥有护盾，将其清除，而后获得该值50％的临时护盾。\n（临时护盾可享受护盾效果加成，不参与其他和护盾值挂钩的计算）\n[color=#80ffff](魔盾类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip120.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.1,
+        "MDEFPER": 0.4
+      },
+      "equipLabel": [
+        9,
+        12
+      ],
+      "equipStateId": 0
+    },
+    "121": {
+      "id": 121,
+      "equipName": "血之契约",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+15％。\n防御力+15％。\n激活【血族】：\n1.若你处于[color=1e90ff]【充盈】[/color]状态，你发动的非追击攻击会追击2次，每次追击造成15％攻击力的魔法伤害。\n2.你每携带一个具有【血族】词条的装备，你的所有【追击】便会额外获得10％吸血效果。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip121.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.15,
+        "DEFPER": 0.15
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "122": {
+      "id": 122,
+      "equipName": "秘血之核",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n你的最大生命值+50％。\n你的最大法力值+6。\n战役开始时，为你的血池填充100％最大生命值。\n激活【血族】：当你处于[color=ff33ff]【威压】[/color]状态时，获得以下效果：\n1.攻击力+15％，防御力+15％，护盾+15％。\n2.你的攻击附带[你最大生命值*0.2％]点物理伤害。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip122.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHPPER": 0.5,
+        "MAXSP": 6
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "123": {
+      "id": 123,
+      "equipName": "狮心",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n攻击力+15％。\n防御力+30％。\n当你的3种支线标识状态[color=yellow]仅处于[/color][color=ffcc66]【复仇】[/color]状态时，获得以下效果：\n1.物理抗性+25％;\n2.战斗中，你第一次受到物理伤害后，会将该伤害的200％返还给对方。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip123.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.15,
+        "DEFPER": 0.3
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "124": {
+      "id": 124,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 8000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip124.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHPPER": -0.2,
+        "ENMITY": 0.2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "125": {
+      "id": 125,
+      "equipName": "原初宝玉",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+25％。\n防御力+20％。\n当你处于[color=6495ed]【协奏】[/color]状态时，魔法伤害+27％。\n当你进入或退出[color=6495ed]【协奏】[/color]状态时，恢复最大生命值0.5％的生命值。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip125.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.25,
+        "DEFPER": 0.2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "126": {
+      "id": 126,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 8000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip126.png",
+      "equipAss": {},
+      "equipArr": {
+        "STAMINA": 0.15
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "127": {
+      "id": 127,
+      "equipName": "暗影魔珠",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+20％。\n防御力+25％。\n护盾效果+60％。\n当你处于[color=#98fb98]【匿影】[/color]状态时，你的攻击力+20％，且每层[color=#98fb98]【匿影】[/color]状态都会使你的攻击力+10％。\n当你不处于[color=#98fb98]【匿影】[/color]状态时，你的护盾+20％。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip127.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.25,
+        "MDEFEFFECT": 0.6
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "128": {
+      "id": 128,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 15000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip128.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "129": {
+      "id": 129,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 8000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "130": {
+      "id": 130,
+      "equipName": "踏暗者",
+      "equipNote": "防御力-10％。\n护盾-25％。\n速度+50。\n速度+85％。\n你受到的地图伤害降低50％。\n战斗后，对周围两步的敌人造成50％攻击力的真实伤害。\n你每携带1件级别为史诗及以上的装备，该攻击的系数便提高18％。\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 21000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip130.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": -0.1,
+        "MDEFPER": -0.25,
+        "SPD": 50,
+        "SPDPER": 0.85,
+        "MAPDAMRES": 50
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "131": {
+      "id": 131,
+      "equipName": "逐光者",
+      "equipNote": "速度+35。\n速度+60％。\n战斗中，你的速度不会被降低。\n你在先攻阶段会额外以100％攻击力攻击敌人两次。\n你每携带1件级别为史诗及以上的装备，该攻击的系数便提高12％。\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 21000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip131.png",
+      "equipAss": {},
+      "equipArr": {
+        "SPD": 35,
+        "SPDPER": 0.6
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "132": {
+      "id": 132,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 8000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip132.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "133": {
+      "id": 133,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 8000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip133.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "134": {
+      "id": 134,
+      "equipName": "轮回邪咒",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+20％。\n防御力+20％。\n你造成的伤害提高15％。\n若你处于[color=ff0000]【真红】[/color]状态，你在战斗中的第7、14次行动后，对所有敌人造成1次240％攻击力的物理伤害。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip134.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.2,
+        "DEFPER": 0.2,
+        "ALLDAMRAT": 15
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "135": {
+      "id": 135,
+      "equipName": "恶浊纹章",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n攻击力+25％。\n防御力+20％。\n你为敌人施加负面状态时，为你恢复0.5％最大生命值。\n当你的3种支线标识状态[color=yellow]仅处于[/color][color=ffcc66]【复仇】[/color]状态时，物理伤害+27％。\n激活【血族】：你施加的负面状态效果提高30％。",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip135.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.25,
+        "DEFPER": 0.2
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "136": {
+      "id": 136,
+      "equipName": "作废",
+      "equipNote": "作废",
+      "equipPrice": 30000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip136.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "137": {
+      "id": 137,
+      "equipName": "镜之恩宠",
+      "equipNote": "携带此饰品时无法获得任何成就。\n携带该饰品会让你在任意战斗中直接获胜。\n对标识为“这个敌人无法被战胜”的敌人无效。\n[color=#80ffff](传奇级别装备同时只能装备一件)[/color]",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip137.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "138": {
+      "id": 138,
+      "equipName": "废弃",
+      "equipNote": "废弃",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip138.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "139": {
+      "id": 139,
+      "equipName": "废弃",
+      "equipNote": "你受到的单次伤害不能超过你当前生命值的10％。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip139.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "140": {
+      "id": 140,
+      "equipName": "废弃",
+      "equipNote": "你对自己造成伤害后，会再以相同数值对自己施加一次伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip140.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "141": {
+      "id": 141,
+      "equipName": "废弃",
+      "equipNote": "你释放任何技能后，\n会额外对距离你最近的一个敌人造成你100％攻击力的真实伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip141.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "142": {
+      "id": 142,
+      "equipName": "废弃",
+      "equipNote": "你的法力值溢出时，每溢出1点，回复你3％最大生命值。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip142.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "143": {
+      "id": 143,
+      "equipName": "废弃",
+      "equipNote": "你的护盾效果提升会以3％的比例增加至你的受到伤害降低上。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip143.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "144": {
+      "id": 144,
+      "equipName": "废弃",
+      "equipNote": "你可以不消耗钥匙来打开黄门和蓝门。\n拾取黄色钥匙会使你回复3％最大生命值。\n拾取蓝色钥匙会使你回复5％最大生命值和1点法力值。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip144.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "145": {
+      "id": 145,
+      "equipName": "废弃",
+      "equipNote": "你的支援角色为蕾米莉亚·斯卡雷特时，\n你在战斗中发动的攻击变为二连击。\n这两次攻击均触发所有攻击特效。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip145.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "146": {
+      "id": 146,
+      "equipName": "废弃",
+      "equipNote": "你造成和受到的伤害均变为真实伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip146.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "147": {
+      "id": 147,
+      "equipName": "废弃",
+      "equipNote": "你和所有敌人的普通攻击变为魔法伤害。\n你无法再造成或受到任何物理伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip147.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "148": {
+      "id": 148,
+      "equipName": "废弃",
+      "equipNote": "你无法再造成或受到任何魔法伤害。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip148.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "149": {
+      "id": 149,
+      "equipName": "废弃",
+      "equipNote": "你受到和造成的伤害加倍。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip149.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "150": {
+      "id": 150,
+      "equipName": "废弃",
+      "equipNote": "这个装备只在故事推进到最终章才会生效。\n你不携带任何支援角色进入战斗时，你的最大生命值加倍。",
+      "equipPrice": 50000,
+      "equipLevel": 5,
+      "equipType": 11,
+      "equipIcon": "Equip150.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        10
+      ],
+      "equipStateId": 0
+    },
+    "151": {
+      "id": 151,
+      "equipName": "便携圆盾",
+      "equipNote": "防御力+2。",
+      "equipPrice": 70,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip151.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEF": 2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "152": {
+      "id": 152,
+      "equipName": "铜制护戒",
+      "equipNote": "你的魔法伤害+3％。",
+      "equipPrice": 50,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip152.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAGDAMRAT": 3
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "153": {
+      "id": 153,
+      "equipName": "镰刃",
+      "equipNote": "【可转换】\n攻击力+22。\n攻击力+2％。",
+      "equipPrice": 2400,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip153.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 22,
+        "ATKPER": 0.02
+      },
+      "equipLabel": [
+        2
+      ],
+      "equipStateId": 0
+    },
+    "154": {
+      "id": 154,
+      "equipName": "收割",
+      "equipNote": "【可转换】\n攻击力+33。\n攻击力+3％。",
+      "equipPrice": 4900,
+      "equipLevel": 2,
+      "equipType": 10,
+      "equipIcon": "Equip154.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 33,
+        "ATKPER": 0.03
+      },
+      "equipLabel": [
+        2
+      ],
+      "equipStateId": 0
+    },
+    "155": {
+      "id": 155,
+      "equipName": "卫宿印章",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n防御力+4。\n护盾+24。\n当你在一场战斗后损失的生命值超过自身最大生命值25%时，获得[color=#98fb98]【卫宿】[/color]状态。\n[color=#98fb98]【卫宿】[/color]：使你的护盾效果提高25%。\n战斗后，驱散该效果。\n（该效果每场战役最多获得4次。）",
+      "equipPrice": 650,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip155.png",
+      "equipAss": {
+        "state": [
+          91
+        ]
+      },
+      "equipArr": {
+        "DEF": 4,
+        "MDEF": 24
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "156": {
+      "id": 156,
+      "equipName": "护佑之戒",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+5。\n防御力+5。\n护盾+40。\n护盾+8％。",
+      "equipPrice": 1900,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip156.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 5,
+        "DEF": 5,
+        "MDEF": 40,
+        "MDEFPER": 0.08
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "157": {
+      "id": 157,
+      "equipName": "涌动之水",
+      "equipNote": "最大生命值+2500。\n最大法力值+2。\n你每次使用【血点】时，额外回复1点法力值。",
+      "equipPrice": 600,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip157.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHP": 2500,
+        "MAXSP": 2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "158": {
+      "id": 158,
+      "equipName": "发掘者",
+      "equipNote": "攻击力+4。\n当你处于【幻梦无暇】模式下的战役时，获得以下效果：\n1.攻击力+4；\n2.你从战役中获得的金币+30％。",
+      "equipPrice": 1700,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip158.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 4
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "159": {
+      "id": 159,
+      "equipName": "施法者长靴",
+      "equipNote": "护盾-20％。\n速度+15。\n你受到的普通攻击伤害增加18％。\n你每释放一个技能，获得一层【迅捷】状态。\n【迅捷】：每层状态使你的速度提高0.6％。\n你最多拥有30层该状态。\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 1600,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip159.png",
+      "equipAss": {
+        "state": [
+          92
+        ]
+      },
+      "equipArr": {
+        "MDEFPER": -0.2,
+        "SPD": 15,
+        "ATKDAMRES": -18
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "160": {
+      "id": 160,
+      "equipName": "守望",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n防御力+14。\n你每损失1％生命值，防御力+0.15％。\n（最高提升10％，于33％生命值时。）",
+      "equipPrice": 1950,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip160.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEF": 14
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "161": {
+      "id": 161,
+      "equipName": "协力手套",
+      "equipNote": "防御力+7％。\n你的护盾效果提升20％。",
+      "equipPrice": 1900,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip161.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.07,
+        "MDEFEFFECT": 0.2
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "162": {
+      "id": 162,
+      "equipName": "集血之瓶",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n最大生命值+3000。\n最大生命值+20％。\n血瓶效果提升8％。\n激活【血族】：你的技能回复提高15％。",
+      "equipPrice": 1840,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip162.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHP": 3000,
+        "MAXHPPER": 0.2,
+        "HPGETRAT": 0.08
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "163": {
+      "id": 163,
+      "equipName": "暗刃",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+10。\n你造成的追击伤害提高20％。",
+      "equipPrice": 2000,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip163.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 10,
+        "EXTATKRAT": 20
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "164": {
+      "id": 164,
+      "equipName": "鲜血石板",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n防御力+15。\n你受到的普通攻击伤害降低9％。\n激活【血族】：你对敌人和自己同时造成伤害时，对敌人的伤害提高15％，对自己的伤害提高15％。",
+      "equipPrice": 2000,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip164.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEF": 15,
+        "ATKDAMRES": 9
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "165": {
+      "id": 165,
+      "equipName": "幻惑之眼",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n攻击力+9％。\n当你的3种支线标识状态[color=yellow]仅处于[/color][color=ffcc66]【复仇】[/color]状态时，物理伤害+16％。\n激活【血族】：你施加的负面状态效果提高20％。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip165.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.09
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "166": {
+      "id": 166,
+      "equipName": "真红坠饰",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n防御力+13％。\n你释放的技能对自己造成的伤害降低30％。\n当你处于[color=ff0000]【真红】[/color]状态时，你受到的普通攻击伤害降低20％。\n激活【血族】：你对敌人和自己同时造成伤害时，对敌人的伤害提高20％，对自己的伤害提高20％。\n[color=#80ffff](挂坠类装备同时只能装备一件)[/color]",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip166.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.13
+      },
+      "equipLabel": [
+        9,
+        14
+      ],
+      "equipStateId": 0
+    },
+    "167": {
+      "id": 167,
+      "equipName": "影环",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+12％。\n护盾效果+40％。\n当你处于[color=#98fb98]【匿影】[/color]状态时，你的攻击力+30％。\n当你不处于[color=#98fb98]【匿影】[/color]状态时，你的护盾+12％。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip167.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.12,
+        "MDEFEFFECT": 0.4
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "168": {
+      "id": 168,
+      "equipName": "影袭",
+      "equipNote": "防御力-15％。\n护盾-20％。\n速度+28。\n速度+40％。\n战斗后，对周围一格的敌人造成50％攻击力的真实伤害。\n[color=#80ffff](鞋类装备同时只能装备一件)[/color]",
+      "equipPrice": 7500,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip168.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": -0.15,
+        "MDEFPER": -0.2,
+        "SPD": 28,
+        "SPDPER": 0.4
+      },
+      "equipLabel": [
+        7
+      ],
+      "equipStateId": 0
+    },
+    "169": {
+      "id": 169,
+      "equipName": "芒硝护手",
+      "equipNote": "防御力+15％。\n你的护盾效果提升20％。\n你受到的地图伤害降低25％。\n在战斗中，抵消至多相当于你最大生命值2％的伤害。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip169.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.15,
+        "MDEFEFFECT": 0.2,
+        "MAPDAMRES": 25
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "170": {
+      "id": 170,
+      "equipName": "星之符文",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+10。\n魔法抗性+15％。\n激活【血族】：你的魔法伤害+12％。",
+      "equipPrice": 1850,
+      "equipLevel": 2,
+      "equipType": 11,
+      "equipIcon": "Equip170.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATK": 10,
+        "MAGDAMRES": 15
+      },
+      "equipLabel": [
+        9
+      ],
+      "equipStateId": 0
+    },
+    "171": {
+      "id": 171,
+      "equipName": "晦明阵眼石·全",
+      "equipNote": "最大生命值+6.5％。\n攻击力+6.5％。\n防御力+6.5％。\n护盾+6.5％。\n护盾效果+13％。\n物理伤害+6.5％。\n魔法伤害+6.5％。\n物理抗性+6.5％。\n魔法抗性+6.5％。",
+      "equipPrice": 7000,
+      "equipLevel": 3,
+      "equipType": 11,
+      "equipIcon": "Equip171.png",
+      "equipAss": {},
+      "equipArr": {
+        "MAXHPPER": 0.065,
+        "ATKPER": 0.065,
+        "DEFPER": 0.065,
+        "MDEFPER": 0.065,
+        "MDEFEFFECT": 0.13,
+        "PHYDAMRAT": 6.5,
+        "MAGDAMRAT": 6.5,
+        "PHYDAMRES": 6.5,
+        "MAGDAMRES": 6.5
+      },
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "172": {
+      "id": 172,
+      "equipName": "逆王恶血",
+      "equipNote": "【分支[color=ff33ff]【威压】[/color]】\n防御力+20％。\n速度+10％。\n血瓶效果提升20％。\n当你处于[color=ff33ff]【威压】[/color]状态时，你每具有1％生命值，就会提高0.36％攻击力。\n（最高提升27％，于75％生命值时。）\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip172.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.2,
+        "SPDPER": 0.1,
+        "HPGETRAT": 0.2
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "173": {
+      "id": 173,
+      "equipName": "至死方休",
+      "equipNote": "【分支[color=ffcc66]【复仇】[/color]】\n防御力+20％。\n最大生命值+15％。\n血瓶效果提升20％。\n当你处于[color=ffcc66]【复仇】[/color]状态时，你每缺损1％生命值，就会提高0.48％攻击力。\n（最高提升36％，于25％生命值时。）\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip173.png",
+      "equipAss": {},
+      "equipArr": {
+        "DEFPER": 0.2,
+        "MAXHPPER": 0.15,
+        "HPGETRAT": 0.2
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "174": {
+      "id": 174,
+      "equipName": "猩红佳酿",
+      "equipNote": "【分支[color=ff0000]【真红】[/color]】\n攻击力+15％。\n防御力+15％。\n血瓶效果提升20％。\n当你处于[color=ff0000]【真红】[/color]状态时，你对敌人造成的技能伤害提高50％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip174.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.15,
+        "DEFPER": 0.15,
+        "HPGETRAT": 0.2
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "175": {
+      "id": 175,
+      "equipName": "星河坠瀑",
+      "equipNote": "【分支[color=6495ed]【协奏】[/color]】\n攻击力+15％。\n防御力+15％。\n血瓶效果提升20％。\n当你处于[color=6495ed]【协奏】[/color]状态时，\n你释放的地图技能对敌人造成伤害时，若该敌人不在你一格范围内，则该伤害提高40％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip175.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.15,
+        "DEFPER": 0.15,
+        "HPGETRAT": 0.2
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "176": {
+      "id": 176,
+      "equipName": "深渊黑潮",
+      "equipNote": "【分支[color=1e90ff]【充盈】[/color]】\n攻击力+10％。\n防御力+20％。\n物理和魔法抗性+10％。\n血瓶效果提升20％。\n当你处于[color=1e90ff]【充盈】[/color]状态时，你造成的追击伤害提高80％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip176.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.1,
+        "DEFPER": 0.2,
+        "PHYDAMRES": 10,
+        "MAGDAMRES": 10,
+        "HPGETRAT": 0.2
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "177": {
+      "id": 177,
+      "equipName": "氤氲月雨",
+      "equipNote": "【分支[color=7b68ff]【夜影】[/color]】\n攻击力+10％。\n防御力+15％。\n魔法伤害+10％。\n血瓶效果提升20％。\n当你处于[color=7b68ff]【夜影】[/color]状态时，获得以下效果：\n1.你的防御力提高10％；\n2.护盾效果提高75％；\n3.你对精英/BOSS类敌人的攻击伤害提高15％。\n[color=#80ffff](魔药类装备同时只能装备一件)[/color]",
+      "equipPrice": 20000,
+      "equipLevel": 4,
+      "equipType": 11,
+      "equipIcon": "Equip177.png",
+      "equipAss": {},
+      "equipArr": {
+        "ATKPER": 0.1,
+        "DEFPER": 0.15,
+        "MAGDAMRAT": 10,
+        "HPGETRAT": 0.2
+      },
+      "equipLabel": [
+        13
+      ],
+      "equipStateId": 0
+    },
+    "1000": {
+      "id": 1000,
+      "equipName": "废弃",
+      "equipNote": "攻击力+10000。\n速度+50。\n最大生命值+1000％。\n血瓶效果提升1000％。",
+      "equipPrice": 0,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip1000.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        999
+      ],
+      "equipStateId": 0
+    },
+    "1001": {
+      "id": 1001,
+      "equipName": "废弃",
+      "equipNote": "防御力+100％。\n速度+200％。\n超弦在我面前没有呼吸权。",
+      "equipPrice": 0,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip1001.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        999
+      ],
+      "equipStateId": 0
+    },
+    "1002": {
+      "id": 1002,
+      "equipName": "废弃",
+      "equipNote": "攻击力+150％。\n①.每当一名敌人死亡时，获得2层【使徒烙印】状态。\n②.根据你当前激活的状态灯数量，获得以下效果：\n一个以上：\n护盾和护盾效果提高200％。\n两个以上：\n防御力提高100％。\n三个以上：\n速度提高200％。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip1002.png",
+      "equipAss": {
+        "state": [
+          1002
+        ]
+      },
+      "equipArr": {},
+      "equipLabel": [
+        3,
+        10
+      ],
+      "equipStateId": 0
+    },
+    "1003": {
+      "id": 1003,
+      "equipName": "废弃",
+      "equipNote": "攻击力+350％。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip1003.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        0,
+        10
+      ],
+      "equipStateId": 0
+    },
+    "1004": {
+      "id": 1004,
+      "equipName": "废弃",
+      "equipNote": "攻击力+150％。\n降低敌人50％的物理抗性。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip1004.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        5,
+        10
+      ],
+      "equipStateId": 0
+    },
+    "1005": {
+      "id": 1005,
+      "equipName": "废弃",
+      "equipNote": "攻击力+125％。\n降低敌人100％的魔法抗性。",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip1005.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        6,
+        10
+      ],
+      "equipStateId": 0
+    },
+    "1024": {
+      "id": 1024,
+      "equipName": "废弃",
+      "equipNote": "废弃",
+      "equipPrice": 0,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip1024.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [],
+      "equipStateId": 0
+    },
+    "1025": {
+      "id": 1025,
+      "equipName": "废弃",
+      "equipNote": "物理伤害+200％。\n魔法伤害+200％。\n物理抗性-50％。\n魔法抗性-50％。\n我浮木全似了，堵桥来。",
+      "equipPrice": 0,
+      "equipLevel": 1,
+      "equipType": 11,
+      "equipIcon": "Equip1025.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        999
+      ],
+      "equipStateId": 0
+    },
+    "1026": {
+      "id": 1026,
+      "equipName": "废弃",
+      "equipNote": "最大生命值+100％。\n攻击力+100％。\n防御力+100％。\n速度+100%\n物理伤害+20％。\n物理抗性+20％。\n血瓶效果提升20％。\n\n星爆弃疗斩！",
+      "equipPrice": 0,
+      "equipLevel": 5,
+      "equipType": 10,
+      "equipIcon": "Equip1026.png",
+      "equipAss": {},
+      "equipArr": {},
+      "equipLabel": [
+        4,
+        10
+      ],
+      "equipStateId": 0
+    }
+  }
+}

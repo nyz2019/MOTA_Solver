@@ -19,15 +19,23 @@
 
 ```text
 scarlet/
-  context.py     # 四轴上下文追踪器、Godot 白名单日志解析、Windows 只读进程探测与求解门控
-  domain.py      # 证据对齐领域模型（StatTriple、FixedLoadout、同格多事件、不可变状态、PlanResult）
-  rules.py       # 可插拔 RuleSet 接口、诚实占位 UnverifiedScarletRuleSet 与合成基准 ToyReferenceRuleSet
-  solver.py      # 精确 Dijkstra 求解器、小世界穷举 Oracle、独立重放校验器与 HUD 观测校验
-  companion.py   # 受 ContextTracker 门控的本地 HTTP/JSON 实时辅助 Sidecar 与 CLI
-  userdata.py    # 明文 Godot ConfigFile（Config/HandBook/Merit）与 motaSave*.png 只读索引
-  overlay.html   # 本地交互面板
+  context.py        # 四轴上下文追踪器、Godot 白名单日志解析、Windows 只读进程探测与求解门控
+  domain.py         # 证据对齐领域模型（StatTriple、FixedLoadout、同格多事件、不可变状态、PlanResult）
+  rules.py          # 可插拔 RuleSet 接口、诚实占位 UnverifiedScarletRuleSet 与合成基准 ToyReferenceRuleSet
+  scarlet_rules.py  # 通用灾厄模式战斗、血池回复与药水溢出规则
+  cradle_rules.py   # 《王女摇篮》(C1-Relic) v4 源码验证规则插件（全 19 种敌人特性 + Q 血嗜斩 + 血点）
+  solver.py         # 精确 Dijkstra 求解器、小世界穷举 Oracle、独立重放校验器与 HUD 观测校验
+  rule_learner.py   # 受控观测数据拟合与留出集验证
+  fast_hud.py       # 极速 HUD 模板解码与网格贴图扫描 / RoomGraphBuilder
+  vision.py         # HUD 画面表面分类与 ROI 裁剪
+  rust_bridge.py    # 可选 rust/scarlet_rs PyO3 加速桥接
+  companion.py      # 受 ContextTracker 门控的本地 HTTP/JSON 实时辅助 Sidecar 与 CLI
+  userdata.py       # 明文 Godot ConfigFile（Config/HandBook/Merit）与 motaSave*.png 只读索引
+  overlay.html      # 本地交互面板
+datasets/scarlet/   # 全量 44 战役（766 房间）与 8 类全量图鉴 JSON 数据库（详见 datasets/scarlet/README.md）
 tests/
   test_scarlet.py
+  test_scarlet_rust.py
 ```
 
 ## 三、快速运行

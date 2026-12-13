@@ -1,0 +1,1394 @@
+{
+  "schema_version": "scarlet.level.v1",
+  "category": "hub",
+  "mission_id": 1,
+  "mission_key": "Template",
+  "map_name": "魔塔样板",
+  "mission_type": -1,
+  "map_type": 0,
+  "min_level": 1,
+  "can_reset": false,
+  "start_map": "0_0",
+  "start_pos": [
+    10,
+    0
+  ],
+  "source_path": "res://Scene/Map/C0-Template",
+  "minimaps_excluded": [],
+  "summary": {
+    "room_count": 2,
+    "total_monsters": 6,
+    "exp_monsters": 2,
+    "unique_enemy_count": 5,
+    "ability_seed_count": 0,
+    "ability_seeds": []
+  },
+  "rooms": {
+    "0_0": {
+      "room_id": "0_0",
+      "map_name": "样板层1",
+      "mission_id": null,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          6,
+          1
+        ],
+        [
+          6,
+          2
+        ],
+        [
+          6,
+          3
+        ],
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          6,
+          12
+        ],
+        [
+          6,
+          13
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          3
+        ],
+        [
+          7,
+          4
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          6
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          7,
+          13
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          8,
+          2
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          8,
+          13
+        ],
+        [
+          9,
+          1
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          7
+        ],
+        [
+          9,
+          12
+        ],
+        [
+          9,
+          13
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          2
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          12
+        ],
+        [
+          10,
+          13
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          7
+        ],
+        [
+          11,
+          9
+        ],
+        [
+          11,
+          10
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          11,
+          12
+        ],
+        [
+          11,
+          13
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          12,
+          2
+        ],
+        [
+          12,
+          3
+        ],
+        [
+          12,
+          4
+        ],
+        [
+          12,
+          5
+        ],
+        [
+          12,
+          12
+        ],
+        [
+          12,
+          13
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          7
+        ],
+        [
+          13,
+          9
+        ],
+        [
+          13,
+          10
+        ],
+        [
+          13,
+          11
+        ],
+        [
+          13,
+          12
+        ],
+        [
+          13,
+          13
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          14,
+          2
+        ],
+        [
+          14,
+          7
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          14,
+          12
+        ],
+        [
+          14,
+          13
+        ],
+        [
+          15,
+          1
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          7
+        ],
+        [
+          15,
+          9
+        ],
+        [
+          15,
+          12
+        ],
+        [
+          15,
+          13
+        ],
+        [
+          16,
+          1
+        ],
+        [
+          16,
+          2
+        ],
+        [
+          16,
+          7
+        ],
+        [
+          16,
+          12
+        ],
+        [
+          16,
+          13
+        ],
+        [
+          17,
+          1
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          3
+        ],
+        [
+          17,
+          4
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          7
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          17,
+          12
+        ],
+        [
+          17,
+          13
+        ],
+        [
+          18,
+          1
+        ],
+        [
+          18,
+          2
+        ],
+        [
+          18,
+          3
+        ],
+        [
+          18,
+          4
+        ],
+        [
+          18,
+          5
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          18,
+          11
+        ],
+        [
+          18,
+          12
+        ],
+        [
+          18,
+          13
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "upstair",
+          "pos": [
+            16,
+            11
+          ],
+          "target_map": "0_1",
+          "target_pos": [
+            16,
+            11
+          ],
+          "target_dir": 4,
+          "easy_only": false
+        },
+        {
+          "event": "upstair2",
+          "pos": [
+            16,
+            6
+          ],
+          "target_map": "B01_AW01",
+          "target_pos": [
+            17,
+            7
+          ],
+          "target_dir": 4,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy",
+          "pos": [
+            14,
+            4
+          ],
+          "enemy_id": 1,
+          "name": "黄沙枯骨",
+          "hp": 130,
+          "mp": 0,
+          "atk": 18,
+          "def": 7,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "20"
+          },
+          "raw_skills": {
+            "20019": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            14,
+            3
+          ],
+          "enemy_id": 2,
+          "name": "荒原啖食者",
+          "hp": 95,
+          "mp": 0,
+          "atk": 20,
+          "def": 5,
+          "spd": 12,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy3",
+          "pos": [
+            13,
+            3
+          ],
+          "enemy_id": 3,
+          "name": "黄沙蒂梅姆",
+          "hp": 280,
+          "mp": 0,
+          "atk": 22,
+          "def": 6,
+          "spd": 5,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy4",
+          "pos": [
+            13,
+            4
+          ],
+          "enemy_id": 4,
+          "name": "蒂斯勒玛修",
+          "hp": 320,
+          "mp": 10,
+          "atk": 60,
+          "def": 30,
+          "spd": 5,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "焰火飞星": "2/200"
+          },
+          "raw_skills": {
+            "20017": "2/200"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy7",
+          "pos": [
+            16,
+            3
+          ],
+          "enemy_id": 5,
+          "name": "硫磺蕨草",
+          "hp": 50,
+          "mp": 0,
+          "atk": 50,
+          "def": 0,
+          "spd": 5,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "爆破冲击": "400"
+          },
+          "raw_skills": {
+            "20001": "400"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key",
+          "pos": [
+            9,
+            11
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "blue_key",
+          "pos": [
+            9,
+            10
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "red_key",
+          "pos": [
+            9,
+            9
+          ],
+          "item_id": 3,
+          "name": "红钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "green_key",
+          "pos": [
+            9,
+            8
+          ],
+          "item_id": 4,
+          "name": "绿钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key2",
+          "pos": [
+            10,
+            11
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 3,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key3",
+          "pos": [
+            10,
+            9
+          ],
+          "item_id": 5,
+          "name": "破损核心",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key4",
+          "pos": [
+            10,
+            10
+          ],
+          "item_id": 6,
+          "name": "孽罪之冕",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "red_gem",
+          "pos": [
+            8,
+            3
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp",
+          "pos": [
+            8,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem",
+          "pos": [
+            9,
+            3
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem",
+          "pos": [
+            10,
+            3
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_gem",
+          "pos": [
+            11,
+            3
+          ],
+          "type_id": 7,
+          "type": "SPD",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem",
+          "pos": [
+            9,
+            4
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "maxmp_gem",
+          "pos": [
+            10,
+            4
+          ],
+          "type_id": 3,
+          "type": "MPMAX",
+          "value": 25,
+          "easy_only": false
+        },
+        {
+          "event": "gold_gem",
+          "pos": [
+            11,
+            4
+          ],
+          "type_id": 8,
+          "type": "ALL",
+          "value": 250,
+          "easy_only": false
+        },
+        {
+          "event": "npc7",
+          "pos": [
+            14,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "npc7",
+          "pos": [
+            14,
+            11
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp2",
+          "pos": [
+            9,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp2",
+          "pos": [
+            9,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 1000000,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door",
+          "pos": [
+            8,
+            11
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "blue_door",
+          "pos": [
+            8,
+            10
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "red_door",
+          "pos": [
+            8,
+            9
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 3,
+          "check_item_name": "红钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "green_door",
+          "pos": [
+            8,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 4,
+          "check_item_name": "绿钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "undeplete_roadblocks",
+          "pos": [
+            13,
+            6
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": false,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [
+        {
+          "event": "fire",
+          "pos": [
+            8,
+            5
+          ],
+          "script": "TrapEvent.gd",
+          "props": {
+            "centered": false,
+            "hframes": 4,
+            "vframes": 4,
+            "value": 100,
+            "eventPassable": true,
+            "idleAnim": true,
+            "movingAnim": false,
+            "noDirection": true
+          }
+        }
+      ],
+      "specials": [
+        {
+          "event": "npc10",
+          "pos": [
+            17,
+            10
+          ],
+          "script": "CombinedEvent.gd",
+          "snippet": "{\n    \"type\": \"actionArr\",\n    \"actions\": [\n        {\n            \"type\": \"ifAction\",\n            \"condition\": \"return MotaSystem._GameManager.m_GameData.gameVariables[\\\"GameProgress\\\"] == 3\",\n       "
+        }
+      ]
+    },
+    "0_1": {
+      "room_id": "0_1",
+      "map_name": "",
+      "mission_id": null,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          6,
+          1
+        ],
+        [
+          6,
+          2
+        ],
+        [
+          6,
+          3
+        ],
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          6,
+          12
+        ],
+        [
+          6,
+          13
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          3
+        ],
+        [
+          7,
+          4
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          6
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          7,
+          13
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          8,
+          2
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          8,
+          13
+        ],
+        [
+          9,
+          1
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          12
+        ],
+        [
+          9,
+          13
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          2
+        ],
+        [
+          10,
+          12
+        ],
+        [
+          10,
+          13
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          12
+        ],
+        [
+          11,
+          13
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          12,
+          2
+        ],
+        [
+          12,
+          12
+        ],
+        [
+          12,
+          13
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          12
+        ],
+        [
+          13,
+          13
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          14,
+          2
+        ],
+        [
+          14,
+          12
+        ],
+        [
+          14,
+          13
+        ],
+        [
+          15,
+          1
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          12
+        ],
+        [
+          15,
+          13
+        ],
+        [
+          16,
+          1
+        ],
+        [
+          16,
+          2
+        ],
+        [
+          16,
+          12
+        ],
+        [
+          16,
+          13
+        ],
+        [
+          17,
+          1
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          3
+        ],
+        [
+          17,
+          4
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          7
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          17,
+          12
+        ],
+        [
+          17,
+          13
+        ],
+        [
+          18,
+          1
+        ],
+        [
+          18,
+          2
+        ],
+        [
+          18,
+          3
+        ],
+        [
+          18,
+          4
+        ],
+        [
+          18,
+          5
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          18,
+          11
+        ],
+        [
+          18,
+          12
+        ],
+        [
+          18,
+          13
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "downstair",
+          "pos": [
+            16,
+            11
+          ],
+          "target_map": "0_0",
+          "target_pos": [
+            16,
+            11
+          ],
+          "target_dir": 4,
+          "easy_only": false
+        },
+        {
+          "event": "upstair",
+          "pos": [
+            12,
+            11
+          ],
+          "target_map": "1_1",
+          "target_pos": [
+            12,
+            11
+          ],
+          "target_dir": 4,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "monster",
+          "pos": [
+            12,
+            5
+          ],
+          "enemy_id": 1,
+          "name": "黄沙枯骨",
+          "hp": 130,
+          "mp": 0,
+          "atk": 18,
+          "def": 7,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "20"
+          },
+          "raw_skills": {
+            "20019": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [],
+      "consumables": [],
+      "doors": [
+        {
+          "event": "door",
+          "pos": [
+            12,
+            7
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door2",
+          "pos": [
+            14,
+            7
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    }
+  }
+}

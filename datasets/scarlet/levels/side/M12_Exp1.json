@@ -1,0 +1,7811 @@
+{
+  "schema_version": "scarlet.level.v1",
+  "category": "side",
+  "mission_id": 12,
+  "mission_key": "Exp1",
+  "map_name": "蚀雪洞窟",
+  "mission_type": 1,
+  "map_type": 1,
+  "min_level": 7,
+  "can_reset": true,
+  "start_map": "exp1-0",
+  "start_pos": [
+    14,
+    14
+  ],
+  "source_path": "res://Scene/Map/C2-Exp1",
+  "minimaps_excluded": [],
+  "summary": {
+    "room_count": 6,
+    "total_monsters": 109,
+    "exp_monsters": 89,
+    "unique_enemy_count": 17,
+    "ability_seed_count": 1,
+    "ability_seeds": [
+      {
+        "room": "exp1-5",
+        "pos": [
+          6,
+          13
+        ],
+        "item_id": 76,
+        "name": "速度之种",
+        "value": 1
+      }
+    ]
+  },
+  "rooms": {
+    "exp1-0": {
+      "room_id": "exp1-0",
+      "map_name": "蚀雪洞窟 入口",
+      "mission_id": 12,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          5,
+          12
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          5,
+          14
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          6,
+          12
+        ],
+        [
+          6,
+          13
+        ],
+        [
+          6,
+          14
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          7,
+          13
+        ],
+        [
+          7,
+          14
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          8,
+          3
+        ],
+        [
+          8,
+          4
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          9,
+          1
+        ],
+        [
+          9,
+          13
+        ],
+        [
+          9,
+          14
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          5
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          10
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          3
+        ],
+        [
+          13,
+          14
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          14,
+          2
+        ],
+        [
+          14,
+          5
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          15,
+          0
+        ],
+        [
+          15,
+          1
+        ],
+        [
+          15,
+          5
+        ],
+        [
+          16,
+          2
+        ],
+        [
+          16,
+          5
+        ],
+        [
+          16,
+          7
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          18,
+          2
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          19,
+          2
+        ],
+        [
+          19,
+          11
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            1
+          ],
+          "target_map": "exp1-1",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        }
+      ],
+      "monsters": [],
+      "items": [
+        {
+          "event": "red_key",
+          "pos": [
+            9,
+            6
+          ],
+          "item_id": 3,
+          "name": "红钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_keyEasy",
+          "pos": [
+            12,
+            7
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": true
+        },
+        {
+          "event": "yellow_keyEasy2",
+          "pos": [
+            12,
+            12
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": true
+        }
+      ],
+      "consumables": [
+        {
+          "event": "red_hp12",
+          "pos": [
+            7,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp6",
+          "pos": [
+            18,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "red_gemEasy",
+          "pos": [
+            10,
+            10
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": true
+        },
+        {
+          "event": "blue_gemEasy",
+          "pos": [
+            9,
+            2
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": true
+        },
+        {
+          "event": "green_gem3",
+          "pos": [
+            11,
+            3
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem4",
+          "pos": [
+            14,
+            8
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp",
+          "pos": [
+            7,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp14",
+          "pos": [
+            18,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp",
+          "pos": [
+            17,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 1000,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp16",
+          "pos": [
+            17,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door10",
+          "pos": [
+            7,
+            5
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door11",
+          "pos": [
+            17,
+            9
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door12",
+          "pos": [
+            18,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "exp1-1": {
+      "room_id": "exp1-1",
+      "map_name": "蚀雪洞窟",
+      "mission_id": 12,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          5,
+          7
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          5,
+          9
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          5,
+          12
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          5,
+          14
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          6,
+          14
+        ],
+        [
+          7,
+          0
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          7,
+          3
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          7,
+          14
+        ],
+        [
+          8,
+          0
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          8,
+          3
+        ],
+        [
+          8,
+          5
+        ],
+        [
+          8,
+          6
+        ],
+        [
+          8,
+          7
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          9,
+          0
+        ],
+        [
+          9,
+          1
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          5
+        ],
+        [
+          9,
+          8
+        ],
+        [
+          9,
+          9
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          9,
+          14
+        ],
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          3
+        ],
+        [
+          10,
+          5
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          10,
+          14
+        ],
+        [
+          11,
+          0
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          3
+        ],
+        [
+          11,
+          6
+        ],
+        [
+          11,
+          8
+        ],
+        [
+          11,
+          9
+        ],
+        [
+          11,
+          10
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          11,
+          13
+        ],
+        [
+          11,
+          14
+        ],
+        [
+          13,
+          0
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          3
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          13,
+          6
+        ],
+        [
+          13,
+          8
+        ],
+        [
+          13,
+          9
+        ],
+        [
+          13,
+          11
+        ],
+        [
+          13,
+          13
+        ],
+        [
+          13,
+          14
+        ],
+        [
+          14,
+          0
+        ],
+        [
+          14,
+          3
+        ],
+        [
+          14,
+          6
+        ],
+        [
+          14,
+          9
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          14,
+          14
+        ],
+        [
+          15,
+          0
+        ],
+        [
+          15,
+          1
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          4
+        ],
+        [
+          15,
+          5
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          7
+        ],
+        [
+          15,
+          11
+        ],
+        [
+          15,
+          12
+        ],
+        [
+          15,
+          14
+        ],
+        [
+          16,
+          0
+        ],
+        [
+          16,
+          6
+        ],
+        [
+          16,
+          9
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          16,
+          14
+        ],
+        [
+          17,
+          0
+        ],
+        [
+          17,
+          3
+        ],
+        [
+          17,
+          4
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          17,
+          13
+        ],
+        [
+          17,
+          14
+        ],
+        [
+          18,
+          0
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          9
+        ],
+        [
+          18,
+          14
+        ],
+        [
+          19,
+          0
+        ],
+        [
+          19,
+          1
+        ],
+        [
+          19,
+          2
+        ],
+        [
+          19,
+          3
+        ],
+        [
+          19,
+          4
+        ],
+        [
+          19,
+          5
+        ],
+        [
+          19,
+          6
+        ],
+        [
+          19,
+          7
+        ],
+        [
+          19,
+          8
+        ],
+        [
+          19,
+          9
+        ],
+        [
+          19,
+          10
+        ],
+        [
+          19,
+          11
+        ],
+        [
+          19,
+          12
+        ],
+        [
+          19,
+          13
+        ],
+        [
+          19,
+          14
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "exp1-2",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "exp1-0",
+          "target_pos": [
+            12,
+            2
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy6",
+          "pos": [
+            11,
+            12
+          ],
+          "enemy_id": 116,
+          "name": "坚冰",
+          "hp": 150,
+          "mp": 0,
+          "atk": 38,
+          "def": 17,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 75,
+          "mag_res": 75,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy18",
+          "pos": [
+            12,
+            9
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy12",
+          "pos": [
+            6,
+            3
+          ],
+          "enemy_id": 118,
+          "name": "北风遗孤",
+          "hp": 280,
+          "mp": 5,
+          "atk": 52,
+          "def": 23,
+          "spd": 6,
+          "exp": 1,
+          "gold": 1,
+          "skills": {
+            "凛冬将至": "0/1",
+            "休克疗法": "150/20/25"
+          },
+          "raw_skills": {
+            "20120": "0/1",
+            "20123": "150/20/25"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy13",
+          "pos": [
+            17,
+            12
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy",
+          "pos": [
+            8,
+            13
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy10",
+          "pos": [
+            13,
+            12
+          ],
+          "enemy_id": 114,
+          "name": "踏雪无痕",
+          "hp": 250,
+          "mp": 0,
+          "atk": 32,
+          "def": 12,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy11",
+          "pos": [
+            10,
+            9
+          ],
+          "enemy_id": 114,
+          "name": "踏雪无痕",
+          "hp": 250,
+          "mp": 0,
+          "atk": 32,
+          "def": 12,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy8",
+          "pos": [
+            6,
+            10
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            17,
+            6
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy16",
+          "pos": [
+            13,
+            7
+          ],
+          "enemy_id": 114,
+          "name": "踏雪无痕",
+          "hp": 250,
+          "mp": 0,
+          "atk": 32,
+          "def": 12,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy67",
+          "pos": [
+            14,
+            10
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy15",
+          "pos": [
+            11,
+            7
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy3",
+          "pos": [
+            13,
+            4
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy19",
+          "pos": [
+            6,
+            5
+          ],
+          "enemy_id": 114,
+          "name": "踏雪无痕",
+          "hp": 250,
+          "mp": 0,
+          "atk": 32,
+          "def": 12,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy9",
+          "pos": [
+            12,
+            6
+          ],
+          "enemy_id": 116,
+          "name": "坚冰",
+          "hp": 150,
+          "mp": 0,
+          "atk": 38,
+          "def": 17,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 75,
+          "mag_res": 75,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy20",
+          "pos": [
+            16,
+            8
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy32",
+          "pos": [
+            18,
+            3
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy21",
+          "pos": [
+            14,
+            13
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy22",
+          "pos": [
+            12,
+            3
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy17",
+          "pos": [
+            2,
+            2
+          ],
+          "enemy_id": 24,
+          "name": "类龙魔物",
+          "hp": 1,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "龙之威严": "8/10/30/2"
+          },
+          "raw_skills": {
+            "20148": "8/10/30/2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key2",
+          "pos": [
+            9,
+            7
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key3",
+          "pos": [
+            12,
+            11
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key4",
+          "pos": [
+            18,
+            7
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key6",
+          "pos": [
+            16,
+            5
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "red_gem2",
+          "pos": [
+            6,
+            6
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            6,
+            2
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem3",
+          "pos": [
+            18,
+            10
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem3",
+          "pos": [
+            7,
+            12
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem2",
+          "pos": [
+            10,
+            2
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp7",
+          "pos": [
+            16,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp9",
+          "pos": [
+            16,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem3",
+          "pos": [
+            6,
+            13
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem4",
+          "pos": [
+            14,
+            8
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 6,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp",
+          "pos": [
+            7,
+            2
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp11",
+          "pos": [
+            8,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem5",
+          "pos": [
+            17,
+            2
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem4",
+          "pos": [
+            9,
+            10
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem4",
+          "pos": [
+            16,
+            10
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem5",
+          "pos": [
+            16,
+            7
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem3",
+          "pos": [
+            6,
+            8
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem6",
+          "pos": [
+            18,
+            13
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp8",
+          "pos": [
+            14,
+            5
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem4",
+          "pos": [
+            18,
+            5
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem5",
+          "pos": [
+            8,
+            2
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem5",
+          "pos": [
+            14,
+            2
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp17",
+          "pos": [
+            10,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp18",
+          "pos": [
+            7,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp19",
+          "pos": [
+            11,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp20",
+          "pos": [
+            13,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp2",
+          "pos": [
+            18,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp3",
+          "pos": [
+            9,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp4",
+          "pos": [
+            15,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp5",
+          "pos": [
+            11,
+            5
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hpEasy",
+          "pos": [
+            17,
+            8
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": true
+        },
+        {
+          "event": "green_hpEasy2",
+          "pos": [
+            7,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": true
+        },
+        {
+          "event": "blue_gemEasy",
+          "pos": [
+            12,
+            2
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": true
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door",
+          "pos": [
+            16,
+            3
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door9",
+          "pos": [
+            8,
+            10
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door6",
+          "pos": [
+            15,
+            9
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door10",
+          "pos": [
+            9,
+            12
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door2",
+          "pos": [
+            8,
+            4
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door3",
+          "pos": [
+            10,
+            4
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "exp1-2": {
+      "room_id": "exp1-2",
+      "map_name": "蚀雪洞窟",
+      "mission_id": 12,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          5,
+          9
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          5,
+          12
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          5,
+          14
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          6,
+          2
+        ],
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          14
+        ],
+        [
+          7,
+          0
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          4
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          6
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          7,
+          14
+        ],
+        [
+          8,
+          0
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          8,
+          13
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          9,
+          0
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          4
+        ],
+        [
+          9,
+          6
+        ],
+        [
+          9,
+          8
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          9,
+          11
+        ],
+        [
+          9,
+          14
+        ],
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          2
+        ],
+        [
+          10,
+          4
+        ],
+        [
+          10,
+          8
+        ],
+        [
+          10,
+          14
+        ],
+        [
+          11,
+          0
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          6
+        ],
+        [
+          11,
+          8
+        ],
+        [
+          11,
+          9
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          11,
+          12
+        ],
+        [
+          11,
+          14
+        ],
+        [
+          12,
+          4
+        ],
+        [
+          12,
+          6
+        ],
+        [
+          12,
+          11
+        ],
+        [
+          13,
+          0
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          4
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          13,
+          6
+        ],
+        [
+          13,
+          8
+        ],
+        [
+          13,
+          14
+        ],
+        [
+          14,
+          0
+        ],
+        [
+          14,
+          2
+        ],
+        [
+          14,
+          4
+        ],
+        [
+          14,
+          6
+        ],
+        [
+          14,
+          8
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          14,
+          12
+        ],
+        [
+          14,
+          14
+        ],
+        [
+          15,
+          0
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          4
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          8
+        ],
+        [
+          15,
+          12
+        ],
+        [
+          15,
+          14
+        ],
+        [
+          16,
+          0
+        ],
+        [
+          16,
+          10
+        ],
+        [
+          16,
+          12
+        ],
+        [
+          16,
+          14
+        ],
+        [
+          17,
+          0
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          3
+        ],
+        [
+          17,
+          4
+        ],
+        [
+          17,
+          5
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          9
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          17,
+          12
+        ],
+        [
+          17,
+          14
+        ],
+        [
+          18,
+          0
+        ],
+        [
+          18,
+          2
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          18,
+          14
+        ],
+        [
+          19,
+          0
+        ],
+        [
+          19,
+          1
+        ],
+        [
+          19,
+          2
+        ],
+        [
+          19,
+          3
+        ],
+        [
+          19,
+          4
+        ],
+        [
+          19,
+          5
+        ],
+        [
+          19,
+          6
+        ],
+        [
+          19,
+          8
+        ],
+        [
+          19,
+          9
+        ],
+        [
+          19,
+          10
+        ],
+        [
+          19,
+          11
+        ],
+        [
+          19,
+          12
+        ],
+        [
+          19,
+          13
+        ],
+        [
+          19,
+          14
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            0
+          ],
+          "target_map": "exp1-5",
+          "target_pos": [
+            12,
+            14
+          ],
+          "target_dir": 3,
+          "easy_only": false
+        },
+        {
+          "event": "move2",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "exp1-1",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        },
+        {
+          "event": "move3",
+          "pos": [
+            5,
+            7
+          ],
+          "target_map": "exp1-3",
+          "target_pos": [
+            19,
+            7
+          ],
+          "target_dir": 1,
+          "easy_only": false
+        },
+        {
+          "event": "move4",
+          "pos": [
+            19,
+            7
+          ],
+          "target_map": "exp1-4",
+          "target_pos": [
+            5,
+            7
+          ],
+          "target_dir": 2,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy3",
+          "pos": [
+            13,
+            12
+          ],
+          "enemy_id": 120,
+          "name": "毁绝冰心",
+          "hp": 280,
+          "mp": 0,
+          "atk": 60,
+          "def": 22,
+          "spd": 6,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "隆隆滚雷": "1"
+          },
+          "raw_skills": {
+            "20126": "1"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy6",
+          "pos": [
+            13,
+            10
+          ],
+          "enemy_id": 116,
+          "name": "坚冰",
+          "hp": 150,
+          "mp": 0,
+          "atk": 38,
+          "def": 17,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 75,
+          "mag_res": 75,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy12",
+          "pos": [
+            6,
+            11
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy11",
+          "pos": [
+            10,
+            6
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy34",
+          "pos": [
+            8,
+            12
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy13",
+          "pos": [
+            11,
+            13
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy4",
+          "pos": [
+            9,
+            7
+          ],
+          "enemy_id": 120,
+          "name": "毁绝冰心",
+          "hp": 280,
+          "mp": 0,
+          "atk": 60,
+          "def": 22,
+          "spd": 6,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "隆隆滚雷": "1"
+          },
+          "raw_skills": {
+            "20126": "1"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            10,
+            11
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy",
+          "pos": [
+            16,
+            1
+          ],
+          "enemy_id": 23,
+          "name": "冰苔魔人",
+          "hp": 800,
+          "mp": 0,
+          "atk": 75,
+          "def": 35,
+          "spd": 12,
+          "exp": 100,
+          "gold": 0,
+          "skills": {
+            "紧急格挡": "50"
+          },
+          "raw_skills": {
+            "20127": "50"
+          },
+          "phys_res": 80,
+          "mag_res": 60,
+          "skill_res": 90,
+          "easy_only": false
+        },
+        {
+          "event": "enemy16",
+          "pos": [
+            13,
+            1
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy7",
+          "pos": [
+            10,
+            3
+          ],
+          "enemy_id": 120,
+          "name": "毁绝冰心",
+          "hp": 280,
+          "mp": 0,
+          "atk": 60,
+          "def": 22,
+          "spd": 6,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "隆隆滚雷": "1"
+          },
+          "raw_skills": {
+            "20126": "1"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy10",
+          "pos": [
+            15,
+            13
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy9",
+          "pos": [
+            18,
+            7
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy8",
+          "pos": [
+            11,
+            5
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy14",
+          "pos": [
+            6,
+            9
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy19",
+          "pos": [
+            16,
+            8
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy5",
+          "pos": [
+            15,
+            3
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy20",
+          "pos": [
+            6,
+            7
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy58",
+          "pos": [
+            7,
+            3
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy59",
+          "pos": [
+            12,
+            8
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy21",
+          "pos": [
+            15,
+            7
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy32",
+          "pos": [
+            18,
+            12
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy22",
+          "pos": [
+            2,
+            2
+          ],
+          "enemy_id": 24,
+          "name": "类龙魔物",
+          "hp": 1,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "龙之威严": "8/10/30/2"
+          },
+          "raw_skills": {
+            "20148": "8/10/30/2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            8,
+            5
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy33",
+          "pos": [
+            9,
+            9
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy35",
+          "pos": [
+            8,
+            2
+          ],
+          "enemy_id": 25,
+          "name": "雪人僵尸",
+          "hp": 600,
+          "mp": 0,
+          "atk": 84,
+          "def": 35,
+          "spd": 13,
+          "exp": 4,
+          "gold": 3,
+          "skills": {
+            "撕咬": "20"
+          },
+          "raw_skills": {
+            "20016": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key2",
+          "pos": [
+            18,
+            9
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key",
+          "pos": [
+            7,
+            12
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key3",
+          "pos": [
+            14,
+            5
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key4",
+          "pos": [
+            9,
+            1
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "blue_key2",
+          "pos": [
+            7,
+            1
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_keyEasy",
+          "pos": [
+            13,
+            13
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": true
+        }
+      ],
+      "consumables": [
+        {
+          "event": "green_hp4",
+          "pos": [
+            18,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem2",
+          "pos": [
+            14,
+            1
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            6,
+            3
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem3",
+          "pos": [
+            12,
+            5
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem4",
+          "pos": [
+            9,
+            12
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp6",
+          "pos": [
+            8,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp7",
+          "pos": [
+            16,
+            5
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp8",
+          "pos": [
+            10,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp3",
+          "pos": [
+            12,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp6",
+          "pos": [
+            18,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem4",
+          "pos": [
+            16,
+            11
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp",
+          "pos": [
+            6,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp2",
+          "pos": [
+            13,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp4",
+          "pos": [
+            11,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem3",
+          "pos": [
+            14,
+            7
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem5",
+          "pos": [
+            18,
+            11
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem2",
+          "pos": [
+            6,
+            5
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem4",
+          "pos": [
+            18,
+            5
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem5",
+          "pos": [
+            6,
+            1
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 6,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem5",
+          "pos": [
+            8,
+            10
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem4",
+          "pos": [
+            18,
+            13
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp5",
+          "pos": [
+            9,
+            5
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem6",
+          "pos": [
+            14,
+            9
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp7",
+          "pos": [
+            11,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "green_hpEasy",
+          "pos": [
+            9,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": true
+        },
+        {
+          "event": "yellow_hpEasy2",
+          "pos": [
+            15,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": true
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door",
+          "pos": [
+            15,
+            10
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door4",
+          "pos": [
+            8,
+            8
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door9",
+          "pos": [
+            11,
+            10
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "red_door",
+          "pos": [
+            12,
+            2
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 3,
+          "check_item_name": "红钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door5",
+          "pos": [
+            16,
+            2
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door6",
+          "pos": [
+            17,
+            7
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door7",
+          "pos": [
+            16,
+            6
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "exp1-3": {
+      "room_id": "exp1-3",
+      "map_name": "蚀雪洞窟",
+      "mission_id": 12,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          5,
+          7
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          5,
+          9
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          5,
+          12
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          5,
+          14
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          6,
+          2
+        ],
+        [
+          6,
+          3
+        ],
+        [
+          6,
+          4
+        ],
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          6
+        ],
+        [
+          6,
+          7
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          6,
+          11
+        ],
+        [
+          6,
+          12
+        ],
+        [
+          6,
+          13
+        ],
+        [
+          6,
+          14
+        ],
+        [
+          7,
+          0
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          3
+        ],
+        [
+          7,
+          11
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          7,
+          13
+        ],
+        [
+          7,
+          14
+        ],
+        [
+          8,
+          0
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          8,
+          2
+        ],
+        [
+          8,
+          5
+        ],
+        [
+          8,
+          6
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          8,
+          13
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          9,
+          0
+        ],
+        [
+          9,
+          1
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          4
+        ],
+        [
+          9,
+          7
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          9,
+          12
+        ],
+        [
+          9,
+          13
+        ],
+        [
+          9,
+          14
+        ],
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          2
+        ],
+        [
+          10,
+          4
+        ],
+        [
+          10,
+          10
+        ],
+        [
+          10,
+          12
+        ],
+        [
+          10,
+          13
+        ],
+        [
+          10,
+          14
+        ],
+        [
+          11,
+          0
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          4
+        ],
+        [
+          11,
+          7
+        ],
+        [
+          11,
+          10
+        ],
+        [
+          11,
+          12
+        ],
+        [
+          11,
+          13
+        ],
+        [
+          11,
+          14
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          12,
+          2
+        ],
+        [
+          12,
+          5
+        ],
+        [
+          12,
+          8
+        ],
+        [
+          12,
+          9
+        ],
+        [
+          12,
+          12
+        ],
+        [
+          12,
+          13
+        ],
+        [
+          12,
+          14
+        ],
+        [
+          13,
+          0
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          3
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          13,
+          11
+        ],
+        [
+          13,
+          12
+        ],
+        [
+          13,
+          13
+        ],
+        [
+          13,
+          14
+        ],
+        [
+          14,
+          0
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          14,
+          2
+        ],
+        [
+          14,
+          3
+        ],
+        [
+          14,
+          5
+        ],
+        [
+          14,
+          8
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          14,
+          12
+        ],
+        [
+          14,
+          13
+        ],
+        [
+          14,
+          14
+        ],
+        [
+          15,
+          0
+        ],
+        [
+          15,
+          1
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          3
+        ],
+        [
+          15,
+          5
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          7
+        ],
+        [
+          15,
+          8
+        ],
+        [
+          15,
+          9
+        ],
+        [
+          15,
+          11
+        ],
+        [
+          15,
+          12
+        ],
+        [
+          15,
+          13
+        ],
+        [
+          15,
+          14
+        ],
+        [
+          16,
+          0
+        ],
+        [
+          16,
+          1
+        ],
+        [
+          16,
+          2
+        ],
+        [
+          16,
+          3
+        ],
+        [
+          16,
+          6
+        ],
+        [
+          16,
+          8
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          16,
+          12
+        ],
+        [
+          17,
+          0
+        ],
+        [
+          17,
+          1
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          3
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          11
+        ],
+        [
+          17,
+          12
+        ],
+        [
+          18,
+          0
+        ],
+        [
+          18,
+          1
+        ],
+        [
+          18,
+          2
+        ],
+        [
+          19,
+          0
+        ],
+        [
+          19,
+          1
+        ],
+        [
+          19,
+          2
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            19,
+            7
+          ],
+          "target_map": "exp1-2",
+          "target_pos": [
+            5,
+            7
+          ],
+          "target_dir": 2,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy10",
+          "pos": [
+            12,
+            6
+          ],
+          "enemy_id": 114,
+          "name": "踏雪无痕",
+          "hp": 250,
+          "mp": 0,
+          "atk": 32,
+          "def": 12,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy14",
+          "pos": [
+            13,
+            10
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy19",
+          "pos": [
+            16,
+            5
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy9",
+          "pos": [
+            13,
+            4
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy21",
+          "pos": [
+            13,
+            8
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            16,
+            9
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy24",
+          "pos": [
+            18,
+            5
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy6",
+          "pos": [
+            9,
+            8
+          ],
+          "enemy_id": 21,
+          "name": "永冻地脉精华",
+          "hp": 100,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 50,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 100,
+          "easy_only": false
+        },
+        {
+          "event": "enemy7",
+          "pos": [
+            10,
+            9
+          ],
+          "enemy_id": 21,
+          "name": "永冻地脉精华",
+          "hp": 100,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 50,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 100,
+          "easy_only": false
+        },
+        {
+          "event": "enemy8",
+          "pos": [
+            11,
+            8
+          ],
+          "enemy_id": 21,
+          "name": "永冻地脉精华",
+          "hp": 100,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 50,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 100,
+          "easy_only": false
+        },
+        {
+          "event": "enemy11",
+          "pos": [
+            10,
+            7
+          ],
+          "enemy_id": 21,
+          "name": "永冻地脉精华",
+          "hp": 100,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 50,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 100,
+          "easy_only": false
+        },
+        {
+          "event": "enemy12",
+          "pos": [
+            11,
+            11
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy18",
+          "pos": [
+            11,
+            3
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy22",
+          "pos": [
+            17,
+            7
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy20",
+          "pos": [
+            2,
+            2
+          ],
+          "enemy_id": 24,
+          "name": "类龙魔物",
+          "hp": 1,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "龙之威严": "8/10/30/2"
+          },
+          "raw_skills": {
+            "20148": "8/10/30/2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy3",
+          "pos": [
+            8,
+            3
+          ],
+          "enemy_id": 129,
+          "name": "刻造雪人",
+          "hp": 330,
+          "mp": 0,
+          "atk": 90,
+          "def": 32,
+          "spd": 11,
+          "exp": 3,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy4",
+          "pos": [
+            8,
+            11
+          ],
+          "enemy_id": 129,
+          "name": "刻造雪人",
+          "hp": 330,
+          "mp": 0,
+          "atk": 90,
+          "def": 32,
+          "spd": 11,
+          "exp": 3,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy33",
+          "pos": [
+            7,
+            5
+          ],
+          "enemy_id": 25,
+          "name": "雪人僵尸",
+          "hp": 600,
+          "mp": 0,
+          "atk": 84,
+          "def": 35,
+          "spd": 13,
+          "exp": 4,
+          "gold": 3,
+          "skills": {
+            "撕咬": "20"
+          },
+          "raw_skills": {
+            "20016": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy34",
+          "pos": [
+            7,
+            9
+          ],
+          "enemy_id": 25,
+          "name": "雪人僵尸",
+          "hp": 600,
+          "mp": 0,
+          "atk": 84,
+          "def": 35,
+          "spd": 13,
+          "exp": 4,
+          "gold": 3,
+          "skills": {
+            "撕咬": "20"
+          },
+          "raw_skills": {
+            "20016": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key3",
+          "pos": [
+            13,
+            6
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "red_gem",
+          "pos": [
+            16,
+            7
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 4,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem4",
+          "pos": [
+            14,
+            9
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "blue_hp",
+          "pos": [
+            9,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 1000,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            15,
+            4
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp11",
+          "pos": [
+            11,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp3",
+          "pos": [
+            10,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp4",
+          "pos": [
+            10,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp5",
+          "pos": [
+            8,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem3",
+          "pos": [
+            10,
+            5
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem5",
+          "pos": [
+            15,
+            10
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 12,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp",
+          "pos": [
+            12,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp2",
+          "pos": [
+            14,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door4",
+          "pos": [
+            18,
+            9
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "exp1-4": {
+      "room_id": "exp1-4",
+      "map_name": "蚀雪洞窟",
+      "mission_id": 12,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          5,
+          9
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          5,
+          12
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          5,
+          14
+        ],
+        [
+          6,
+          0
+        ],
+        [
+          6,
+          1
+        ],
+        [
+          6,
+          2
+        ],
+        [
+          6,
+          3
+        ],
+        [
+          6,
+          5
+        ],
+        [
+          6,
+          10
+        ],
+        [
+          6,
+          14
+        ],
+        [
+          7,
+          0
+        ],
+        [
+          7,
+          1
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          3
+        ],
+        [
+          7,
+          5
+        ],
+        [
+          7,
+          6
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          10
+        ],
+        [
+          7,
+          12
+        ],
+        [
+          7,
+          14
+        ],
+        [
+          8,
+          0
+        ],
+        [
+          8,
+          1
+        ],
+        [
+          8,
+          2
+        ],
+        [
+          8,
+          3
+        ],
+        [
+          8,
+          5
+        ],
+        [
+          8,
+          10
+        ],
+        [
+          8,
+          11
+        ],
+        [
+          8,
+          12
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          9,
+          0
+        ],
+        [
+          9,
+          1
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          3
+        ],
+        [
+          9,
+          8
+        ],
+        [
+          9,
+          10
+        ],
+        [
+          9,
+          14
+        ],
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          2
+        ],
+        [
+          10,
+          3
+        ],
+        [
+          10,
+          5
+        ],
+        [
+          10,
+          6
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          8
+        ],
+        [
+          10,
+          10
+        ],
+        [
+          10,
+          11
+        ],
+        [
+          10,
+          13
+        ],
+        [
+          10,
+          14
+        ],
+        [
+          11,
+          0
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          3
+        ],
+        [
+          11,
+          11
+        ],
+        [
+          11,
+          14
+        ],
+        [
+          12,
+          0
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          12,
+          2
+        ],
+        [
+          12,
+          3
+        ],
+        [
+          12,
+          4
+        ],
+        [
+          12,
+          5
+        ],
+        [
+          12,
+          6
+        ],
+        [
+          12,
+          7
+        ],
+        [
+          12,
+          8
+        ],
+        [
+          12,
+          14
+        ],
+        [
+          13,
+          0
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          3
+        ],
+        [
+          13,
+          4
+        ],
+        [
+          13,
+          5
+        ],
+        [
+          13,
+          6
+        ],
+        [
+          13,
+          8
+        ],
+        [
+          13,
+          11
+        ],
+        [
+          13,
+          14
+        ],
+        [
+          14,
+          0
+        ],
+        [
+          14,
+          3
+        ],
+        [
+          14,
+          4
+        ],
+        [
+          14,
+          5
+        ],
+        [
+          14,
+          6
+        ],
+        [
+          14,
+          8
+        ],
+        [
+          14,
+          10
+        ],
+        [
+          14,
+          11
+        ],
+        [
+          14,
+          13
+        ],
+        [
+          14,
+          14
+        ],
+        [
+          15,
+          0
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          4
+        ],
+        [
+          15,
+          6
+        ],
+        [
+          15,
+          8
+        ],
+        [
+          15,
+          10
+        ],
+        [
+          15,
+          14
+        ],
+        [
+          16,
+          0
+        ],
+        [
+          16,
+          10
+        ],
+        [
+          16,
+          11
+        ],
+        [
+          16,
+          12
+        ],
+        [
+          16,
+          14
+        ],
+        [
+          17,
+          0
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          4
+        ],
+        [
+          17,
+          6
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          10
+        ],
+        [
+          17,
+          12
+        ],
+        [
+          17,
+          14
+        ],
+        [
+          18,
+          0
+        ],
+        [
+          18,
+          3
+        ],
+        [
+          18,
+          4
+        ],
+        [
+          18,
+          5
+        ],
+        [
+          18,
+          6
+        ],
+        [
+          18,
+          7
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          10
+        ],
+        [
+          18,
+          14
+        ],
+        [
+          19,
+          0
+        ],
+        [
+          19,
+          1
+        ],
+        [
+          19,
+          2
+        ],
+        [
+          19,
+          3
+        ],
+        [
+          19,
+          4
+        ],
+        [
+          19,
+          5
+        ],
+        [
+          19,
+          6
+        ],
+        [
+          19,
+          7
+        ],
+        [
+          19,
+          8
+        ],
+        [
+          19,
+          9
+        ],
+        [
+          19,
+          10
+        ],
+        [
+          19,
+          11
+        ],
+        [
+          19,
+          12
+        ],
+        [
+          19,
+          13
+        ],
+        [
+          19,
+          14
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            5,
+            7
+          ],
+          "target_map": "exp1-2",
+          "target_pos": [
+            19,
+            7
+          ],
+          "target_dir": 1,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy5",
+          "pos": [
+            6,
+            8
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy19",
+          "pos": [
+            11,
+            8
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy20",
+          "pos": [
+            11,
+            5
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy21",
+          "pos": [
+            15,
+            5
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy22",
+          "pos": [
+            7,
+            13
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            17,
+            13
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            10,
+            9
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy3",
+          "pos": [
+            17,
+            9
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy25",
+          "pos": [
+            14,
+            7
+          ],
+          "enemy_id": 118,
+          "name": "北风遗孤",
+          "hp": 280,
+          "mp": 5,
+          "atk": 52,
+          "def": 23,
+          "spd": 6,
+          "exp": 1,
+          "gold": 1,
+          "skills": {
+            "凛冬将至": "0/1",
+            "休克疗法": "150/20/25"
+          },
+          "raw_skills": {
+            "20120": "0/1",
+            "20123": "150/20/25"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy16",
+          "pos": [
+            12,
+            11
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy32",
+          "pos": [
+            10,
+            12
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy33",
+          "pos": [
+            14,
+            12
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy34",
+          "pos": [
+            10,
+            4
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy24",
+          "pos": [
+            17,
+            5
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy17",
+          "pos": [
+            14,
+            3
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy26",
+          "pos": [
+            16,
+            1
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy27",
+          "pos": [
+            18,
+            3
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy28",
+          "pos": [
+            6,
+            12
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy29",
+          "pos": [
+            8,
+            8
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy30",
+          "pos": [
+            7,
+            9
+          ],
+          "enemy_id": 115,
+          "name": "乌云盖雪",
+          "hp": 300,
+          "mp": 0,
+          "atk": 42,
+          "def": 20,
+          "spd": 9,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy6",
+          "pos": [
+            14,
+            9
+          ],
+          "enemy_id": 122,
+          "name": "冬之花",
+          "hp": 240,
+          "mp": 0,
+          "atk": 82,
+          "def": 16,
+          "spd": 7,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "虚张声势": "35"
+          },
+          "raw_skills": {
+            "20002": "35"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy31",
+          "pos": [
+            2,
+            2
+          ],
+          "enemy_id": 24,
+          "name": "类龙魔物",
+          "hp": 1,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 0,
+          "gold": 0,
+          "skills": {
+            "龙之威严": "8/10/30/2"
+          },
+          "raw_skills": {
+            "20148": "8/10/30/2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy35",
+          "pos": [
+            16,
+            8
+          ],
+          "enemy_id": 25,
+          "name": "雪人僵尸",
+          "hp": 600,
+          "mp": 0,
+          "atk": 84,
+          "def": 35,
+          "spd": 13,
+          "exp": 4,
+          "gold": 3,
+          "skills": {
+            "撕咬": "20"
+          },
+          "raw_skills": {
+            "20016": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy36",
+          "pos": [
+            18,
+            12
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy4",
+          "pos": [
+            16,
+            6
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key3",
+          "pos": [
+            13,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key4",
+          "pos": [
+            11,
+            10
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_key5",
+          "pos": [
+            8,
+            6
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "blue_key2",
+          "pos": [
+            18,
+            9
+          ],
+          "item_id": 2,
+          "name": "蓝钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "green_gem5",
+          "pos": [
+            6,
+            6
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 6,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem3",
+          "pos": [
+            9,
+            11
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem4",
+          "pos": [
+            9,
+            7
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem6",
+          "pos": [
+            6,
+            4
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp8",
+          "pos": [
+            8,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp9",
+          "pos": [
+            6,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp10",
+          "pos": [
+            18,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem6",
+          "pos": [
+            15,
+            11
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 6,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem3",
+          "pos": [
+            9,
+            13
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem7",
+          "pos": [
+            15,
+            13
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp3",
+          "pos": [
+            11,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "green_hp4",
+          "pos": [
+            13,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 400,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem",
+          "pos": [
+            7,
+            11
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            17,
+            11
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp12",
+          "pos": [
+            13,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem8",
+          "pos": [
+            14,
+            2
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem9",
+          "pos": [
+            14,
+            4
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem4",
+          "pos": [
+            18,
+            2
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem5",
+          "pos": [
+            18,
+            4
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 1,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp13",
+          "pos": [
+            15,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp14",
+          "pos": [
+            17,
+            1
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem5",
+          "pos": [
+            16,
+            3
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp4",
+          "pos": [
+            12,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp15",
+          "pos": [
+            17,
+            7
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_gemEasy",
+          "pos": [
+            12,
+            12
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": true
+        }
+      ],
+      "doors": [
+        {
+          "event": "yellow_door4",
+          "pos": [
+            9,
+            5
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door5",
+          "pos": [
+            16,
+            4
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door6",
+          "pos": [
+            15,
+            7
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door",
+          "pos": [
+            15,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door2",
+          "pos": [
+            17,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door3",
+          "pos": [
+            16,
+            2
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": []
+    },
+    "exp1-5": {
+      "room_id": "exp1-5",
+      "map_name": "蚀雪洞窟",
+      "mission_id": 12,
+      "width": 25,
+      "height": 15,
+      "tile_layers": [
+        "floor",
+        "wall",
+        "terrain"
+      ],
+      "wall_cells": [
+        [
+          5,
+          0
+        ],
+        [
+          5,
+          1
+        ],
+        [
+          5,
+          2
+        ],
+        [
+          5,
+          3
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          5,
+          5
+        ],
+        [
+          5,
+          6
+        ],
+        [
+          5,
+          7
+        ],
+        [
+          5,
+          8
+        ],
+        [
+          5,
+          9
+        ],
+        [
+          5,
+          10
+        ],
+        [
+          5,
+          11
+        ],
+        [
+          5,
+          12
+        ],
+        [
+          5,
+          13
+        ],
+        [
+          5,
+          14
+        ],
+        [
+          6,
+          8
+        ],
+        [
+          6,
+          14
+        ],
+        [
+          7,
+          2
+        ],
+        [
+          7,
+          8
+        ],
+        [
+          7,
+          14
+        ],
+        [
+          8,
+          2
+        ],
+        [
+          8,
+          8
+        ],
+        [
+          8,
+          14
+        ],
+        [
+          9,
+          2
+        ],
+        [
+          9,
+          8
+        ],
+        [
+          9,
+          14
+        ],
+        [
+          10,
+          1
+        ],
+        [
+          10,
+          8
+        ],
+        [
+          10,
+          14
+        ],
+        [
+          11,
+          1
+        ],
+        [
+          11,
+          2
+        ],
+        [
+          11,
+          3
+        ],
+        [
+          11,
+          4
+        ],
+        [
+          11,
+          14
+        ],
+        [
+          12,
+          1
+        ],
+        [
+          12,
+          2
+        ],
+        [
+          12,
+          3
+        ],
+        [
+          12,
+          4
+        ],
+        [
+          13,
+          1
+        ],
+        [
+          13,
+          2
+        ],
+        [
+          13,
+          3
+        ],
+        [
+          13,
+          4
+        ],
+        [
+          13,
+          14
+        ],
+        [
+          14,
+          1
+        ],
+        [
+          14,
+          8
+        ],
+        [
+          14,
+          14
+        ],
+        [
+          15,
+          2
+        ],
+        [
+          15,
+          8
+        ],
+        [
+          15,
+          14
+        ],
+        [
+          16,
+          2
+        ],
+        [
+          16,
+          8
+        ],
+        [
+          16,
+          14
+        ],
+        [
+          17,
+          2
+        ],
+        [
+          17,
+          8
+        ],
+        [
+          17,
+          14
+        ],
+        [
+          18,
+          8
+        ],
+        [
+          18,
+          14
+        ],
+        [
+          19,
+          0
+        ],
+        [
+          19,
+          1
+        ],
+        [
+          19,
+          2
+        ],
+        [
+          19,
+          3
+        ],
+        [
+          19,
+          4
+        ],
+        [
+          19,
+          5
+        ],
+        [
+          19,
+          6
+        ],
+        [
+          19,
+          7
+        ],
+        [
+          19,
+          8
+        ],
+        [
+          19,
+          9
+        ],
+        [
+          19,
+          10
+        ],
+        [
+          19,
+          11
+        ],
+        [
+          19,
+          12
+        ],
+        [
+          19,
+          13
+        ],
+        [
+          19,
+          14
+        ]
+      ],
+      "ice_cells": [],
+      "water_cells": [],
+      "teleports": [
+        {
+          "event": "move",
+          "pos": [
+            12,
+            14
+          ],
+          "target_map": "exp1-2",
+          "target_pos": [
+            12,
+            0
+          ],
+          "target_dir": 0,
+          "easy_only": false
+        }
+      ],
+      "monsters": [
+        {
+          "event": "enemy12",
+          "pos": [
+            6,
+            2
+          ],
+          "enemy_id": 118,
+          "name": "北风遗孤",
+          "hp": 280,
+          "mp": 5,
+          "atk": 52,
+          "def": 23,
+          "spd": 6,
+          "exp": 1,
+          "gold": 1,
+          "skills": {
+            "凛冬将至": "0/1",
+            "休克疗法": "150/20/25"
+          },
+          "raw_skills": {
+            "20120": "0/1",
+            "20123": "150/20/25"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy13",
+          "pos": [
+            18,
+            2
+          ],
+          "enemy_id": 118,
+          "name": "北风遗孤",
+          "hp": 280,
+          "mp": 5,
+          "atk": 52,
+          "def": 23,
+          "spd": 6,
+          "exp": 1,
+          "gold": 1,
+          "skills": {
+            "凛冬将至": "0/1",
+            "休克疗法": "150/20/25"
+          },
+          "raw_skills": {
+            "20120": "0/1",
+            "20123": "150/20/25"
+          },
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 25,
+          "easy_only": false
+        },
+        {
+          "event": "enemy11",
+          "pos": [
+            6,
+            12
+          ],
+          "enemy_id": 21,
+          "name": "永冻地脉精华",
+          "hp": 100,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 50,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 100,
+          "easy_only": false
+        },
+        {
+          "event": "enemy14",
+          "pos": [
+            6,
+            10
+          ],
+          "enemy_id": 21,
+          "name": "永冻地脉精华",
+          "hp": 100,
+          "mp": 0,
+          "atk": 1,
+          "def": 0,
+          "spd": 1,
+          "exp": 50,
+          "gold": 0,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 100,
+          "easy_only": false
+        },
+        {
+          "event": "enemy34",
+          "pos": [
+            18,
+            10
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy35",
+          "pos": [
+            18,
+            12
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy23",
+          "pos": [
+            12,
+            12
+          ],
+          "enemy_id": 19,
+          "name": "霜死咒骸",
+          "hp": 360,
+          "mp": 0,
+          "atk": 85,
+          "def": 28,
+          "spd": 10,
+          "exp": 2,
+          "gold": 2,
+          "skills": {
+            "枯朽腐骨": "10",
+            "以太秘剑": "60"
+          },
+          "raw_skills": {
+            "20019": "10",
+            "20012": "60"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy17",
+          "pos": [
+            9,
+            6
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy18",
+          "pos": [
+            15,
+            6
+          ],
+          "enemy_id": 128,
+          "name": "塑形雪人",
+          "hp": 250,
+          "mp": 0,
+          "atk": 70,
+          "def": 27,
+          "spd": 11,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy",
+          "pos": [
+            9,
+            11
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy2",
+          "pos": [
+            15,
+            11
+          ],
+          "enemy_id": 126,
+          "name": "冰马俑",
+          "hp": 360,
+          "mp": 0,
+          "atk": 65,
+          "def": 38,
+          "spd": 9,
+          "exp": 2,
+          "gold": 0,
+          "skills": {
+            "生死与共": "25/10"
+          },
+          "raw_skills": {
+            "20124": "25/10"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy36",
+          "pos": [
+            12,
+            10
+          ],
+          "enemy_id": 20,
+          "name": "冰封残烛",
+          "hp": 480,
+          "mp": 0,
+          "atk": 80,
+          "def": 32,
+          "spd": 15,
+          "exp": 3,
+          "gold": 2,
+          "skills": {},
+          "raw_skills": {},
+          "phys_res": 0,
+          "mag_res": 25,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy19",
+          "pos": [
+            11,
+            11
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy20",
+          "pos": [
+            13,
+            11
+          ],
+          "enemy_id": 113,
+          "name": "霜死骨躯",
+          "hp": 160,
+          "mp": 0,
+          "atk": 90,
+          "def": 18,
+          "spd": 8,
+          "exp": 1,
+          "gold": 0,
+          "skills": {
+            "枯朽腐骨": "25",
+            "残躯腐心": "0"
+          },
+          "raw_skills": {
+            "20019": "25",
+            "20024": "0"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy15",
+          "pos": [
+            12,
+            2
+          ],
+          "enemy_id": 22,
+          "name": "寒霸龙幼体",
+          "hp": 1500,
+          "mp": 0,
+          "atk": 105,
+          "def": 40,
+          "spd": 12,
+          "exp": 400,
+          "gold": 100,
+          "skills": {
+            "龙之威严": "8/10/30/2"
+          },
+          "raw_skills": {
+            "20148": "8/10/30/2"
+          },
+          "phys_res": 20,
+          "mag_res": 20,
+          "skill_res": 60,
+          "easy_only": false
+        },
+        {
+          "event": "enemy57",
+          "pos": [
+            10,
+            4
+          ],
+          "enemy_id": 129,
+          "name": "刻造雪人",
+          "hp": 330,
+          "mp": 0,
+          "atk": 90,
+          "def": 32,
+          "spd": 11,
+          "exp": 3,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy58",
+          "pos": [
+            14,
+            4
+          ],
+          "enemy_id": 129,
+          "name": "刻造雪人",
+          "hp": 330,
+          "mp": 0,
+          "atk": 90,
+          "def": 32,
+          "spd": 11,
+          "exp": 3,
+          "gold": 0,
+          "skills": {
+            "坍雪寒裘": "2"
+          },
+          "raw_skills": {
+            "20119": "2"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy37",
+          "pos": [
+            7,
+            4
+          ],
+          "enemy_id": 25,
+          "name": "雪人僵尸",
+          "hp": 600,
+          "mp": 0,
+          "atk": 84,
+          "def": 35,
+          "spd": 13,
+          "exp": 4,
+          "gold": 3,
+          "skills": {
+            "撕咬": "20"
+          },
+          "raw_skills": {
+            "20016": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        },
+        {
+          "event": "enemy38",
+          "pos": [
+            17,
+            4
+          ],
+          "enemy_id": 25,
+          "name": "雪人僵尸",
+          "hp": 600,
+          "mp": 0,
+          "atk": 84,
+          "def": 35,
+          "spd": 13,
+          "exp": 4,
+          "gold": 3,
+          "skills": {
+            "撕咬": "20"
+          },
+          "raw_skills": {
+            "20016": "20"
+          },
+          "phys_res": 0,
+          "mag_res": 0,
+          "skill_res": 0,
+          "easy_only": false
+        }
+      ],
+      "items": [
+        {
+          "event": "yellow_key5",
+          "pos": [
+            8,
+            9
+          ],
+          "item_id": 1,
+          "name": "黄钥匙",
+          "value": 1,
+          "is_ability_seed": false,
+          "easy_only": false
+        },
+        {
+          "event": "Speed_Seed",
+          "pos": [
+            6,
+            13
+          ],
+          "item_id": 76,
+          "name": "速度之种",
+          "value": 1,
+          "is_ability_seed": true,
+          "easy_only": false
+        }
+      ],
+      "consumables": [
+        {
+          "event": "red_hp11",
+          "pos": [
+            18,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp10",
+          "pos": [
+            6,
+            6
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp12",
+          "pos": [
+            9,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp13",
+          "pos": [
+            15,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem2",
+          "pos": [
+            11,
+            9
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "blue_gem3",
+          "pos": [
+            13,
+            9
+          ],
+          "type_id": 5,
+          "type": "DEF",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem",
+          "pos": [
+            18,
+            13
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "red_gem2",
+          "pos": [
+            10,
+            6
+          ],
+          "type_id": 4,
+          "type": "ATK",
+          "value": 2,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp5",
+          "pos": [
+            16,
+            11
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp6",
+          "pos": [
+            16,
+            9
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp7",
+          "pos": [
+            10,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp8",
+          "pos": [
+            14,
+            3
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem3",
+          "pos": [
+            14,
+            6
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp9",
+          "pos": [
+            6,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hp10",
+          "pos": [
+            18,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem6",
+          "pos": [
+            8,
+            5
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem8",
+          "pos": [
+            8,
+            3
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem7",
+          "pos": [
+            16,
+            5
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "green_gem9",
+          "pos": [
+            16,
+            3
+          ],
+          "type_id": 6,
+          "type": "MDEF",
+          "value": 3,
+          "easy_only": false
+        },
+        {
+          "event": "maxhp_gem4",
+          "pos": [
+            8,
+            11
+          ],
+          "type_id": 2,
+          "type": "HPMAX",
+          "value": 100,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_hpEasy",
+          "pos": [
+            9,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": true
+        },
+        {
+          "event": "yellow_hpEasy2",
+          "pos": [
+            15,
+            4
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": true
+        },
+        {
+          "event": "yellow_hpEasy3",
+          "pos": [
+            11,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": true
+        },
+        {
+          "event": "yellow_hpEasy4",
+          "pos": [
+            13,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 200,
+          "easy_only": true
+        },
+        {
+          "event": "red_hp14",
+          "pos": [
+            8,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        },
+        {
+          "event": "red_hp15",
+          "pos": [
+            16,
+            13
+          ],
+          "type_id": 0,
+          "type": "HP",
+          "value": 500,
+          "easy_only": false
+        }
+      ],
+      "doors": [
+        {
+          "event": "blue_door5",
+          "pos": [
+            6,
+            3
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "blue_door6",
+          "pos": [
+            18,
+            3
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 2,
+          "check_item_name": "蓝钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "red_door",
+          "pos": [
+            7,
+            9
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 3,
+          "check_item_name": "红钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door4",
+          "pos": [
+            17,
+            9
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door5",
+          "pos": [
+            10,
+            13
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "yellow_door6",
+          "pos": [
+            14,
+            13
+          ],
+          "script": "BarrierEvent.gd",
+          "check_item_id": 1,
+          "check_item_name": "黄钥匙",
+          "check_item_value": 1,
+          "cost_item": true,
+          "easy_only": false
+        },
+        {
+          "event": "door3",
+          "pos": [
+            12,
+            3
+          ],
+          "script": "RegionBarrierEvent.gd",
+          "check_item_id": 0,
+          "check_item_name": "",
+          "check_item_value": 0,
+          "cost_item": true,
+          "easy_only": false
+        }
+      ],
+      "traps_gears": [],
+      "specials": [
+        {
+          "event": "enemy15",
+          "pos": [
+            12,
+            2
+          ],
+          "script": "CombinedEvent.gd",
+          "snippet": "{\n    \"type\": \"actionArr\",\n    \"actions\": [\n        {\n            \"type\": \"setValue\",\n            \"name\": {\n                \"type\": \"idStringExpr\",\n                \"id\": \"isbranch\"\n            },\n    "
+        }
+      ]
+    }
+  }
+}

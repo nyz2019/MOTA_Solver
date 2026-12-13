@@ -1,0 +1,14 @@
+{
+  "schema_version": "scarlet.codex.summary.v1",
+  "counts": {
+    "enemies": 842,
+    "skills": 365,
+    "equips": 185,
+    "talents": 88,
+    "items": 138,
+    "formulas": 174,
+    "formula_shops": 19,
+    "shops": 18,
+    "levels": 25
+  }
+}

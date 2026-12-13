@@ -1,0 +1,24 @@
+[package]
+name = "scarlet_rs"
+version = "0.1.0"
+edition = "2021"
+description = "Isolated PyO3/Rust exact Pareto & beam search kernel for Chronicle of Scarlet (scarlet/)"
+
+[lib]
+name = "_rust_core"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["python"]
+python = ["dep:pyo3"]
+extension-module = ["python", "pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.22", optional = true }
+rayon = "1.10"
+rustc-hash = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
