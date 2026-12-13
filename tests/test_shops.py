@@ -344,6 +344,107 @@ class GoldShopTests(unittest.TestCase):
         self.assertGreaterEqual(gj_fin.hp, 2000)
         self.assertGreater(gj_min, 0)
 
+    def test_shop_lns_polish_improves_suboptimal_shop_route(self):
+        from time import perf_counter
+        from mota.lightq_sample import Node
+        from mota.static_solver import (
+            TowerAnalysis, _shop_exchange_priority, _shop_lns_polish,
+        )
+
+        # Linear corridor: start (0,0) -> shop at (1,1) (adjacent to (1,0)) -> 5 monsters + atk gem -> goal
+        cells = {(1, x, 0) for x in range(8)}
+        shop_pos = (1, 1, 1)
+        shop = ShopIR(
+            id=1, at=shop_pos, name="测试金币商店", currency="gold",
+            pricing=("fixed",), counter_id=-1,
+            options=(ShopOption("+4攻", 20, attack=4), ShopOption("+4防", 20, defense=4)),
+        )
+        # Monsters give gold; fighting before buying +4 ATK bleeds far more than buying early
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (30, 12, 4, 0, 0, False, 1, 0, 20), "怪物001", "卫兵A"),
+            EventIR(2, (1, 2, 0), "monster", (30, 12, 4, 0, 0, False, 1, 0, 20), "怪物002", "卫兵B"),
+            EventIR(3, (1, 3, 0), "monster", (30, 12, 4, 0, 0, False, 1, 0, 20), "怪物003", "卫兵C"),
+            EventIR(4, (1, 4, 0), "monster", (30, 12, 4, 0, 0, False, 1, 0, 20), "怪物004", "卫兵D"),
+            EventIR(5, (1, 5, 0), "monster", (30, 12, 4, 0, 0, False, 1, 0, 20), "怪物005", "卫兵E"),
+            EventIR(6, (1, 6, 0), "stat", (2, 2), "红宝石", "红宝石"),
+            EventIR(7, (1, 7, 0), "goal", False, "出口", "出口"),
+        ]
+        ir = StaticTowerIR(
+            "synthetic_shop_lns", cells, {}, events,
+            IRState((1, 0, 0), 500, 10, 4, 0, 0, 0, (0, 0, 0, 0), 0, gold=20),
+            (1, 7, 0), (1, 99, 0), shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        # Build a deliberately suboptimal route: fight all 5 monsters first, THEN buy +4 ATK twice, then gem & goal
+        cur = Node(ir.initial)
+        for idx in (0, 1, 2, 3, 4):
+            contacts, _ = ir.reach(cur.state.done, cur.state.at)
+            origin, _ = contacts[idx]
+            cur = Node(ir.resolve(cur.state, idx, origin), cur, idx)
+        # Buy +4 ATK once at the very end (wasted too late)
+        cur = Node(ir.resolve_shop(cur.state, 0, 0, (1, 1, 0)), cur, ("shop", 0, 0))
+        for idx in (5, 6):
+            contacts, _ = ir.reach(cur.state.done, cur.state.at)
+            origin, _ = contacts[idx]
+            cur = Node(ir.resolve(cur.state, idx, origin), cur, idx)
+        sub_hp = cur.state.hp
+        heur = _shop_exchange_priority(analysis, 1.5, 1.4, 0.5)
+        polished = _shop_lns_polish(
+            ir, analysis, cur, heur, perf_counter() + 2.0, width=48, preserve_terminal_resources=False
+        )
+        self.assertGreater(polished.state.hp, sub_hp)
+        rec = ir.unpack_route(polished)
+        fin, _, min_hp = ir.verify_records(rec, require_economy=True)
+        self.assertEqual(fin.hp, polished.state.hp)
+        self.assertGreater(min_hp, 0)
+
+    def test_shop_tail_window_rescue_recovers_near_route(self):
+        from time import perf_counter
+        from mota.lightq_sample import Node
+        from mota.static_solver import TowerAnalysis, _shop_tail_window_rescue
+
+        # Corridor with a shop where buying DEF (instead of ATK) lets hero survive the final multi-hit boss
+        cells = {(1, x, 0) for x in range(8)}
+        shop = ShopIR(
+            id=1, at=(1, 1, 1), name="防御救命商店", currency="gold",
+            pricing=("fixed",), counter_id=-1,
+            options=(ShopOption("+2攻", 20, attack=2), ShopOption("+10防", 20, defense=10)),
+        )
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (10, 10, 0, 0, 0, False, 1, 0, 20), "怪物001", "小怪1"),
+            EventIR(2, (1, 2, 0), "monster", (10, 10, 0, 0, 0, False, 1, 0, 20), "怪物002", "小怪2"),
+            EventIR(3, (1, 3, 0), "monster", (10, 10, 0, 0, 0, False, 1, 0, 20), "怪物003", "小怪3"),
+            EventIR(4, (1, 4, 0), "monster", (10, 10, 0, 0, 0, False, 1, 0, 20), "怪物004", "小怪4"),
+            EventIR(5, (1, 5, 0), "monster", (10, 10, 0, 0, 0, False, 1, 0, 20), "怪物005", "小怪5"),
+            EventIR(6, (1, 6, 0), "monster", (100, 30, 0, 0, 0, False, 1, 0, 0), "怪物006", "高攻守门怪"),
+            EventIR(7, (1, 7, 0), "goal", False, "出口", "出口"),
+        ]
+        # Start HP=80, ATK=10, DEF=0. Boss hits 9 times * (30 - DEF):
+        # If hero buys +2 ATK 4 times -> DEF=0 -> boss takes 9*30=270 dmg -> dies!
+        # If tail rescue rolls back before those buys and buys +10 DEF x3 -> DEF=30 -> 0 dmg -> clears!
+        ir = StaticTowerIR(
+            "synthetic_shop_tail_rescue", cells, {}, events,
+            IRState((1, 0, 0), 80, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=0),
+            (1, 7, 0), (1, 99, 0), shops=(shop,),
+        )
+        analysis = TowerAnalysis(ir)
+        cur = Node(ir.initial)
+        for idx in (0, 1, 2, 3, 4):
+            contacts, _ = ir.reach(cur.state.done, cur.state.at)
+            origin, _ = contacts[idx]
+            cur = Node(ir.resolve(cur.state, idx, origin), cur, idx)
+        # Waste all 100G on wrong ATK buys so the anchor is stuck before the boss
+        for _ in range(5):
+            cur = Node(ir.resolve_shop(cur.state, 0, 0, (1, 1, 0)), cur, ("shop", 0, 0))
+        sol, _, _ = _shop_tail_window_rescue(
+            ir, analysis, cur, analysis.door_indices, perf_counter() + 2.0, width=64
+        )
+        self.assertIsNotNone(sol)
+        rec = ir.unpack_route(sol)
+        fin, _, min_hp = ir.verify_records(rec, require_economy=True)
+        self.assertGreater(fin.hp, 0)
+        self.assertGreater(min_hp, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

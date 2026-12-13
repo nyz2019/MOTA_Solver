@@ -5561,7 +5561,9 @@ def _find_bleed_spike(tower, node):
     return m_spike, max_loss, total_loss
 
 
-def _splice_shop_window(tower, analysis, chain, start_idx, end_idx, new_end):
+def _splice_shop_window(
+    tower, analysis, chain, start_idx, end_idx, new_end, *, preserve_terminal_resources=True
+):
     """Splice a shop-aware window chain into full prefix/route and replay suffix."""
     anchor = chain[start_idx]
     cur = anchor
@@ -5597,9 +5599,12 @@ def _splice_shop_window(tower, analysis, chain, start_idx, end_idx, new_end):
     end_target = chain[-1].state
     if cur.state.done != end_target.done:
         return None
+    if cur.state.hp <= end_target.hp:
+        return None
+    if not preserve_terminal_resources:
+        return cur
     if (
-        cur.state.hp > end_target.hp
-        and cur.state.attack >= end_target.attack
+        cur.state.attack >= end_target.attack
         and cur.state.defense >= end_target.defense
         and cur.state.ward >= end_target.ward
         and cur.state.gold >= end_target.gold
@@ -5610,8 +5615,10 @@ def _splice_shop_window(tower, analysis, chain, start_idx, end_idx, new_end):
     return None
 
 
-def _shop_lns_polish(tower, analysis, node, priority_fn, deadline, width=70):
-    """Sliding-window shop-aware LNS optimizing HP while preserving stats/shop_counts."""
+def _shop_lns_polish(
+    tower, analysis, node, priority_fn, deadline, width=70, *, preserve_terminal_resources=True
+):
+    """Sliding-window shop-aware LNS optimizing HP while preserving suffix legality."""
     best = node
     for win_size, stride in ((18, 8), (28, 12)):
         sw = 0
@@ -5634,7 +5641,9 @@ def _shop_lns_polish(tower, analysis, node, priority_fn, deadline, width=70):
             i = work_indices[sw] - 1
             j = work_indices[ew + 1] - 1 if ew + 1 < len(work_indices) else len(chain) - 1
             sw += stride
-            if j <= i + 1:
+            while j > i + 1 and chain[j].state.at not in analysis._parts:
+                j -= 1
+            if j <= i + 1 or chain[i].state.at not in analysis._parts:
                 continue
             st_i = chain[i].state
             st_j = chain[j].state
@@ -5648,16 +5657,77 @@ def _shop_lns_polish(tower, analysis, node, priority_fn, deadline, width=70):
             cand, _, _ = bucketed_beam_search(
                 tower, analysis, width, win_doors, priority_fn,
                 start_node=Node(st_i), accept_fn=accept,
-                deadline=min(deadline, perf_counter() + 0.30),
+                deadline=min(deadline, perf_counter() + 0.25),
                 allowed_event_mask=delta_done, target_done=st_j.done,
                 target_comp=target_comp, lazy_hp=False,
             )
             if cand is None or not all(a <= b for a, b in zip(cand.state.shop_counts, max_sc)):
                 continue
-            spliced = _splice_shop_window(tower, analysis, chain, i, j, cand)
+            spliced = _splice_shop_window(
+                tower,
+                analysis,
+                chain,
+                i,
+                j,
+                cand,
+                preserve_terminal_resources=preserve_terminal_resources,
+            )
             if spliced is not None and spliced.state.hp > best.state.hp:
                 best = spliced
     return best
+
+
+def _shop_tail_window_rescue(
+    tower, analysis, anchor, all_doors, deadline, *, width=200, enable_macros=False, diagnostics=None
+):
+    """Multi-heuristic tail-window rescue from a high-progress shop-tower near node."""
+    chain = _chain_nodes(anchor)
+    if len(chain) < 6 or perf_counter() >= deadline:
+        return None, None, 0
+    heurs = (
+        ("def", _shop_exchange_priority(analysis, 1.1, 2.0, 0.5), True),
+        ("atk", _shop_exchange_priority(analysis, 2.2, 1.0, 0.4), True),
+        ("bal_nohp", _shop_exchange_priority(analysis, 1.45, 1.45, 1.0), False),
+    )
+    fracs = (0.90, 0.80, 0.68) if len(chain) >= 24 else (0.75, 0.50)
+    total_exp = 0
+    best_near = None
+    best_near_key = None
+    for frac in fracs:
+        if perf_counter() >= deadline:
+            break
+        cp_idx = max(1, min(len(chain) - 2, int(len(chain) * frac)))
+        start_node = chain[cp_idx]
+        for _, rheur, allow_hp in heurs:
+            now = perf_counter()
+            if now >= deadline:
+                break
+            step_dl = min(deadline, now + min(0.85, max(0.20, (deadline - now) * 0.40)))
+            sol, near, expanded = bucketed_beam_search(
+                tower,
+                analysis,
+                width,
+                all_doors,
+                rheur,
+                start_node=start_node,
+                deadline=step_dl,
+                enable_macros=enable_macros,
+                lazy_hp=True,
+                diagnostics=diagnostics,
+                allow_hp_buys=allow_hp,
+                goal_progress_bonus=300.0,
+                macro_cap_frac=0.25,
+                diversity_mode=1,
+            )
+            total_exp += expanded
+            if sol is not None:
+                return sol, near or best_near, total_exp
+            if near is not None:
+                nkey = ((near.state.done & (analysis.work_mask | analysis.gem_mask)).bit_count(), near.state.hp)
+                if best_near_key is None or nkey > best_near_key:
+                    best_near = near
+                    best_near_key = nkey
+    return None, best_near, total_exp
 
 
 def _choke_point_deferral_search(
@@ -6642,10 +6712,13 @@ def solve_tower(
                 prog_mask_r3 = analysis.work_mask | analysis.gem_mask
                 cp_anchors = _select_r3_anchors(r3_anchors, best_near, prog_mask_r3, limit=2)
                 cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5)
+                cp_def_heur = _shop_exchange_priority(analysis, 1.1, 2.0, 0.5)
                 cp_bal_heur = _shop_exchange_priority(analysis, 1.45, 1.45, 1.0)
                 cp_w = min(max(width * 2, 500), 650) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
                 rescue_specs = [
+                    (0.90, cp_def_heur, True, "90_def"),
                     (0.85, cp_heur, True, "85"),
+                    (0.80, cp_def_heur, True, "80_def"),
                     (0.80, cp_heur, True, "80"),
                     (0.75, cp_bal_heur, False, "75_nohp"),
                     (0.65, cp_heur, True, "65"),
@@ -6770,8 +6843,61 @@ def solve_tower(
             "improvements": rep_logs,
         }, run_diagnostics)
 
-    # Stage 3: Sliding-window LNS polishing (remaining budget; disabled for shop towers)
-    if not analysis.has_shops and best is not None and perf_counter() < deadline:
+    # Stage 3: Sliding-window LNS polishing (remaining budget)
+    if analysis.has_shops and score_mode == "hp" and best is not None and deadline - perf_counter() >= 0.25:
+        lns_start = perf_counter()
+        before_hp = best.state.hp
+        lns_heur = (
+            best_heur
+            if best_heur is not None
+            else _shop_exchange_priority(analysis, 1.5, 1.4, 0.5)
+        )
+        lns_dl = min(deadline, lns_start + min(2.0, (deadline - lns_start) * 0.60))
+        best = _shop_lns_polish(
+            tower,
+            analysis,
+            best,
+            lns_heur,
+            lns_dl,
+            width=min(max(width // 4, 48), 80),
+            preserve_terminal_resources=False,
+        )
+        log_run({
+            "run": "shop_lns_exit",
+            "seconds": round(perf_counter() - lns_start, 2),
+            "before_hp": before_hp,
+            "after_hp": best.state.hp,
+        }, new_diagnostics())
+    elif analysis.has_shops and score_mode == "hp" and best is None and best_near is not None and deadline - perf_counter() >= 0.25:
+        rescue_start = perf_counter()
+        rescue_diag = new_diagnostics()
+        sol, near, expanded = _shop_tail_window_rescue(
+            tower,
+            analysis,
+            best_near,
+            all_doors,
+            deadline,
+            width=min(max(width, 160), 320),
+            enable_macros=enable_macros,
+            diagnostics=rescue_diag,
+        )
+        total_expanded += expanded
+        if sol is not None:
+            best = sol
+            best_heur = best_near_heur or _shop_exchange_priority(analysis, 1.5, 1.4, 0.5)
+        best_near, best_near_key, best_near_heur = _update_near(
+            tower, analysis, near, best_near, best_near_key, best_near_heur, best_near_heur, req_complete_nears
+        )
+        prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
+        log_run({
+            "run": "shop_tail_rescue",
+            "seconds": round(perf_counter() - rescue_start, 2),
+            "expanded": expanded,
+            "exit_hp": sol.state.hp if sol is not None else None,
+            "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+            "near_hp": near.state.hp if near else None,
+        }, rescue_diag)
+    elif not analysis.has_shops and best is not None and perf_counter() < deadline:
         lns_start = perf_counter()
         before_hp = best.state.hp
         run_diagnostics = new_diagnostics()
