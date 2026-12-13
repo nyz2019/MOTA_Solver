@@ -7,10 +7,17 @@ from types import SimpleNamespace
 import unittest
 from urllib.request import Request, urlopen
 
-from mota.assistant import _load_tower_from_args, advise_live_state, make_companion_server
+from mota.assistant import (
+    _load_tower_from_args,
+    advise_live_state,
+    compute_breakpoint_radar,
+    compute_shop_what_if,
+    make_companion_server,
+    with_live_state,
+)
 from mota.audit import audit_tower
 from mota.datasets.pcg import generate_tower
-from mota.ir import EventIR, IRState, StaticTowerIR
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 
 
 class CompanionAssistantTests(unittest.TestCase):
@@ -86,6 +93,72 @@ class CompanionAssistantTests(unittest.TestCase):
             advice = advise_live_state(tower, seconds=1.0, width=80)
             self.assertEqual(advice["status"], "solved")
 
+    def test_with_live_state_preserves_prereqs_mutations_vampire_and_shop_unlock(self):
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 0, 1), (1, 1, 1)}
+        # Vampire monster: extra tuple index 5 = vampire percent (20% of hero_hp)
+        vamp_base = (30, 8, 2, 0, False, False, 1, 0, 5, (0, 0, 0, 0, 0, 20, False, 0))
+        vamp_mutated = (60, 12, 6, 0, False, False, 1, 0, 10, (0, 0, 0, 0, 0, 20, False, 0))
+        events = [
+            EventIR(1, (1, 1, 0), "gold", 20, "解锁石碑"),
+            EventIR(2, (1, 0, 1), "monster", vamp_base, "吸血蝠"),
+            EventIR(3, (1, 2, 0), "goal", None, "终点"),
+        ]
+        remote_shop = ShopIR(
+            id=77,
+            at=(1, 1, 1),
+            name="快捷商店",
+            currency="gold",
+            pricing=("linear", 10, 0),
+            counter_id=0,
+            options=(ShopOption(label="攻+4", cost=10, attack=4),),
+            remote=True,
+            remote_floors=frozenset({1}),
+            unlock_at=(1, 1, 0),
+        )
+        initial = IRState((1, 0, 0), 200, 10, 4, 0, 0, 0, (0, 0, 0, 0), 0, gold=20, shop_counts=(0,))
+        tower = StaticTowerIR(
+            name="live_sync_case",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=initial,
+            boss_at=(1, 0, 1),
+            exit_at=(1, 2, 0),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(remote_shop,),
+            event_prereqs={(1, 2, 0): [(1, 1, 0)]},
+            cell_prereqs={(1, 2, 0): [(1, 1, 0)]},
+            enemy_mutations={(1, 0, 1): [((1, 1, 0), vamp_mutated)]},
+        )
+        live = with_live_state(tower, initial)
+        self.assertEqual(live.event_prereqs, tower.event_prereqs)
+        self.assertEqual(live.cell_prereqs, tower.cell_prereqs)
+        self.assertEqual(live.enemy_mutations, tower.enemy_mutations)
+        self.assertEqual(live.shop_unlock_mask, tower.shop_unlock_mask)
+
+        # Before unlock_at (1, 1, 0) is cleared, remote shop must NOT be recommended
+        self.assertEqual(compute_shop_what_if(live, initial), [])
+
+        # Vampire base loss must reflect hero_hp=200 (20% = 40 extra vampire damage)
+        radar_before = compute_breakpoint_radar(live, initial)
+        self.assertEqual(len(radar_before), 1)
+        expected_vamp_loss = live.battle_loss(vamp_base, initial.attack, initial.defense, 0, hero_hp=200)
+        no_hp_loss = live.battle_loss(vamp_base, initial.attack, initial.defense, 0, hero_hp=0)
+        self.assertGreater(expected_vamp_loss, no_hp_loss)
+        self.assertEqual(radar_before[0]["current_loss"], expected_vamp_loss)
+
+        # After clearing (1, 1, 0), remote shop unlocks and monster mutates to vamp_mutated
+        unlocked_state = replace(initial, done=1 << 0)
+        shop_adv = compute_shop_what_if(live, unlocked_state)
+        self.assertEqual(len(shop_adv), 1)
+        self.assertTrue(shop_adv[0]["affordable"])
+
+        radar_after = compute_breakpoint_radar(live, unlocked_state)
+        expected_mut_loss = live.battle_loss(vamp_mutated, unlocked_state.attack, unlocked_state.defense, 0, hero_hp=200)
+        self.assertEqual(radar_after[0]["current_loss"], expected_mut_loss)
+        self.assertNotEqual(expected_mut_loss, expected_vamp_loss)
+
 
 class DesignerAuditTests(unittest.TestCase):
     def test_audit_healthy_pcg_tower_passes_without_errors(self):
@@ -149,6 +222,61 @@ class DesignerAuditTests(unittest.TestCase):
             self.assertEqual(tower.metadata["engine"], "h5mota")
             report = audit_tower(tower, seconds=1.0, width=80)
             self.assertTrue(report["summary"]["solved"])
+
+    def test_audit_multi_key_tuple_shop_key_supply_unused_shop_and_bottleneck(self):
+        cells = {(1, x, 0) for x in range(7)} | {(1, 0, 1), (1, 1, 1)}
+        key_shop = ShopIR(
+            id=80,
+            at=(1, 0, 1),
+            name="钥匙商店",
+            currency="gold",
+            pricing=("linear", 5, 0),
+            counter_id=0,
+            options=(ShopOption(label="买红钥匙", cost=5, keys=((2, 1),)),),
+        )
+        unused_shop = ShopIR(
+            id=81,
+            at=(1, 1, 1),
+            name="冗余商店",
+            currency="gold",
+            pricing=("linear", 999, 0),
+            counter_id=1,
+            options=(ShopOption(label="极贵加攻", cost=999, attack=1),),
+        )
+        events = [
+            EventIR(1, (1, 1, 0), "key", ((0, 1), (1, 1)), "黄蓝钥匙串"),
+            EventIR(2, (1, 2, 0), "door", 0, "黄门"),
+            EventIR(3, (1, 3, 0), "door", 1, "蓝门"),
+            EventIR(4, (1, 4, 0), "door", 2, "红门"),
+            # Tight battle: hero hp=20, atk=10, def=2 vs monster hp=30, atk=11, def=0 -> 3 hits, 2 counterattacks -> 18 dmg -> hp=2
+            EventIR(5, (1, 5, 0), "monster", (30, 11, 0, 0, False, False, 1, 0, 0), "高压守卫"),
+            EventIR(6, (1, 6, 0), "goal", None, "通关口"),
+        ]
+        initial = IRState((1, 0, 0), 20, 10, 2, 0, 0, 0, (0, 0, 0, 0), 0, gold=5, shop_counts=(0, 0))
+        tower = StaticTowerIR(
+            name="audit_key_shop_case",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=initial,
+            boss_at=(1, 5, 0),
+            exit_at=(1, 6, 0),
+            objective="reach_goal",
+            use_ward=False,
+            shops=(key_shop, unused_shop),
+        )
+        report = audit_tower(tower, seconds=3.0, width=120)
+        self.assertTrue(report["summary"]["solved"])
+        codes = {f["code"] for f in report["findings"]}
+        # Multi-key tuple + shop red key supply must NOT trigger false zero_key_supply
+        self.assertNotIn("zero_key_supply", codes)
+        # Unused shop + tight HP bottleneck must be reported
+        self.assertIn("unused_shop", codes)
+        self.assertIn("tight_hp_bottleneck", codes)
+        self.assertEqual(len(report["summary"]["unused_shops"]), 1)
+        self.assertEqual(report["summary"]["unused_shops"][0]["shop_name"], "冗余商店")
+        self.assertIsNotNone(report["summary"]["bottleneck_step"])
+        self.assertEqual(report["summary"]["bottleneck_step"]["hp_after"], 2)
 
 
 if __name__ == "__main__":

@@ -11,9 +11,25 @@ from .static_solver import solve_tower
 
 def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
     """Create a live StaticTowerIR view starting from an arbitrary mid-game state."""
-    sentry_events = frozenset(
-        i for i in range(len(tower.events)) if tower.sentries & (1 << i)
-    )
+    event_prereqs = {
+        tower.events[idx].at: [
+            tower.events[j].at for j in range(len(tower.events)) if mask & (1 << j)
+        ]
+        for idx, mask in getattr(tower, "event_prereqs", {}).items()
+    } or None
+    cell_prereqs = {
+        pos: [
+            tower.events[j].at for j in range(len(tower.events)) if mask & (1 << j)
+        ]
+        for pos, mask in getattr(tower, "cell_prereqs", {}).items()
+    } or None
+    enemy_mutations = {
+        tower.events[idx].at: [
+            (tower.events[trig_bit.bit_length() - 1].at, new_val)
+            for trig_bit, new_val in muts
+        ]
+        for idx, muts in getattr(tower, "enemy_mutations", {}).items()
+    } or None
     return StaticTowerIR(
         name=f"{tower.name}@live",
         cells=tower.cells,
@@ -27,14 +43,17 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
         growth=tower.growth,
         key_names=tower.key_names,
         gate_at=tower.gate_at,
-        sentry_events=sentry_events,
+        sentry_events=tower.sentry_events,
         use_ward=tower.use_ward,
         shops=tower.shops,
         metadata=dict(tower.metadata),
+        event_prereqs=event_prereqs,
+        cell_prereqs=cell_prereqs,
+        enemy_mutations=enemy_mutations,
     )
 
 
-def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3), top_n=8):
+def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3, 5), top_n=8):
     """Rank reachable monsters by HP saved from small ATK/DEF increments (临界点雷达)."""
     contacts, _ = tower.reach(state.done, state.at)
     entries = []
@@ -42,14 +61,15 @@ def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3), t
         ev = tower.events[idx]
         if ev.kind != "monster":
             continue
-        base_loss = tower.battle_loss(ev.value, state.attack, state.defense, state.ward)
+        eff_enemy = tower.effective_enemy(idx, state.done)
+        base_loss = tower.battle_loss(eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp)
         atk_gains = {}
         def_gains = {}
         best_save = 0
         best_tip = None
 
         for d in deltas:
-            new_atk_loss = tower.battle_loss(ev.value, state.attack + d, state.defense, state.ward)
+            new_atk_loss = tower.battle_loss(eff_enemy, state.attack + d, state.defense, state.ward, hero_hp=state.hp)
             if new_atk_loss is not None:
                 if base_loss is None:
                     atk_gains[f"+{d}atk"] = "breaks_defense"
@@ -63,7 +83,7 @@ def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3), t
                         best_save = saved
                         best_tip = f"+{d}攻省{saved}血"
 
-            new_def_loss = tower.battle_loss(ev.value, state.attack, state.defense + d, state.ward)
+            new_def_loss = tower.battle_loss(eff_enemy, state.attack, state.defense + d, state.ward, hero_hp=state.hp)
             if new_def_loss is not None and base_loss is not None and new_def_loss < base_loss:
                 saved = base_loss - new_def_loss
                 def_gains[f"+{d}def"] = saved
@@ -93,35 +113,37 @@ def compute_shop_what_if(tower: StaticTowerIR, state):
         return []
     contacts, cells = tower.reach(state.done, state.at)
     reachable_monsters = [
-        tower.events[idx] for idx in contacts if tower.events[idx].kind == "monster"
+        (idx, tower.effective_enemy(idx, state.done))
+        for idx in contacts
+        if tower.events[idx].kind == "monster"
     ]
     advice = []
 
     for s_idx, shop in enumerate(tower.shops):
+        req = tower.shop_unlock_mask.get(s_idx, 0)
+        if req and (state.done & req) != req:
+            continue
         sc = tower._find_shop_contact(cells, shop, state.at)
         if sc is None:
             continue
+        origin, _ = sc
         for o_idx, opt in enumerate(shop.options):
             price = shop.price(o_idx, getattr(state, "shop_counts", ()))
-            if shop.currency == "gold":
-                balance = getattr(state, "gold", 0)
-            elif shop.currency == "xp":
-                balance = state.xp
-            else:
-                balance = getattr(state, "lp", 0)
-            affordable = balance >= price
+            affordable = tower.resolve_shop(state, s_idx, o_idx, origin) is not None
 
             # Estimate immediate HP value: direct HP gain + damage saved across reachable monsters
             saved_total = opt.hp
             broken_count = 0
             if opt.attack or opt.defense or opt.ward:
-                for m_ev in reachable_monsters:
-                    before = tower.battle_loss(m_ev.value, state.attack, state.defense, state.ward)
+                after_hp = max(1, state.hp + opt.hp)
+                for _m_idx, eff_enemy in reachable_monsters:
+                    before = tower.battle_loss(eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp)
                     after = tower.battle_loss(
-                        m_ev.value,
+                        eff_enemy,
                         state.attack + opt.attack,
                         state.defense + opt.defense,
                         state.ward + opt.ward,
+                        hero_hp=after_hp,
                     )
                     if before is None and after is not None:
                         broken_count += 1
@@ -162,7 +184,8 @@ def compute_live_warnings(tower: StaticTowerIR, state):
             safe_moves += 1
         else:
             if ev.kind == "monster":
-                loss = tower.battle_loss(ev.value, state.attack, state.defense, state.ward)
+                eff_enemy = tower.effective_enemy(idx, state.done)
+                loss = tower.battle_loss(eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp)
                 if loss is None:
                     unbreakable.append(ev.display_name or ev.name)
             elif ev.kind == "door":
@@ -170,6 +193,9 @@ def compute_live_warnings(tower: StaticTowerIR, state):
 
     if tower.shops:
         for s_idx, shop in enumerate(tower.shops):
+            req = tower.shop_unlock_mask.get(s_idx, 0)
+            if req and (state.done & req) != req:
+                continue
             sc = tower._find_shop_contact(cells, shop, state.at)
             if sc is None:
                 continue

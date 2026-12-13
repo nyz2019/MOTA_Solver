@@ -19,27 +19,49 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
             "message": f"静态健康检查失败: {health_reason}",
         })
 
-    # Key supply vs. door demand check
+    # Key supply vs. door demand check (supports multi-key tuples and shop key supply)
     key_supply = list(tower.initial.keys)
+    shop_key_supply = [False] * len(key_supply)
     door_demand = [0] * len(key_supply)
     total_monsters = 0
     total_doors = 0
     for ev in tower.events:
-        if ev.kind == "key" and isinstance(ev.value, int) and 0 <= ev.value < len(key_supply):
-            key_supply[ev.value] += 1
+        if ev.kind == "key":
+            if isinstance(ev.value, int) and 0 <= ev.value < len(key_supply):
+                key_supply[ev.value] += 1
+            elif isinstance(ev.value, (tuple, list)):
+                for item in ev.value:
+                    if isinstance(item, (tuple, list)) and len(item) >= 2 and isinstance(item[0], int):
+                        c_idx, cnt = item[0], int(item[1])
+                        if 0 <= c_idx < len(key_supply) and cnt > 0:
+                            key_supply[c_idx] += cnt
+        elif ev.kind == "trade" and isinstance(ev.value, (tuple, list)) and len(ev.value) >= 3:
+            reward = ev.value[2]
+            if isinstance(reward, dict) and reward.get("keys"):
+                for c_idx, dk in enumerate(reward["keys"]):
+                    if c_idx < len(key_supply) and dk > 0:
+                        key_supply[c_idx] += int(dk)
         elif ev.kind == "door" and isinstance(ev.value, int) and 0 <= ev.value < len(door_demand):
             door_demand[ev.value] += 1
             total_doors += 1
         elif ev.kind == "monster":
             total_monsters += 1
 
+    for shop in tower.shops:
+        for opt in shop.options:
+            for item in opt.keys or ():
+                if isinstance(item, (tuple, list)) and len(item) >= 2 and isinstance(item[0], int):
+                    c_idx, dk = item[0], int(item[1])
+                    if 0 <= c_idx < len(shop_key_supply) and dk > 0:
+                        shop_key_supply[c_idx] = True
+
     for color_idx, (sup, dem) in enumerate(zip(key_supply, door_demand)):
         cname = tower.key_names[color_idx] if color_idx < len(tower.key_names) else f"color_{color_idx}"
-        if dem > 0 and sup == 0:
+        if dem > 0 and sup == 0 and not shop_key_supply[color_idx]:
             findings.append({
                 "severity": "warning",
                 "code": "zero_key_supply",
-                "message": f"{cname}门有 {dem} 扇，但地图与初始库存中无{cname}钥匙（请确认是否由商店提供）",
+                "message": f"{cname}门有 {dem} 扇，但地图、初始库存与商店中均无{cname}钥匙",
             })
 
     sol, _ = solve_tower(tower, seconds=seconds, width=width)
@@ -55,6 +77,8 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
         "monsters_killed": None,
         "doors_opened": None,
         "top_losses": [],
+        "unused_shops": [],
+        "bottleneck_step": None,
     }
 
     if sol is None:
@@ -73,9 +97,33 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
     doors_opened = sum(1 for step in route if step["类别"] == "door")
     monsters_killed = counts.get("monster", 0)
     loss_by_monster = Counter()
-    for step in route:
+    used_shop_ids = set()
+    bottleneck_step = None
+    for step_idx, step in enumerate(route, start=1):
         if step["类别"] == "monster" and step["HP变化"] < 0:
             loss_by_monster[step.get("怪物名") or str(step["事件ID"])] += -step["HP变化"]
+        elif step["类别"] == "shop":
+            used_shop_ids.add(step.get("商店ID", step.get("事件ID")))
+        if bottleneck_step is None and step["HP"] == lowest:
+            bottleneck_step = {
+                "step": step_idx,
+                "at": list(step["事件位置"]),
+                "kind": step["类别"],
+                "name": step.get("怪物名") or str(step["事件ID"]),
+                "hp_delta": step["HP变化"],
+                "hp_after": step["HP"],
+            }
+
+    unused_shops = []
+    for s_idx, shop in enumerate(tower.shops):
+        if shop.id not in used_shop_ids:
+            req = tower.shop_unlock_mask.get(s_idx, 0)
+            unlocked = (not req) or ((final.done & req) == req)
+            unused_shops.append({
+                "shop_index": s_idx,
+                "shop_name": shop.name,
+                "unlocked": unlocked,
+            })
 
     summary.update({
         "optimal_hp": final.hp,
@@ -84,7 +132,31 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
         "monsters_killed": monsters_killed,
         "doors_opened": doors_opened,
         "top_losses": [{"monster": k, "loss": v} for k, v in loss_by_monster.most_common(5)],
+        "unused_shops": unused_shops,
+        "bottleneck_step": bottleneck_step,
     })
+
+    if unused_shops:
+        labels = [
+            f"{u['shop_name']}({'已解锁未用' if u['unlocked'] else '未解锁'})"
+            for u in unused_shops
+        ]
+        findings.append({
+            "severity": "info",
+            "code": "unused_shop",
+            "message": f"最优路线中存在未使用的冗余商店: {', '.join(labels)}",
+        })
+
+    if bottleneck_step is not None and lowest <= max(10, tower.initial.hp // 10):
+        findings.append({
+            "severity": "info",
+            "code": "tight_hp_bottleneck",
+            "message": (
+                f"最高压血线瓶颈出现在第 #{bottleneck_step['step']} 步 "
+                f"({bottleneck_step['name']} @ {bottleneck_step['at']}): "
+                f"HP 降至 {bottleneck_step['hp_after']}"
+            ),
+        })
 
     if greedy_hp is not None and final.hp > 0:
         gap = (final.hp - greedy_hp) / final.hp

@@ -92,6 +92,8 @@ class VisualizerTests(unittest.TestCase):
         self.assertIn('id="step-slider"', html_out)
         self.assertIn('id="floor-grid"', html_out)
         self.assertIn('id="cell-inspector"', html_out)
+        self.assertIn('id="radar-tbody"', html_out)
+        self.assertIn("function renderRadar(", html_out)
         self.assertIn('id="route-data"', html_out)
 
         # XSS escaping checks: raw <script> or <b> must never appear unescaped in HTML or JSON block

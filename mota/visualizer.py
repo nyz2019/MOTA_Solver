@@ -1782,6 +1782,13 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
         <div class="inspector-title">将鼠标悬停在地图任意格子上</div>
         <div class="muted">可实时查看该怪物的攻防血金、特殊属性、当前战损、下一攻临界减伤，以及本路线将在第几步处理它。</div>
       </div>
+      <h2 style="margin-top:10px">当前步临界点雷达 Top-3（+1/+2/+5 攻防）</h2>
+      <div class="table-scroll" style="max-height:140px">
+        <table>
+          <thead><tr><th>怪物</th><th>当前损血</th><th>最高收益临界</th></tr></thead>
+          <tbody id="radar-tbody"></tbody>
+        </table>
+      </div>
       <h2 style="margin-top:10px">近期动作序列（点击跳步）</h2>
       <div class="table-scroll" style="max-height:255px">
         <table>
@@ -2087,7 +2094,110 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
 
     renderFloorTabs(s.floor);
     renderGrid(s, fdata);
+    renderRadar(s, fdata);
     renderNearby(cur);
+  }}
+
+  function renderRadar(s, fdata) {{
+    const radarBody = document.getElementById("radar-tbody");
+    if (!radarBody) return;
+    radarBody.innerHTML = "";
+    const deltas = [1, 2, 5];
+    const items = [];
+    const seen = new Set();
+    const scanFloor = (fd) => {{
+      if (!fd) return;
+      for (const ev of fd.events || []) {{
+        if (ev.kind !== "monster") continue;
+        if (ev.cleared_step !== null && ev.cleared_step !== undefined && ev.cleared_step <= cur) continue;
+        const resolved = resolveMonsterAtStep(ev, cur);
+        const en = resolved.enemy;
+        if (!en) continue;
+        const key = (resolved.name || ev.name) + "|" + en.join(",");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const baseLoss = battleLoss(en, s.atk, s.def, s.ward, s.hp);
+        let bestSave = 0;
+        let breaksDef = false;
+        let bestTip = "";
+        for (const d of deltas) {{
+          const atkLoss = battleLoss(en, s.atk + d, s.def, s.ward, s.hp);
+          if (atkLoss !== null) {{
+            if (baseLoss === null) {{
+              if (!breaksDef) {{
+                breaksDef = true;
+                bestSave = 1e9 - d;
+                bestTip = "+" + d + "攻破防(损" + atkLoss + ")";
+              }}
+            }} else if (atkLoss < baseLoss) {{
+              const saved = baseLoss - atkLoss;
+              if (saved > bestSave) {{
+                bestSave = saved;
+                bestTip = "+" + d + "攻省" + saved + "血";
+              }}
+            }}
+          }}
+          const defLoss = battleLoss(en, s.atk, s.def + d, s.ward, s.hp);
+          if (defLoss !== null && baseLoss !== null && defLoss < baseLoss) {{
+            const saved = baseLoss - defLoss;
+            if (saved > bestSave) {{
+              bestSave = saved;
+              bestTip = "+" + d + "防省" + saved + "血";
+            }}
+          }}
+        }}
+        if (bestSave > 0) {{
+          items.push({{
+            name: resolved.name || ev.name,
+            floor: fd.floor,
+            x: ev.x,
+            y: ev.y,
+            baseLoss,
+            bestSave,
+            breaksDef,
+            bestTip,
+            en,
+            ev
+          }});
+        }}
+      }}
+    }};
+    scanFloor(fdata);
+    items.sort((a, b) => (b.bestSave - a.bestSave) || ((a.baseLoss === null ? 1 : 0) - (b.baseLoss === null ? 1 : 0)) || ((a.baseLoss || 0) - (b.baseLoss || 0)));
+    const top = items.slice(0, 3);
+    if (top.length === 0) {{
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 3;
+      td.className = "muted";
+      td.textContent = "本层当前无可优化临界点";
+      tr.appendChild(td);
+      radarBody.appendChild(tr);
+      return;
+    }}
+    for (const item of top) {{
+      const tr = document.createElement("tr");
+      tr.className = "jump-row";
+      const td1 = document.createElement("td");
+      td1.textContent = item.name;
+      const td2 = document.createElement("td");
+      td2.textContent = item.baseLoss === null ? "未破防" : String(item.baseLoss);
+      td2.className = item.baseLoss === null || item.baseLoss >= s.hp ? "neg" : "warn";
+      const td3 = document.createElement("td");
+      td3.textContent = item.bestTip;
+      td3.className = "good";
+      tr.append(td1, td2, td3);
+      tr.addEventListener("click", () => {{
+        const traits = enemyTraits(item.en);
+        const planTxt = item.ev.cleared_step ? ("本路线将在第 #" + item.ev.cleared_step + " 步处理") : "本路线未触发/保留到终局";
+        updateInspector({{
+          title: item.name + " @ F" + item.floor + " (" + item.x + "," + item.y + ")  [" + (traits.join(" / ") || "普通怪") + "]",
+          body: "HP " + item.en[0] + " · 攻 " + item.en[1] + " · 防 " + item.en[2] + " ｜ " + item.bestTip,
+          sub: planTxt
+        }});
+      }});
+      radarBody.appendChild(tr);
+    }}
   }}
 
   function renderGrid(s, fdata) {{
