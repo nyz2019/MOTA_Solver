@@ -39,6 +39,18 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
     bombable_events = [
         i for i in range(len(tower.events)) if getattr(tower, "bombable_mask", 0) & (1 << i)
     ] or None
+    pincer_cells = {
+        pos: [(tower.events[i1].at, tower.events[i2].at) for i1, i2 in pairs]
+        for pos, pairs in getattr(tower, "pincer_cells", {}).items()
+    } or None
+    snipe_indices = getattr(tower, "snipe_indices", ())
+    snipe_specs = getattr(tower, "snipe_specs", ())
+    snipe_enemies = [
+        (idx, dmg, sq) for idx, (dmg, sq) in zip(snipe_indices, snipe_specs)
+    ] or None
+    meta = dict(tower.metadata)
+    for k in ("init_wands", "init_bombs", "init_hatred", "init_gold", "init_shop_counts"):
+        meta.pop(k, None)
     return StaticTowerIR(
         name=f"{tower.name}@live",
         cells=tower.cells,
@@ -55,7 +67,7 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
         sentry_events=tower.sentry_events,
         use_ward=tower.use_ward,
         shops=tower.shops,
-        metadata=dict(tower.metadata),
+        metadata=meta,
         event_prereqs=event_prereqs,
         cell_prereqs=cell_prereqs,
         enemy_mutations=enemy_mutations,
@@ -68,6 +80,15 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
         battle_choices=getattr(tower, "battle_choices", None) or None,
         wand_heal=getattr(tower, "wand_heal", 0),
         win_wand_bonus=getattr(tower, "win_wand_bonus", 0),
+        hatred_step=getattr(tower, "hatred_step", 0),
+        hatred_halve=getattr(tower, "hatred_halve", False),
+        init_hatred=getattr(live_state, "hatred", 0),
+        pincer_cells=pincer_cells,
+        between_ceil=getattr(tower, "between_ceil", False),
+        between_max=getattr(tower, "between_max", False),
+        snipe_enemies=snipe_enemies,
+        snipe_static_blocks=getattr(tower, "snipe_static_blocks", None) or None,
+        snipe_check_move=getattr(tower, "snipe_check_move", False),
     )
 
 

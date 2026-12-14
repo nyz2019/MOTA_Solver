@@ -278,6 +278,149 @@ class DesignerAuditTests(unittest.TestCase):
         self.assertIsNotNone(report["summary"]["bottleneck_step"])
         self.assertEqual(report["summary"]["bottleneck_step"]["hp_after"], 2)
 
+    def test_h1_replay_oracle_security_and_with_live_state_s2(self):
+        from dataclasses import replace
+
+        # 1) use_bomb must respect event_prereqs in both resolve_bomb and verify_records
+        cells1 = {(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 0, 1)}
+        events1 = [
+            EventIR(1, (0, 0, 1), "item", 0, "prereq_switch"),
+            EventIR(2, (0, 1, 0), "monster", (1000, 100, 100, 0, 0, 0, 0, 0, 0), "locked_guard"),
+            EventIR(3, (0, 2, 0), "goal", 0, "exit"),
+        ]
+        t1 = StaticTowerIR(
+            name="h1_bomb_prereq",
+            cells=cells1,
+            portals={},
+            events=events1,
+            initial=IRState((0, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0), 0, bombs=1),
+            boss_at=(0, 2, 0),
+            exit_at=(0, 2, 0),
+            event_prereqs={(0, 1, 0): [(0, 0, 1)]},
+            bombable_events=[(0, 1, 0)],
+        )
+        self.assertIsNone(t1.resolve_bomb(t1.initial, 1, (0, 0, 0)))
+        forged_bomb = [
+            {
+                "步行": [], "起格": (0, 0, 0), "接触方向": "右", "事件位置": (0, 1, 0),
+                "事件ID": 2, "事件": "炸弹:locked_guard", "类别": "use_bomb",
+                "花费": 1, "货币": "bomb", "HP变化": 0, "HP": 100, "攻": 10, "防": 10,
+                "魔防": 0, "EXP": 0, "境界": 0, "钥匙": (0, 0, 0), "金币": 0, "炸弹": 0,
+                "结算落点": (0, 0, 0),
+            },
+        ]
+        with self.assertRaises(ValueError):
+            t1.verify_records(forged_bomb, require_economy=True)
+
+        # 2) use_wand must keep walked position and updated snipe_pos (no teleport back across one-way)
+        cells2 = {(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 3, 0), (0, 0, 1)}
+        events2 = [
+            EventIR(1, (0, 2, 0), "monster", (10, 10, 0, 0, 0, 0, 0, 0, 0), "sniper"),
+            EventIR(2, (0, 0, 1), "goal", 0, "exit"),
+        ]
+        t2 = StaticTowerIR(
+            name="h1_wand_teleport",
+            cells=cells2,
+            portals={},
+            events=events2,
+            initial=IRState((0, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0), 0, wands=1),
+            boss_at=(0, 0, 1),
+            exit_at=(0, 0, 1),
+            blocked_moves=[((0, 1, 0), (0, 0, 0))],
+            wand_heal=50,
+            snipe_enemies=[((0, 2, 0), 10, False)],
+        )
+        forged_wand = [
+            {
+                "步行": [{"方向": "右", "踏入": (0, 1, 0), "抵达": (0, 1, 0)}],
+                "步行伤害": 10, "起格": (0, 1, 0), "接触方向": "self", "事件位置": (0, 1, 0),
+                "事件ID": -1, "事件": "生命魔杖x1", "类别": "use_wand", "花费": 1, "货币": "lifeWand",
+                "HP变化": 40, "HP": 140, "攻": 10, "防": 10, "魔防": 0, "EXP": 0, "境界": 0,
+                "钥匙": (0, 0, 0), "金币": 0, "生命魔杖": 0, "结算落点": (0, 0, 0),
+            },
+        ]
+        with self.assertRaises(ValueError):
+            t2.verify_records(forged_wand, require_economy=True)
+
+        # 3) resolve_shop must preserve cur_snipe after walking past a snipe enemy
+        cells3 = {(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 3, 0), (0, 1, 1), (0, 0, 1)}
+        events3 = [
+            EventIR(1, (0, 2, 0), "monster", (10, 10, 0, 0, 0, 0, 0, 0, 0), "sniper"),
+            EventIR(2, (0, 0, 1), "goal", 0, "exit"),
+        ]
+        shop3 = ShopIR(
+            id=99, at=(0, 1, 1), name="shop", currency="gold", pricing=("fixed",),
+            counter_id=-1, options=(ShopOption(label="+1atk", cost=10, attack=1),),
+        )
+        t3 = StaticTowerIR(
+            name="h1_shop_snipe",
+            cells=cells3,
+            portals={},
+            events=events3,
+            initial=IRState((0, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0), 0, gold=10, shop_counts=()),
+            boss_at=(0, 0, 1),
+            exit_at=(0, 0, 1),
+            shops=[shop3],
+            snipe_enemies=[((0, 2, 0), 10, False)],
+        )
+        forged_shop_snipe = [
+            {
+                "步行": [{"方向": "右", "踏入": (0, 1, 0), "抵达": (0, 1, 0)}],
+                "步行伤害": 10, "起格": (0, 1, 0), "接触方向": "下", "事件位置": (0, 1, 1),
+                "事件ID": 99, "事件": "shop", "类别": "shop", "选项": "+1atk", "选项索引": 0,
+                "花费": 10, "货币": "gold", "HP变化": -10, "HP": 90, "攻": 11, "防": 10,
+                "魔防": 0, "EXP": 0, "境界": 0, "钥匙": (0, 0, 0), "金币": 0, "商店计数": (),
+                "结算落点": (0, 1, 0),
+            },
+            {
+                "步行": [], "步行伤害": 0, "起格": (0, 1, 0), "接触方向": "右",
+                "事件位置": (0, 2, 0), "事件ID": 1, "事件": "sniper", "类别": "monster",
+                "HP变化": 0, "HP": 90, "攻": 11, "防": 10, "魔防": 0, "EXP": 0, "境界": 0,
+                "钥匙": (0, 0, 0), "金币": 0, "商店计数": (), "结算落点": (0, 1, 0),
+            },
+        ]
+        with self.assertRaises(ValueError):
+            t3.verify_records(forged_shop_snipe, require_economy=True)
+
+        # 4) with_live_state must NOT overwrite live_state wands/bombs/hatred from metadata & must preserve S2 Phase 3 fields
+        cells4 = {(0, 0, 0), (0, 1, 0), (0, 2, 0), (0, 1, 1), (0, 1, -1)}
+        events4 = [
+            EventIR(1, (0, 1, 1), "monster", (50, 10, 0, 0, 0, 0, 0, 0, 0), "pincer_a"),
+            EventIR(2, (0, 1, -1), "monster", (50, 10, 0, 0, 0, 0, 0, 0, 0), "pincer_b"),
+            EventIR(3, (0, 2, 0), "goal", 0, "exit"),
+        ]
+        t4 = StaticTowerIR(
+            name="h1_live_state",
+            cells=cells4,
+            portals={},
+            events=events4,
+            initial=IRState((0, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0), 0, wands=5, bombs=2, hatred=0),
+            boss_at=(0, 2, 0),
+            exit_at=(0, 2, 0),
+            wand_heal=100,
+            metadata={"init_wands": 5, "init_bombs": 2, "init_hatred": 0},
+            pincer_cells={(0, 1, 0): [((0, 1, 1), (0, 1, -1))]},
+            hatred_step=5,
+        )
+        live_state = replace(t4.initial, wands=0, bombs=0, hatred=15)
+        live_tower = with_live_state(t4, live_state)
+        self.assertEqual(live_tower.initial.wands, 0)
+        self.assertEqual(live_tower.initial.bombs, 0)
+        self.assertEqual(live_tower.initial.hatred, 15)
+        self.assertTrue(live_tower.uses_pincer_state)
+        self.assertEqual(live_tower.hatred_step, 5)
+        forged_live = [
+            {
+                "步行": [{"方向": "右", "踏入": (0, 1, 0), "抵达": (0, 1, 0)}],
+                "起格": (0, 1, 0), "接触方向": "右", "事件位置": (0, 2, 0), "事件ID": 3,
+                "事件": "exit", "类别": "goal", "HP变化": 0, "HP": 100, "攻": 10, "防": 10,
+                "魔防": 0, "EXP": 0, "境界": 0, "钥匙": (0, 0, 0), "金币": 0, "炸弹": 0,
+                "生命魔杖": 0, "结算落点": (0, 2, 0),
+            },
+        ]
+        with self.assertRaises(ValueError):
+            live_tower.verify_records(forged_live, require_economy=True)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1691,15 +1691,16 @@ class StaticTowerIR:
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, done_next)
 
-    def resolve_wand(self, state, count, walk_loss=0):
+    def resolve_wand(self, state, count, walk_loss=0, origin=None, snipe_pos=None):
         """Consume count >= 1 lifeWands in inventory to heal count * wand_heal HP."""
         if self.wand_heal <= 0 or walk_loss < 0 or state.hp - walk_loss <= 0:
             return None
         wands = getattr(state, "wands", 0)
         if type(count) is not int or count < 1 or count > wands:
             return None
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
         return IRState(
-            state.at,
+            state.at if origin is None else origin,
             state.hp - walk_loss + count * self.wand_heal,
             state.attack,
             state.defense,
@@ -1715,7 +1716,7 @@ class StaticTowerIR:
             bombs=getattr(state, "bombs", 0),
             wands=wands - count,
             hatred=getattr(state, "hatred", 0),
-            snipe_pos=getattr(state, "snipe_pos", ()),
+            snipe_pos=cur_snipe,
         )
 
     def resolve_bomb(self, state, index, origin, walk_loss=0, snipe_pos=None):
@@ -1724,6 +1725,9 @@ class StaticTowerIR:
             return None
         ebit = 1 << index
         if (state.done & ebit) or not (self.bombable_mask & ebit):
+            return None
+        req = self.event_prereqs.get(index, 0)
+        if req and (state.done & req) != req:
             return None
         bombs = getattr(state, "bombs", 0)
         if bombs < 1:
@@ -1753,7 +1757,7 @@ class StaticTowerIR:
             snipe_pos=cur_snipe,
         )
 
-    def resolve_shop(self, state, shop_idx, option_idx, origin, walk_loss=0):
+    def resolve_shop(self, state, shop_idx, option_idx, origin, walk_loss=0, snipe_pos=None):
         """Apply single shop purchase from contact origin; return new IRState or None."""
         if walk_loss < 0 or state.hp - walk_loss <= 0:
             return None
@@ -1801,6 +1805,7 @@ class StaticTowerIR:
             shop_counts = tuple(sc)
 
         new_ward = state.ward + (opt.ward if self.use_ward else 0)
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
         return IRState(
             origin,
             new_hp,
@@ -1818,7 +1823,7 @@ class StaticTowerIR:
             bombs=getattr(state, "bombs", 0),
             wands=getattr(state, "wands", 0),
             hatred=getattr(state, "hatred", 0),
-            snipe_pos=getattr(state, "snipe_pos", ()),
+            snipe_pos=cur_snipe,
         )
 
     def _find_shop_contact(self, parents, shop, position, preferred=None, dist=None):
@@ -2327,11 +2332,15 @@ class StaticTowerIR:
                     raise ValueError((step, "shop payment differs", "花费", target))
                 if need_payment and record.get("货币") != shop.currency:
                     raise ValueError((step, "shop payment differs", "货币", target))
-                state = (
-                    self.resolve_shop(state, shop_idx, option_idx, position, walk_loss=walk_loss)
-                    if walk_loss
-                    else self.resolve_shop(state, shop_idx, option_idx, position)
-                )
+                if self.uses_snipe_state:
+                    state = self.resolve_shop(
+                        state, shop_idx, option_idx, position,
+                        walk_loss=walk_loss, snipe_pos=cur_snipe,
+                    )
+                elif walk_loss:
+                    state = self.resolve_shop(state, shop_idx, option_idx, position, walk_loss=walk_loss)
+                else:
+                    state = self.resolve_shop(state, shop_idx, option_idx, position)
             elif record["类别"] == "use_wand":
                 wand_cnt = record.get("花费")
                 if (
@@ -2343,7 +2352,11 @@ class StaticTowerIR:
                     or wand_cnt < 1
                 ):
                     raise ValueError((step, "invalid wand input", target))
-                state = self.resolve_wand(state, wand_cnt, walk_loss=walk_loss)
+                state = self.resolve_wand(
+                    state, wand_cnt, walk_loss=walk_loss,
+                    origin=position,
+                    snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                )
             elif record["类别"] == "use_bomb":
                 if self.uses_snipe_state:
                     index = None
@@ -2356,12 +2369,14 @@ class StaticTowerIR:
                         index = self.non_snipe_event_at.get(target)
                 else:
                     index = self.event_at.get(target)
+                req = self.event_prereqs.get(index, 0) if index is not None else 0
                 if (
                     index is None
                     or position != tuple(record["起格"])
                     or (target, record["接触方向"]) not in self.neighbors[position]
                     or (state.done & (1 << index))
                     or not (self.bombable_mask & (1 << index))
+                    or (req and (state.done & req) != req)
                     or self.events[index].id != record["事件ID"]
                 ):
                     raise ValueError((step, "invalid bomb input", target))
