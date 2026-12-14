@@ -1779,3 +1779,52 @@ class H5motaAdapterTests(unittest.TestCase):
         forged = [recs[0], dict(recs[sell_step], 起格=recs[0]["结算落点"], 步行=[])]
         with self.assertRaisesRegex(ValueError, "locked quick shop"):
             tower.verify_records(forged, require_economy=True)
+
+    def test_v26_array_level_choose_null_autoevent_and_fly_level_choose(self):
+        # 1) Legacy v2.6 [title, name] levelChoose + editor-deleted all-null autoEvent succeed
+        self.edit(
+            "data.js",
+            "main: {floorIds: ['F1', 'F2']},",
+            "main: {floorIds: ['F1', 'F2'], levelChoose: [['简单', 'Easy'], ['普通', 'Normal']]},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "changeFloor: {'6,0': {floorId: ':next', stair: 'downFloor'}},",
+            "autoEvent: {'1,0': {'0': null, '1': null}},\n            changeFloor: {'6,0': {floorId: ':next', stair: 'downFloor'}},",
+        )
+        tower = load_h5mota(self.root)
+        self.assertIsNotNone(tower)
+
+        # Non-null autoEvent must still be strictly rejected
+        self.edit(
+            "floors/F1.js",
+            "autoEvent: {'1,0': {'0': null, '1': null}},",
+            "autoEvent: {'1,0': {'0': {condition: 'true', data: []}}},",
+        )
+        with self.assertRaisesRegex(Exception, "auto, or parallel events"):
+            load_h5mota(self.root)
+        self.edit(
+            "floors/F1.js",
+            "autoEvent: {'1,0': {'0': {condition: 'true', data: []}}},",
+            "autoEvent: {'1,0': {'0': null, '1': null}},",
+        )
+
+        # 2) levelChoose granting item:fly + comment works on symmetric floors and enforces fly symmetry
+        self.edit(
+            "items.js",
+            "yellowKey: {cls: 'tools', name: '黄钥匙'},",
+            "yellowKey: {cls: 'tools', name: '黄钥匙'},\n            fly: {cls: 'constants', name: '楼层传送器'},",
+        )
+        self.edit(
+            "data.js",
+            "levelChoose: [['简单', 'Easy'], ['普通', 'Normal']]",
+            "levelChoose: ["
+            "{title: '隐蔽', name: 'Looming', action: ["
+            "{type: 'setValue', name: 'item:fly', value: '1'}, "
+            "{type: 'comment', text: 'note'}]}, "
+            "{title: '萦绕', name: 'Haunting', action: []}"
+            "]",
+        )
+        t_default = load_h5mota(self.root)
+        t_looming = load_h5mota(self.root, difficulty="Looming")
+        self.assertEqual(t_default.initial.hp, t_looming.initial.hp)

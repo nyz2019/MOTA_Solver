@@ -56,8 +56,7 @@ def _is_h5_project_dir(path):
     return (path / "data.js").is_file() and (path / "enemys.js").is_file() and (path / "floors").is_dir()
 
 
-def _resolve_project_dir(root):
-    root_path = Path(root)
+def _resolve_direct_project_dir(root_path):
     if _is_h5_project_dir(root_path):
         return root_path
     for sub in (root_path / "project", root_path / "dist" / "project"):
@@ -66,19 +65,52 @@ def _resolve_project_dir(root):
     return None
 
 
+def _resolve_project_dir(root):
+    root_path = Path(root)
+    direct = _resolve_direct_project_dir(root_path)
+    if direct is not None:
+        return direct
+    if root_path.is_dir():
+        try:
+            children = [
+                c for c in root_path.iterdir()
+                if c.is_dir() and c.name.lower() not in _SKIP_DIRS
+            ]
+        except OSError:
+            children = []
+        if len(children) == 1:
+            return _resolve_direct_project_dir(children[0])
+    return None
+
+
 def _resolve_local_h5_fallback(spec, local_roots=(DEFAULT_LOCAL_H5_ROOT,)):
-    """Return a complete local mota-js project dir matching an `h5mota:<id>` spec, if any."""
-    if not isinstance(spec, str) or not spec.startswith("h5mota:"):
+    """Return a complete local mota-js project dir matching an `h5mota:<id>` or `github:` spec, if any."""
+    if not isinstance(spec, str):
         return None
-    game_id = spec.split(":", 1)[1].strip()
-    if not game_id or "/" in game_id or "\\" in game_id or game_id in (".", ".."):
+    candidates = []
+    if spec.startswith("h5mota:"):
+        game_id = spec.split(":", 1)[1].strip()
+        if not game_id or "/" in game_id or "\\" in game_id or game_id in (".", ".."):
+            return None
+        candidates.extend((game_id, f"h5mota_{game_id}"))
+    elif spec.startswith("github:"):
+        body = spec.removeprefix("github:").partition(":")[0].partition("@")[0].strip()
+        if body.count("/") != 1 or "\\" in body:
+            return None
+        owner, repo = body.split("/")
+        if not owner or not repo or owner in (".", "..") or repo in (".", ".."):
+            return None
+        candidates.extend((f"{owner}__{repo}", repo))
+    else:
         return None
     for base in local_roots or ():
         if base is None:
             continue
-        pdir = _resolve_project_dir(Path(base) / game_id)
-        if pdir is not None:
-            return pdir
+        base_path = Path(base)
+        for cand in candidates:
+            pdir = _resolve_project_dir(base_path / cand)
+            if pdir is not None:
+                return pdir
     return None
 
 

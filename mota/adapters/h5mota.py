@@ -51,10 +51,18 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "20c6edbf18fdd6a80b67399d83c1d80adb7eba6b21b1a3ebcbb6597aa459c1c5",
     # v2.10.3-release reformatted with 4-space indent (0 non-comment/ws diff vs 88121031).
     "b71b87e404e5c975595576fc109867b52c449dfbb6ac5b2bb1c7719188fef1a3",
+    # v2.7.2-release (verified identical combat/event semantics to v2.8).
+    "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
+    # v2.6.6-release (verified identical specials 1-11 & 20 combat/event semantics).
+    "a40fa2678d7f4799a722a797b12f3fc3c666cea49aef118b6929dee89bcfed2c",
 })
 _V28_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
     "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
+    "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
+})
+_V26_FUNCTIONS_SHA256 = frozenset({
+    "a40fa2678d7f4799a722a797b12f3fc3c666cea49aef118b6929dee89bcfed2c",
 })
 # Function spans (character count, LF-normalized SHA-256) from mota-js.
 # Fixed spans let us skip approved code without lexing arbitrary JavaScript bodies.
@@ -996,11 +1004,13 @@ def _parse_enemy_override_value(field, raw, where):
     _reject("dynamic_event", where, f"unsupported enemy override field {field!r}")
 
 
-def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
+def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
     if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 20, 22)) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
+    if legacy_v26 and 22 in special:
+        _reject("unsupported_enemy", where, "special 22 is not implemented in v2.6 functions.js")
     if flags.get("enableAddPoint") and enemy.get("point", 0):
         _reject("unsupported_enemy", where, "battle triggers an attribute point event")
     hits = (2 if 4 in special else 1) * (3 if 5 in special else 1)
@@ -1008,31 +1018,49 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False):
         hits *= _number(enemy.get("n") or 4, where, 1)
     vals = values or {}
     break_armor = (
-        _ratio((enemy.get("defValue") if legacy_v28 else enemy.get("breakArmor")) or vals.get("breakArmor"),
-               f"{where} breakArmor")
+        _ratio(
+            vals.get("breakArmor")
+            if legacy_v26
+            else ((enemy.get("defValue") if legacy_v28 else enemy.get("breakArmor")) or vals.get("breakArmor")),
+            f"{where} breakArmor",
+        )
         if 7 in special else 0.0
     )
     counter_ratio = (
-        _ratio((enemy.get("atkValue") if legacy_v28 else enemy.get("counterAttack")) or vals.get("counterAttack"),
-               f"{where} counterAttack")
+        _ratio(
+            vals.get("counterAttack")
+            if legacy_v26
+            else ((enemy.get("atkValue") if legacy_v28 else enemy.get("counterAttack")) or vals.get("counterAttack")),
+            f"{where} counterAttack",
+        )
         if 8 in special else 0.0
     )
     purge_ratio = (
-        _ratio((enemy.get("n") if legacy_v28 else enemy.get("purify")) or vals.get("purify"),
-               f"{where} purify")
+        _ratio(
+            vals.get("purify")
+            if legacy_v26
+            else ((enemy.get("n") if legacy_v28 else enemy.get("purify")) or vals.get("purify")),
+            f"{where} purify",
+        )
         if 9 in special else 0.0
     )
     fixed_raw = enemy.get("fixedDamage")
     if fixed_raw is None:
         fixed_raw = enemy.get("damage", 0)
     fixed_damage = _number(fixed_raw, f"{where} fixedDamage") if 22 in special else 0
-    vamp_ratio = _ratio(enemy.get("vampire"), f"{where} vampire") if 11 in special else 0.0
+    vamp_raw = enemy.get("vampire")
+    if vamp_raw is None and (legacy_v28 or legacy_v26):
+        vamp_raw = enemy.get("value")
+    vamp_ratio = _ratio(vamp_raw, f"{where} vampire") if 11 in special else 0.0
     vamp_add = bool(enemy.get("add")) if (11 in special and vamp_ratio) else False
+    exp_raw = enemy.get("exp")
+    if exp_raw is None:
+        exp_raw = enemy.get("experience", 0) if legacy_v26 else 0
     base = (
         _number(enemy.get("hp"), where, 1),
         _number(enemy.get("atk"), where),
         _number(enemy.get("def"), where),
-        _number(enemy.get("exp", 0), where),
+        _number(exp_raw, where),
         int(1 in special), 2 in special, hits, int(3 in special),
         _number(enemy.get("money", 0), where),
     )
@@ -1320,18 +1348,23 @@ class _Project:
         static_stats = {"status:hp", "status:atk", "status:def", "status:mdef", "status:money", "status:exp"}
         self.level_choices = []
         for choice in difficulty:
-            choice = _object(choice, "data.js main.levelChoose")
-            actions = _actions(choice.get("action"), "data.js main.levelChoose", self.common)
+            if isinstance(choice, list) and len(choice) == 2 and all(isinstance(x, str) for x in choice):
+                choice = {"title": choice[0], "name": choice[1], "action": []}
+            else:
+                choice = _object(choice, "data.js main.levelChoose")
+            raw_actions = _actions(choice.get("action"), "data.js main.levelChoose", self.common)
+            actions = [a for a in raw_actions if a.get("type") != "comment"]
             name_val = choice.get("name")
             title_val = choice.get("title")
             label = str(name_val or title_val or f"choice_{len(self.level_choices) + 1}")
             if not actions:
                 empty_choices += 1
-                self.level_choices.append((label, name_val, title_val, (), (), ()))
+                self.level_choices.append((label, name_val, title_val, (), (), (), False))
                 continue
             overrides = []
             enemy_overrides = []
             value_overrides = []
+            grants_fly = False
             for act in actions:
                 kind = act.get("type")
                 name = act.get("name")
@@ -1345,11 +1378,19 @@ class _Project:
                     value_overrides.append((name, _number(act.get("value"), "data.js main.levelChoose")))
                 elif kind in ("setValue", "addValue") and op in (None, "=", "+=") and name in static_stats:
                     overrides.append((name.removeprefix("status:"), op, _number(act.get("value"), "data.js main.levelChoose")))
+                elif kind in ("setValue", "addValue") and op in (None, "=", "+=") and name in ("item:fly", "item:book"):
+                    val = _number(act.get("value"), "data.js main.levelChoose")
+                    if name == "item:fly":
+                        self._validate_fly_item("data.js main.levelChoose")
+                        if val > 0:
+                            grants_fly = True
+                    else:
+                        self._validate_book_item("data.js main.levelChoose")
                 else:
                     _reject("dynamic_event", "data.js main.levelChoose",
                             f"unsupported actions {[a.get('type') for a in actions]!r}")
             self.level_choices.append(
-                (label, name_val, title_val, tuple(overrides), tuple(enemy_overrides), tuple(value_overrides))
+                (label, name_val, title_val, tuple(overrides), tuple(enemy_overrides), tuple(value_overrides), grants_fly)
             )
             has_static_bonus = True
         if has_static_bonus and empty_choices != 1:
@@ -1363,7 +1404,9 @@ class _Project:
             )
             if matched_choice is None:
                 _reject("unsupported_value", "data.js main.levelChoose", f"unknown difficulty {self.difficulty!r}")
-            _, _, _, _, enemy_ovs, value_ovs = matched_choice
+            _, _, _, _, enemy_ovs, value_ovs, grants_fly = matched_choice
+            if grants_fly:
+                self.has_fly = True
             if enemy_ovs:
                 self.enemies = dict(self.enemies)
                 for enemy_id, field, val in enemy_ovs:
@@ -1466,7 +1509,7 @@ class _Project:
         }
         if self.difficulty is not None:
             matched = next(
-                (overrides for label, name_val, title_val, overrides, _, _ in self.level_choices
+                (overrides for label, name_val, title_val, overrides, _, _, _ in self.level_choices
                  if self.difficulty in (label, name_val, title_val)),
                 None,
             )
@@ -1630,7 +1673,16 @@ class _Project:
     def _scan_floor(self, floor_id, floor):
         where = f"floors/{floor_id}.js"
         _executables(floor, where)
-        if any(floor.get(field) for field in ("cannotMove", "cannotMoveIn", "autoEvent", "parallelDo")):
+        auto_ev = floor.get("autoEvent")
+        has_active_auto = bool(auto_ev) and (
+            not isinstance(auto_ev, dict)
+            or any(
+                pages is not None
+                and (not isinstance(pages, dict) or any(v is not None for v in pages.values()))
+                for pages in auto_ev.values()
+            )
+        )
+        if has_active_auto or any(floor.get(field) for field in ("cannotMove", "cannotMoveIn", "parallelDo")):
             _reject("dynamic_event", where, "directional movement, auto, or parallel events")
         self._scan_first_arrive(floor_id, floor.get("firstArrive"), f"{where} firstArrive")
         self._effect(floor.get("eachArrive"), f"{where} eachArrive")
@@ -1770,6 +1822,7 @@ class _Project:
                 _enemy(
                     enemy, enemy_where, self.flags, self.values,
                     legacy_v28=(self.functions_sha256 in _V28_FUNCTIONS_SHA256),
+                    legacy_v26=(self.functions_sha256 in _V26_FUNCTIONS_SHA256),
                 ),
                 enemy.get("name") or tile_id,
             )
@@ -2770,6 +2823,7 @@ class _Project:
         for pos, eid in self.enemy_id_at.items():
             by_id.setdefault(eid, []).append(pos)
         legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+        legacy_v26 = self.functions_sha256 in _V26_FUNCTIONS_SHA256
         running_dicts = {pos: dict(self.enemy_overrides_at[pos][0]) for pos in self.enemy_overrides_at}
         for trig_pos in sorted(self.mutation_sources):
             changed_by_eid = {}
@@ -2781,14 +2835,20 @@ class _Project:
                     for field, val in updates:
                         cur[field] = val
                     where = self.enemy_overrides_at[target_pos][1]
-                    new_tup = _enemy(cur, where, self.flags, self.values, legacy_v28=legacy_v28)
+                    new_tup = _enemy(
+                        cur, where, self.flags, self.values,
+                        legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                    )
                     self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
         for trig_pos, target_pos, eid in sorted(self.targeted_enemy_replacements):
             ev = self.events.get(target_pos)
             if ev is None or ev.kind != "monster":
                 _reject("dynamic_event", trig_pos, f"enemy replacement target {target_pos!r} is not a monster")
             enemy_obj = _object(self.enemies.get(eid), f"replacement {eid}")
-            new_tup = _enemy(enemy_obj, f"replacement {eid}", self.flags, self.values, legacy_v28=legacy_v28)
+            new_tup = _enemy(
+                enemy_obj, f"replacement {eid}", self.flags, self.values,
+                legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+            )
             self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
         self.enemy_mutations = {k: tuple(v) for k, v in self.enemy_mutations.items()}
 

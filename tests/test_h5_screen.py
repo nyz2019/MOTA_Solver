@@ -378,6 +378,18 @@ class H5ScreenTests(unittest.TestCase):
             self.assertEqual(res["screen"]["tier"], "S1_classic_static")
             self.assertEqual(Path(res["project_root"]), dist_proj)
 
+            # Single nested game subfolder + github:owner/repo@rev fallback
+            nested_proj = local_root / "OneStepToHell" / "InnerTitle" / "project"
+            for rel, content in _sample_files(shop=False).items():
+                p = nested_proj / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            self.assertEqual(_resolve_project_dir(local_root / "OneStepToHell"), nested_proj)
+            self.assertEqual(
+                _resolve_local_h5_fallback("github:FishieJ/OneStepToHell@6f6a2305", local_roots=(local_root,)),
+                nested_proj,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
