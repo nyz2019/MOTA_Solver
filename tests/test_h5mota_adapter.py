@@ -2100,4 +2100,85 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertGreaterEqual(fin.wands, 30)
         self.assertGreaterEqual(fin.hp, 30_000_000_000)
 
+    def test_s2_pincer_hatred_snipe_and_self_destruct_solve_and_verify(self):
+        self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1']")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 100, atk: 20, def: 10, mdef: 0,")
+        self.edit("data.js", "values: {redGem: 1, redPotion: 4,},", "values: {redGem: 1, redPotion: 60, hatred: 10},")
+        self.edit(
+            "maps.js",
+            "202: {cls: 'enemys', id: 'boss'},",
+            "202: {cls: 'enemys', id: 'boss'},\n"
+            "            203: {cls: 'enemys', id: 'pincerA'},\n"
+            "            204: {cls: 'enemys', id: 'hatredMob'},\n"
+            "            205: {cls: 'enemys', id: 'snipeMob'},\n"
+            "            206: {cls: 'enemys', id: 'sdMob'},",
+        )
+        self.write("enemys.js", """var enemys_fixture = {
+            pincerA: {name: '夹击怪', hp: 20, atk: 12, def: 0, money: 0, exp: 0, special: [16]},
+            hatredMob: {name: '仇恨怪', hp: 20, atk: 12, def: 0, money: 0, exp: 0, special: [17]},
+            snipeMob: {name: '阻击怪', hp: 20, atk: 12, def: 0, money: 0, exp: 0, special: [18], damage: 10},
+            sdMob: {name: '自爆怪', hp: 20, atk: 10, def: 0, money: 0, exp: 0, special: [19]},
+            boss: {name: '终点魔王', hp: 40, atk: 20, def: 0, money: 0, exp: 0, special: [17]},
+        };""")
+        self.write("floors/F1.js", """main.floors.F1 = {
+            floorId: 'F1', title: '1F', name: '1', width: 6, height: 3,
+            map: [
+                [0, 203, 0, 205, 0, 202],
+                [0,   0, 204, 0, 206, 31],
+                [0, 203, 0,   0, 0,   0],
+            ],
+            events: {},
+            afterBattle: {'5,0': [{type: 'win', reason: ''}]},
+            changeFloor: {},
+        };""")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S2_spatial_or_tool_static", audit)
+        tower = load_h5mota(self.root)
+        self.assertTrue(tower.pincer_source_mask)
+        self.assertTrue(tower.uses_hatred_state)
+        self.assertTrue(tower.uses_snipe_state)
+        self.assertTrue(tower.uses_dynamic_walk)
+
+        sol, _ = solve_tower(tower, seconds=4.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+        self.assertGreaterEqual(min_hp, 1)
+
+    def test_s2_preview_only_shop_must_enable_false_ignored(self):
+        self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1']")
+        self.edit(
+            "data.js",
+            "startText: ['Math.random() appears in dialogue only'],",
+            "startText: ['Math.random() appears in dialogue only'],\n"
+            "                shops: [{id: 'previewShop', text: '预览商店', mustEnable: false, choices: [{text: '攻击+1', need: '20', effect: 'status:atk+=1'}]}],",
+        )
+        self.write("floors/F1.js", """main.floors.F1 = {
+            floorId: 'F1', title: '1F', name: '1', width: 2, height: 1,
+            map: [[0, 202]],
+            events: {},
+            afterBattle: {'1,0': [{type: 'win', reason: ''}]},
+            changeFloor: {},
+        };""")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 100, atk: 20, def: 10, mdef: 0,")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["shops_count"], 0, audit)
+        tower = load_h5mota(self.root)
+        self.assertEqual(len(tower.shops), 0)
+
+    def test_corpus_wucengxiaota_screens_and_loads_s2_phase3(self):
+        corpus_dir = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "wucengxiaota"
+        if not corpus_dir.is_dir():
+            self.skipTest("Local wucengxiaota corpus not present")
+        audit = screen_h5mota_project(corpus_dir)
+        self.assertEqual(audit["tier"], "S2_spatial_or_tool_static", audit)
+        tower = load_h5mota(corpus_dir)
+        self.assertEqual(tower.sentries.bit_count(), 5)
+        self.assertTrue(tower.uses_dynamic_walk)
+        self.assertTrue(tower.uses_hatred_state)
+        self.assertTrue(tower.uses_snipe_state)
+        self.assertTrue(tower.pincer_source_mask)
+
+
 

@@ -987,7 +987,7 @@ class TowerAnalysis:
                 if not nbr_mask:
                     continue
                 if nbr_mask.bit_count() >= 2:
-                    check_nbs = nbr_mask if self.uses_s2_spatial else (nbr_mask & -nbr_mask)
+                    check_nbs = nbr_mask if self.has_hp_punish else (nbr_mask & -nbr_mask)
                     disconnected = False
                     rem_nbs = check_nbs
                     while rem_nbs:
@@ -1006,7 +1006,7 @@ class TowerAnalysis:
                     if disconnected:
                         continue
                 blocks_event = False
-                closed_non_leaf = (self._block_all & ~removed_g) | gbit if self.uses_s2_spatial else 0
+                closed_non_leaf = (self._block_all & ~removed_g) | gbit if self.has_hp_punish else 0
                 gc_rem = g_contacts[g]
                 while gc_rem:
                     cb = gc_rem & -gc_rem
@@ -1017,7 +1017,7 @@ class TowerAnalysis:
                     if adj_origins[ci] and all((og & blocked_g) != 0 for og, _ in adj_origins[ci]):
                         blocks_event = True
                         break
-                    if self.uses_s2_spatial and adj_origins[ci]:
+                    if self.has_hp_punish and adj_origins[ci]:
                         ci_og_mask = 0
                         for og, _ in adj_origins[ci]:
                             if not (og & blocked_g):
@@ -2619,6 +2619,7 @@ def _smooth_stat_priority(
     s2_haz = bool(
         getattr(analysis, "uses_s2_spatial", False)
         and (getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None))
+        and (getattr(tower, "uses_dynamic_walk", False) or getattr(analysis, "has_hp_punish", False))
     )
     mkey_mask = getattr(analysis, "mandatory_key_mask", 0) if s2_haz else 0
     s2_sc_mask = getattr(analysis, "scale_mask", 0) if getattr(analysis, "uses_s2_spatial", False) else 0
@@ -5936,10 +5937,44 @@ def _expand_node_s2(
                 continue
             nv, nc, nb = step_reach_fn(nxt.done, nxt.at, d_vis, d_rc, d_blk, idx)
             yielded_any = True
-            yield collect_free(
+            d_cf = collect_free(
                 tower, analysis, Node(nxt, d_parent, idx), nv, nc, nb,
                 allowed_event_mask, defer_leaf_hp=defer_opt,
             )
+            yield d_cf
+            if defer_opt and has_hp_punish:
+                st_dc, v_dc, rc_dc, blk_dc = d_cf[0].state, d_cf[1], d_cf[2], d_cf[3]
+                new_corr_pots = (rc_dc & ~raw_contacts) & leaf_hp_mask & ~static_leaf_hp_mask & ~st_dc.done
+                if allowed_event_mask is not None:
+                    new_corr_pots &= allowed_event_mask
+                if new_corr_pots:
+                    sp_dc = getattr(st_dc, "snipe_pos", ())
+                    sv_dc, sc_dc = (
+                        analysis.zero_hazard_reach(st_dc.done, st_dc.at, sp_dc)
+                        if has_hazards
+                        else (v_dc, rc_dc)
+                    )
+                    new_corr_pots &= sc_dc
+                    while new_corr_pots:
+                        cp_bit = new_corr_pots & -new_corr_pots
+                        new_corr_pots ^= cp_bit
+                        cp_idx = cp_bit.bit_length() - 1
+                        if (
+                            has_hazards
+                            and (step_into_mask & cp_bit)
+                            and tower.has_entry_check_block(events[cp_idx].at, st_dc.done, sp_dc)
+                        ):
+                            continue
+                        cp_orig = analysis.pick_origin(sv_dc, cp_idx)
+                        if cp_orig is None:
+                            continue
+                        cp_nxt = tower.resolve(st_dc, cp_idx, cp_orig, walk_loss=0, snipe_pos=sp_dc)
+                        if cp_nxt is not None:
+                            cnv, cnc, cnb = step_reach_fn(cp_nxt.done, cp_nxt.at, v_dc, rc_dc, blk_dc, cp_idx)
+                            yield collect_free(
+                                tower, analysis, Node(cp_nxt, d_cf[0], cp_idx), cnv, cnc, cnb,
+                                allowed_event_mask, defer_leaf_hp=defer_opt,
+                            )
             continue
 
         if e.kind == "monster":
@@ -6204,6 +6239,13 @@ def _expand_node_s2(
                     break
             if has_zero_entry_sc:
                 continue
+        is_pure_hp_scale = (
+            e.kind == "scale"
+            and isinstance(e.value, tuple)
+            and len(e.value) >= 1
+            and e.value[0] > 1
+            and all(v == 1 for v in e.value[1:])
+        )
         if e.kind == "scale" and isinstance(e.value, tuple) and e.value[0] > 1 and (avail_leaf_hp or avail_bank_hp):
             d_node, d_vis, d_rc, d_blk, rc_sc = _drink_profitable_bank_for_target(
                 node, vis, raw_contacts, blocked, idx, origin, walk_loss, arr_snipe
@@ -6213,6 +6255,8 @@ def _expand_node_s2(
                     d_node.state, idx, rc_sc[0], walk_loss=rc_sc[1], snipe_pos=rc_sc[2]
                 )
                 if nxt_sc is not None:
+                    if is_pure_hp_scale and has_hazards and nxt_sc.hp <= d_node.state.hp:
+                        continue
                     nv_sc, nc_sc, nb_sc = step_reach_fn(nxt_sc.done, nxt_sc.at, d_vis, d_rc, d_blk, idx)
                     yielded_any = True
                     yield collect_free(
@@ -6226,6 +6270,8 @@ def _expand_node_s2(
             else None
         )
         if nxt is not None:
+            if is_pure_hp_scale and has_hazards and nxt.hp <= s.hp:
+                continue
             nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
             yielded_any = True
             yield collect_free(
@@ -7352,7 +7398,10 @@ def bucketed_beam_search(
             macro_fn = _choice_macro
             if user_macro_cap is None:
                 macro_cap_frac = 0.35
-        elif s2_spatial and (diversity_mode != 0 or getattr(tower, "uses_dynamic_walk", False)):
+        elif s2_spatial and (
+            getattr(tower, "uses_dynamic_walk", False)
+            or (diversity_mode != 0 and getattr(analysis, "has_hp_punish", False))
+        ):
             f_ids = sorted({e.at[0] for e in tower.events if isinstance(e.at, tuple) and len(e.at) >= 1})
             f_masks = tuple(
                 (
@@ -7499,7 +7548,11 @@ def bucketed_beam_search(
             | getattr(analysis, "toll_mask", 0)
             | getattr(analysis, "paid_trade_mask", 0)
         )
-        if (s2_spatial and has_hazards)
+        if (
+            s2_spatial
+            and has_hazards
+            and (getattr(tower, "uses_dynamic_walk", False) or getattr(analysis, "has_hp_punish", False))
+        )
         else work_mask
     )
     gem_prog = analysis.gem_mask & ~(analysis.ward_gem_mask if getattr(analysis, "high_purge_mask", 0) else 0)
@@ -8906,7 +8959,9 @@ def solve_tower(
                 ("free_smooth_stat", kw_bc, 1.0, 0.18, 1.18, 0.92),
                 ("free_balanced_k1.6", 1.6, 1.4, 0.10, 0.88, 1.0),
             )
-        elif key_scarce and getattr(analysis, "uses_s2_spatial", False):
+        elif key_scarce and getattr(analysis, "uses_s2_spatial", False) and (
+            getattr(tower, "uses_dynamic_walk", False) or getattr(analysis, "has_hp_punish", False)
+        ):
             regimes = (
                 ("free_smooth_stat", 0.65, 1.0, 0.48, 1.25, 1.15),
                 ("free_tight_k2.5", 2.5, 1.4, 0.30, 0.88, 1.0),
