@@ -8421,7 +8421,7 @@ def _scale_deferral_search(
     if s2_sp and score_mode != "max_ad":
         p1_share = 0.72 if hp_sc_prod > 1.0 else 0.50
     elif post_scale_frac <= 0.05:
-        p1_share = 0.82 if score_mode == "max_ad" else 0.65
+        p1_share = 0.82 if score_mode == "max_ad" else (0.78 if analysis.has_shops else 0.65)
     elif score_mode == "max_ad":
         p1_share = min(0.82, max(0.74, 0.86 - 0.5 * post_scale_frac))
     else:
