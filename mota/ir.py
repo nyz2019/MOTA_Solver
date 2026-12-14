@@ -30,13 +30,14 @@ class EventIR:
 
 @dataclass(frozen=True)
 class IRState(State):
-    """Extended immutable search state carrying currency, shop counters, equip slots, and bombs."""
+    """Extended immutable search state carrying currency, shop counters, equip slots, bombs, and wands."""
 
     gold: int = 0
     shop_counts: tuple = ()
     lp: int = 0
     equips: tuple = ()
     bombs: int = 0
+    wands: int = 0
 
 
 def _has_vampire_trait(enemy):
@@ -135,6 +136,10 @@ class StaticTowerIR:
         step_into_triggers=None,
         bombable_events=None,
         event_dests=None,
+        blocked_moves=None,
+        battle_choices=None,
+        wand_heal=0,
+        win_wand_bonus=0,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -177,6 +182,15 @@ class StaticTowerIR:
             or bombable_events
             or any(e.kind == "bomb" for e in self.events)
         )
+        self.wand_heal = int(wand_heal or 0)
+        self.win_wand_bonus = int(win_wand_bonus or 0)
+        init_wands = int(self.metadata.get("init_wands", getattr(initial, "wands", 0)))
+        self.uses_wand_state = bool(
+            init_wands
+            or self.wand_heal > 0
+            or self.win_wand_bonus > 0
+            or any(e.kind == "wand" for e in self.events)
+        )
         self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
         map_shop_at = {s.at: i for i, s in enumerate(self.shops) if not s.remote}
         self._shop_refs = {(s.at, s.id): i for i, s in enumerate(self.shops)}
@@ -193,7 +207,12 @@ class StaticTowerIR:
                 init_equips = init_equips + ((0, 0, 0),) * (num_slots - len(init_equips))
 
         need_ir_state = (
-            self.uses_gold_state or self.uses_lp_state or self.uses_equip_state or self.uses_bomb_state
+            self.uses_gold_state
+            or self.uses_lp_state
+            or self.uses_equip_state
+            or self.uses_bomb_state
+            or self.uses_wand_state
+            or bool(battle_choices)
         )
         if need_ir_state and not isinstance(initial, IRState):
             self.initial = IRState(
@@ -210,6 +229,7 @@ class StaticTowerIR:
                 shop_counts=default_counts,
                 equips=init_equips,
                 bombs=init_bombs,
+                wands=init_wands,
             )
         elif self.shops and len(initial.shop_counts) <= max_counter:
             self.initial = replace(
@@ -217,14 +237,18 @@ class StaticTowerIR:
                 shop_counts=initial.shop_counts + (0,) * (max_counter + 1 - len(initial.shop_counts)),
                 equips=init_equips if self.uses_equip_state else initial.equips,
                 bombs=init_bombs if self.uses_bomb_state else getattr(initial, "bombs", 0),
+                wands=init_wands if self.uses_wand_state else getattr(initial, "wands", 0),
             )
-        elif (self.uses_equip_state and initial.equips != init_equips) or (
-            self.uses_bomb_state and getattr(initial, "bombs", 0) != init_bombs
+        elif (
+            (self.uses_equip_state and initial.equips != init_equips)
+            or (self.uses_bomb_state and getattr(initial, "bombs", 0) != init_bombs)
+            or (self.uses_wand_state and getattr(initial, "wands", 0) != init_wands)
         ):
             self.initial = replace(
                 initial,
                 equips=init_equips if self.uses_equip_state else initial.equips,
                 bombs=init_bombs if self.uses_bomb_state else getattr(initial, "bombs", 0),
+                wands=init_wands if self.uses_wand_state else getattr(initial, "wands", 0),
             )
         else:
             self.initial = initial
@@ -329,8 +353,30 @@ class StaticTowerIR:
                 raise ValueError(f"Event destination {dst_pos!r} is not a walkable cell")
             self.event_dests[idx] = dst_pos
 
+        self.blocked_moves = {
+            (tuple(u), tuple(v)) for u, v in (blocked_moves or ())
+        }
+
+        self.battle_choices = {}
+        self.battle_choice_mask = 0
+        for m_ref, raw_opts in (battle_choices or {}).items():
+            idx = m_ref if isinstance(m_ref, int) else self.event_at[m_ref]
+            if self.events[idx].kind != "monster" or not raw_opts:
+                raise ValueError(f"Invalid battle_choices entry for {m_ref!r}")
+            opts = tuple(
+                (int(dh), int(da), int(dd), int(dw))
+                for dh, da, dd, dw in raw_opts
+            )
+            self.battle_choices[idx] = opts
+            self.battle_choice_mask |= 1 << idx
+
         self.uses_s2_spatial = bool(
-            self.cell_hazards or self.uses_bomb_state or self.event_dests
+            self.cell_hazards
+            or self.uses_bomb_state
+            or self.event_dests
+            or self.blocked_moves
+            or self.battle_choices
+            or self.uses_wand_state
         )
 
         if self.objective == "full_clear":
@@ -356,6 +402,7 @@ class StaticTowerIR:
                 ((mid, x + dx, y + dy), label)
                 for dx, dy, label in DIRECTIONS
                 if (mid, x + dx, y + dy) in walkable_or_nodes
+                and (pos, (mid, x + dx, y + dy)) not in self.blocked_moves
             ]
 
         self._build_packed_graph(map_shop_at)
@@ -370,10 +417,14 @@ class StaticTowerIR:
 
     def _build_packed_graph(self, map_shop_at):
         blockers = {p: self.event_at[p] for p in self.cells if p in self.event_at}
+        blocked_endpoints = (
+            ({u for u, _ in self.blocked_moves} | {v for _, v in self.blocked_moves}) & self.cells
+        )
         dynamic = (
             blockers.keys()
             | self.cell_prereqs.keys()
             | self.cell_hazards.keys()
+            | blocked_endpoints
             | ({self.gate_at} if self.gate_at is not None else set())
         )
         gated_portals = {p for p in self.portals if p in dynamic and p in self.cells}
@@ -826,7 +877,7 @@ class StaticTowerIR:
     def available(self, done, start):
         return self.neighborhood(done, start)[0]
 
-    def resolve(self, state, index, origin, walk_loss=0):
+    def resolve(self, state, index, origin, walk_loss=0, choice_idx=None):
         """Apply single interaction event at index from contact origin; return new State or None."""
         if walk_loss < 0 or state.hp - walk_loss <= 0:
             return None
@@ -851,12 +902,15 @@ class StaticTowerIR:
         lp = state.lp if is_ir else getattr(state, "lp", 0)
         equips = state.equips if is_ir else getattr(state, "equips", ())
         bombs = state.bombs if is_ir else getattr(state, "bombs", 0)
+        wands = state.wands if is_ir else getattr(state, "wands", 0)
         is_boss = event.at == self.boss_at
 
         if kind == "goal":
             if is_boss:
                 if (state.done & self.required) != self.required:
                     return None
+                if self.win_wand_bonus > 0 and wands > 0:
+                    hp += wands * self.win_wand_bonus
                 at = self.exit_at
                 if self._zero_keys_on_exit:
                     keys = (0, 0, 0) + keys[3:]
@@ -888,7 +942,22 @@ class StaticTowerIR:
                     attack += a
                     defense += d
                     ward += m
+            if self.battle_choices and index in self.battle_choices:
+                opts = self.battle_choices[index]
+                c_i = 0 if choice_idx is None else choice_idx
+                if type(c_i) is not int or not (0 <= c_i < len(opts)):
+                    return None
+                dh, da, dd, dw = opts[c_i]
+                hp += dh
+                if hp <= 0:
+                    return None
+                attack += da
+                defense += dd
+                if self.use_ward:
+                    ward += dw
             if is_boss:
+                if self.win_wand_bonus > 0 and wands > 0:
+                    hp += wands * self.win_wand_bonus
                 at = self.exit_at
                 if self._zero_keys_on_exit:
                     keys = (0, 0, 0) + keys[3:]
@@ -983,6 +1052,10 @@ class StaticTowerIR:
             if state.done & ebit:
                 return None
             bombs += int(value)
+        elif kind == "wand":
+            if state.done & ebit:
+                return None
+            wands += int(value)
         elif kind == "item":
             pass
 
@@ -996,7 +1069,14 @@ class StaticTowerIR:
             at = self.event_dests[index]
 
         done_next = state.done | ebit
-        if self.uses_gold_state or self.uses_lp_state or self.uses_equip_state or self.uses_bomb_state or is_ir:
+        if (
+            self.uses_gold_state
+            or self.uses_lp_state
+            or self.uses_equip_state
+            or self.uses_bomb_state
+            or self.uses_wand_state
+            or is_ir
+        ):
             return IRState(
                 at,
                 hp,
@@ -1012,8 +1092,34 @@ class StaticTowerIR:
                 lp=lp,
                 equips=equips,
                 bombs=bombs,
+                wands=wands,
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, done_next)
+
+    def resolve_wand(self, state, count, walk_loss=0):
+        """Consume count >= 1 lifeWands in inventory to heal count * wand_heal HP."""
+        if self.wand_heal <= 0 or walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        wands = getattr(state, "wands", 0)
+        if type(count) is not int or count < 1 or count > wands:
+            return None
+        return IRState(
+            state.at,
+            state.hp - walk_loss + count * self.wand_heal,
+            state.attack,
+            state.defense,
+            state.ward,
+            state.xp,
+            state.rank,
+            state.keys,
+            state.done,
+            gold=getattr(state, "gold", 0),
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=getattr(state, "bombs", 0),
+            wands=wands - count,
+        )
 
     def resolve_bomb(self, state, index, origin, walk_loss=0):
         """Use 1 bomb from adjacent origin to eliminate a bombable monster at index."""
@@ -1040,6 +1146,7 @@ class StaticTowerIR:
             lp=getattr(state, "lp", 0),
             equips=getattr(state, "equips", ()),
             bombs=bombs - 1,
+            wands=getattr(state, "wands", 0),
         )
 
     def resolve_shop(self, state, shop_idx, option_idx, origin, walk_loss=0):
@@ -1105,6 +1212,7 @@ class StaticTowerIR:
             lp=lp,
             equips=getattr(state, "equips", ()),
             bombs=getattr(state, "bombs", 0),
+            wands=getattr(state, "wands", 0),
         )
 
     def _find_shop_contact(self, parents, shop, position, preferred=None, dist=None):
@@ -1161,6 +1269,8 @@ class StaticTowerIR:
             ev_ref = node.event
             is_shop = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "shop"
             is_bomb = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "bomb"
+            is_wand = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_wand"
+            is_bchoice = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "battle_choice"
             if is_shop:
                 _, shop_idx, option_idx = ev_ref
                 shop = self.shops[shop_idx]
@@ -1181,6 +1291,13 @@ class StaticTowerIR:
                 )
                 if result != node.state:
                     raise RuntimeError("replayed shop state differs from search", shop, opt)
+            elif is_wand:
+                _, wand_cnt = ev_ref
+                origin, direction = state.at, "self"
+                walk_loss = 0
+                result = self.resolve_wand(state, wand_cnt)
+                if result != node.state:
+                    raise RuntimeError("replayed wand state differs from search", wand_cnt)
             elif is_bomb:
                 _, target_idx = ev_ref
                 origin, direction = contacts[target_idx]
@@ -1196,28 +1313,31 @@ class StaticTowerIR:
                 if result != node.state:
                     raise RuntimeError("replayed bomb state differs from search", self.events[target_idx])
             else:
-                origin, direction = contacts[ev_ref]
-                ebit = 1 << ev_ref
+                ev_idx = ev_ref[1] if is_bchoice else ev_ref
+                c_idx = ev_ref[2] if is_bchoice else None
+                origin, direction = contacts[ev_idx]
+                ebit = 1 << ev_idx
                 stays_at_origin = (
                     not ((self.step_into_item_mask | self.step_into_trigger_mask) & ebit)
-                    and ev_ref not in self.event_dests
-                    and self.events[ev_ref].at != self.boss_at
+                    and ev_idx not in self.event_dests
+                    and self.events[ev_idx].at != self.boss_at
                 )
                 if stays_at_origin and origin != node.state.at and node.state.at in parents:
-                    ev_at = self.events[ev_ref].at
+                    ev_at = self.events[ev_idx].at
                     if not self.cell_hazards or dist[node.state.at] == dist[origin]:
                         for target, alt_dir in self.neighbors[node.state.at]:
                             if target == ev_at:
                                 origin, direction = node.state.at, alt_dir
                                 break
                 walk_loss = dist[origin]
-                result = (
-                    self.resolve(state, ev_ref, origin, walk_loss=walk_loss)
-                    if walk_loss
-                    else self.resolve(state, ev_ref, origin)
-                )
+                if c_idx is not None:
+                    result = self.resolve(state, ev_idx, origin, walk_loss=walk_loss, choice_idx=c_idx)
+                elif walk_loss:
+                    result = self.resolve(state, ev_idx, origin, walk_loss=walk_loss)
+                else:
+                    result = self.resolve(state, ev_idx, origin)
                 if result != node.state:
-                    raise RuntimeError("replayed state differs from search", self.events[ev_ref])
+                    raise RuntimeError("replayed state differs from search", self.events[ev_idx])
 
             moves = []
             at = origin
@@ -1253,6 +1373,33 @@ class StaticTowerIR:
                 }
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
+            elif is_wand:
+                rec = {
+                    "步行": [],
+                    "起格": origin,
+                    "接触方向": "self",
+                    "事件位置": origin,
+                    "事件ID": -1,
+                    "事件": f"生命魔杖x{wand_cnt}",
+                    "类别": "use_wand",
+                    "花费": wand_cnt,
+                    "货币": "lifeWand",
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
             elif is_bomb:
                 event = self.events[target_idx]
                 rec = {
@@ -1284,7 +1431,8 @@ class StaticTowerIR:
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
             else:
-                event = self.events[ev_ref]
+                ev_idx = ev_ref[1] if is_bchoice else ev_ref
+                event = self.events[ev_idx]
                 rec = {
                     "步行": list(reversed(moves)),
                     "起格": origin,
@@ -1303,6 +1451,10 @@ class StaticTowerIR:
                     "钥匙": result.keys,
                     "结算落点": result.at,
                 }
+                if is_bchoice:
+                    rec["加点选项"] = ev_ref[2]
+                elif self.battle_choices and ev_idx in self.battle_choices:
+                    rec["加点选项"] = 0
                 if self.uses_gold_state or isinstance(result, IRState):
                     rec["金币"] = result.gold
                 if self.shops or self.uses_gold_state:
@@ -1320,6 +1472,8 @@ class StaticTowerIR:
                 rec["属性点"] = result.lp
             if self.uses_bomb_state:
                 rec["炸弹"] = result.bombs
+            if self.uses_wand_state:
+                rec["生命魔杖"] = result.wands
             yield rec
             state = result
         if state.at != self.exit_at or (state.done & self.required) != self.required:
@@ -1360,6 +1514,11 @@ class StaticTowerIR:
                 )
                 if successor is None:
                     raise ValueError("packed shop purchase cannot be replayed")
+            elif isinstance(item, tuple) and len(item) == 2 and item[0] == "use_wand":
+                _, wand_cnt = item
+                successor = self.resolve_wand(node.state, wand_cnt)
+                if successor is None:
+                    raise ValueError("packed wand use cannot be replayed")
             elif isinstance(item, tuple) and len(item) == 2 and item[0] == "bomb":
                 _, target_idx = item
                 origin, _ = contacts[target_idx]
@@ -1368,6 +1527,14 @@ class StaticTowerIR:
                 )
                 if successor is None:
                     raise ValueError("packed bomb use cannot be replayed")
+            elif isinstance(item, tuple) and len(item) == 3 and item[0] == "battle_choice":
+                _, target_idx, c_idx = item
+                origin, _ = contacts[target_idx]
+                successor = self.resolve(
+                    node.state, target_idx, origin, walk_loss=dist[origin], choice_idx=c_idx
+                )
+                if successor is None:
+                    raise ValueError("packed battle choice cannot be replayed")
             else:
                 origin, _ = contacts[item]
                 wloss = dist[origin]
@@ -1382,6 +1549,8 @@ class StaticTowerIR:
                 raise ValueError("packed level point state differs")
             if self.uses_bomb_state and successor.bombs != packed_node.state.bombs:
                 raise ValueError("packed bomb state differs")
+            if self.uses_wand_state and successor.wands != packed_node.state.wands:
+                raise ValueError("packed wand state differs")
             node = Node(successor, node, item)
         records = list(self.replay(node))
         self.verify_records(records, require_economy=True)
@@ -1395,6 +1564,8 @@ class StaticTowerIR:
             counts["shop"] = 0
         if self.uses_bomb_state:
             counts["use_bomb"] = 0
+        if self.uses_wand_state:
+            counts["use_wand"] = 0
         lowest = state.hp
         for step, record in enumerate(records, 1):
             position = state.at
@@ -1458,6 +1629,18 @@ class StaticTowerIR:
                     if walk_loss
                     else self.resolve_shop(state, shop_idx, option_idx, position)
                 )
+            elif record["类别"] == "use_wand":
+                wand_cnt = record.get("花费")
+                if (
+                    position != tuple(record["起格"])
+                    or position != target
+                    or record.get("接触方向") != "self"
+                    or record.get("货币") != "lifeWand"
+                    or type(wand_cnt) is not int
+                    or wand_cnt < 1
+                ):
+                    raise ValueError((step, "invalid wand input", target))
+                state = self.resolve_wand(state, wand_cnt, walk_loss=walk_loss)
             elif record["类别"] == "use_bomb":
                 index = self.event_at.get(target)
                 if (
@@ -1488,11 +1671,17 @@ class StaticTowerIR:
                     record.get("花费"), record.get("货币")
                 ) != (self.events[index].value, "gold"):
                     raise ValueError((step, "toll payment differs", target))
-                state = (
-                    self.resolve(state, index, position, walk_loss=walk_loss)
-                    if walk_loss
-                    else self.resolve(state, index, position)
-                )
+                if self.battle_choices and index in self.battle_choices:
+                    c_idx = record.get("加点选项")
+                    if type(c_idx) is not int or not (0 <= c_idx < len(self.battle_choices[index])):
+                        raise ValueError((step, "invalid battle choice", target))
+                    state = self.resolve(state, index, position, walk_loss=walk_loss, choice_idx=c_idx)
+                else:
+                    state = (
+                        self.resolve(state, index, position, walk_loss=walk_loss)
+                        if walk_loss
+                        else self.resolve(state, index, position)
+                    )
 
             if state is None or (
                 state.hp,
@@ -1535,11 +1724,16 @@ class StaticTowerIR:
             if self.uses_bomb_state or "炸弹" in record:
                 if getattr(state, "bombs", 0) != record.get("炸弹"):
                     raise ValueError((step, "bomb state differs", target))
+            if self.uses_wand_state or "生命魔杖" in record:
+                if getattr(state, "wands", 0) != record.get("生命魔杖"):
+                    raise ValueError((step, "wand state differs", target))
 
             if record["类别"] == "shop":
                 kind = "shop"
             elif record["类别"] == "use_bomb":
                 kind = "use_bomb"
+            elif record["类别"] == "use_wand":
+                kind = "use_wand"
             else:
                 kind = self.events[index].kind
             if kind in counts:

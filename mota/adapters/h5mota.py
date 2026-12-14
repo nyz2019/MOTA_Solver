@@ -717,9 +717,23 @@ def _hero_inventory(hero):
         else:
             inventory[name] += _number(entry, where)
     for name, count in inventory.items():
-        if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet"):
+        if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "lifeWand"):
             _reject("unsupported_item", "data.js hero.items", name)
     return inventory
+
+
+_DIR_DELTA = {"up": (0, -1), "right": (1, 0), "down": (0, 1), "left": (-1, 0)}
+_DIR_BACK = {"up": "down", "down": "up", "left": "right", "right": "left"}
+
+
+def _parse_dir_list(raw, where):
+    vals = _array(raw, where)
+    out = []
+    for d in vals:
+        if d not in _DIR_DELTA:
+            _reject("parse_error", where, f"invalid direction {d!r}")
+        out.append(d)
+    return tuple(out)
 
 
 def _is_noop_lavanet_script(script):
@@ -1057,14 +1071,14 @@ def _parse_enemy_override_value(field, raw, where):
     _reject("dynamic_event", where, f"unsupported enemy override field {field!r}")
 
 
-def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=False):
+def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=False, allow_add_point=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
     if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 15, 20, 22)) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
     if legacy_v26 and 22 in special:
         _reject("unsupported_enemy", where, "special 22 is not implemented in v2.6 functions.js")
-    if flags.get("enableAddPoint") and enemy.get("point", 0):
+    if flags.get("enableAddPoint") and enemy.get("point", 0) and not allow_add_point:
         _reject("unsupported_enemy", where, "battle triggers an attribute point event")
     hits = (2 if 4 in special else 1) * (3 if 5 in special else 1)
     if 6 in special:
@@ -1300,6 +1314,15 @@ class _Project:
         self.step_into_triggers = set()
         self.pending_after_battle_portals = {}
         self.event_dests = {}
+        self.blocked_moves = set()
+        self.one_way_cells = set()
+        self.unit_point_choices = None
+        self.battle_choices = {}
+        self.init_wands = 0
+        self.wand_items_count = 0
+        self.wand_heal = 0
+        self.win_wand_bonus_at = {}
+        self.is_legacy_v26 = False
         self.uses_steel_key = False
         self.has_fly = False
         self.level_choices = []
@@ -1325,13 +1348,32 @@ class _Project:
         self.hero_flags = _object(self.hero.get("flags", {}), "data.js hero.flags")
         self.values = _object(data.get("values", {}), "data.js values")
         self.enemies = self.read("enemys")
-        self.items = _normalize_items_catalog(self.read("items"), "items.js")
+        raw_items_obj = self.read("items")
+        self.is_legacy_v26 = (
+            self.functions_sha256 in _V26_FUNCTIONS_SHA256
+            or (isinstance(raw_items_obj, dict) and isinstance(raw_items_obj.get("items"), dict) and "itemEffect" in raw_items_obj)
+        )
+        libs_maps = self.directory.parent / "libs" / "maps.js"
+        if libs_maps.is_file():
+            try:
+                lm_src = libs_maps.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                lm_src = ""
+            if "_canMoveHero_checkCannotInOut" in lm_src:
+                self.cannot_in_direct = "turnDirection" not in lm_src.split("_canMoveHero_checkCannotInOut", 1)[1][:400]
+            else:
+                self.cannot_in_direct = None
+        else:
+            self.cannot_in_direct = None
+        self.items = _normalize_items_catalog(raw_items_obj, "items.js")
         self.tiles = self.read("maps")
         common = self.read("events")
         self.common = _object(common.get("commonEvent", {}), "events.js commonEvent")
         _executables(common, "events.js")
         if set(common) - {"commonEvent"}:
             _reject("dynamic_event", "events.js", "unrecognized global events")
+        if self.flags.get("enableAddPoint"):
+            self.unit_point_choices = self._parse_add_point_common_event()
 
         floor_ids = _array(main.get("floorIds"), "data.js main.floorIds")
         self.report["total_maps"] = len(floor_ids)
@@ -1581,6 +1623,9 @@ class _Project:
         if inventory.get("bomb", 0) > 0:
             self._validate_bomb_item("data.js hero.items")
             self.init_bombs = inventory["bomb"]
+        if inventory.get("lifeWand", 0) > 0:
+            self._validate_lifewand_item("data.js hero.items")
+            self.init_wands = inventory["lifeWand"]
         if inventory.get("steelKey", 0) > 0:
             self.uses_steel_key = True
         stats = {
@@ -1613,6 +1658,7 @@ class _Project:
             shop_counts=tuple(_number(self.hero_flags.get(name, 0), f"hero.flags.{name}")
                               for name in self.counters),
             bombs=self.init_bombs,
+            wands=self.init_wands,
         )
 
     def _effect(self, raw, where, allowed=()):
@@ -1723,6 +1769,146 @@ class _Project:
             if not is_standard_v28_plus:
                 _reject("unsupported_item", where, "custom useItemEffect on 'bomb'")
 
+    def _validate_lifewand_item(self, where):
+        item = _object(self.items.get("lifeWand"), f"{where} item lifeWand")
+        _executables({k: v for k, v in item.items() if k != "useItemEvent"}, where)
+        if item.get("cls") != "tools" or any(
+            item.get(k) for k in ("itemEffect", "useItemEffect", "equip")
+        ):
+            _reject("unsupported_item", where, "custom effect on 'lifeWand'")
+        ev_list = _array(item.get("useItemEvent"), f"{where} lifeWand.useItemEvent")
+        saw_restore_one = False
+        saw_input = False
+        heal_per_wand = None
+        for act in ev_list:
+            if isinstance(act, str):
+                continue
+            act = _object(act, where)
+            kind = act.get("type")
+            if kind in ("comment", "playSound"):
+                continue
+            if kind == "function":
+                fn_norm = re.sub(r"\s+", "", _code(str(act.get("function") or "")))
+                if fn_norm in (
+                    "function(){core.addItem('lifeWand',1);}",
+                    'function(){core.addItem("lifeWand",1);}',
+                ):
+                    saw_restore_one = True
+                    continue
+                _reject("unsupported_item", where, "custom function in lifeWand.useItemEvent")
+            if kind == "input":
+                saw_input = True
+                continue
+            if kind == "if":
+                c1 = _strip_parens(re.sub(r"\s+", "", str(act.get("condition", ""))))
+                if c1 not in ("flag:input<=item:lifeWand", "item:lifeWand>=flag:input"):
+                    _reject("unsupported_item", where, "nonstandard lifeWand input bound")
+                t1 = [a for a in _array(act.get("true", []), where) if isinstance(a, dict) and a.get("type") not in ("comment", "playSound")]
+                if len(t1) == 1 and t1[0].get("type") == "if":
+                    c2 = _strip_parens(re.sub(r"\s+", "", str(t1[0].get("condition", ""))))
+                    if c2 not in ("flag:input>=0", "0<=flag:input"):
+                        _reject("unsupported_item", where, "nonstandard lifeWand lower bound")
+                    inner_acts = [a for a in _array(t1[0].get("true", []), where) if isinstance(a, dict) and a.get("type") not in ("comment", "playSound")]
+                else:
+                    inner_acts = t1
+                saw_deduct = False
+                for ia in inner_acts:
+                    if ia.get("type") not in ("setValue", "addValue"):
+                        _reject("unsupported_item", where, "nonstandard lifeWand inner action")
+                    nm = ia.get("name")
+                    op = "+=" if ia.get("type") == "addValue" else ia.get("operator")
+                    val_s = _strip_parens(re.sub(r"\s+", "", str(ia.get("value", ""))))
+                    if nm == "item:lifeWand" and op == "-=" and val_s == "flag:input":
+                        saw_deduct = True
+                    elif nm == "status:hp" and op == "+=":
+                        m_hp = re.fullmatch(r"flag:input\*(\d+)|(\d+)\*flag:input", val_s)
+                        if not m_hp:
+                            _reject("unsupported_item", where, f"nonstandard lifeWand heal {val_s!r}")
+                        heal_per_wand = int(m_hp.group(1) or m_hp.group(2))
+                    else:
+                        _reject("unsupported_item", where, f"unexpected lifeWand mutation {nm!r}")
+                if not saw_deduct or not heal_per_wand:
+                    _reject("unsupported_item", where, "incomplete lifeWand mutation")
+                continue
+            _reject("unsupported_item", where, f"unexpected lifeWand action {kind!r}")
+        if not (saw_restore_one and saw_input and heal_per_wand and heal_per_wand > 0):
+            _reject("unsupported_item", where, "unrecognized lifeWand useItemEvent")
+        if self.wand_heal and self.wand_heal != heal_per_wand:
+            _reject("unsupported_item", where, "conflicting lifeWand heal values")
+        self.wand_heal = heal_per_wand
+
+    def _parse_add_point_common_event(self):
+        raw_ev = self.common.get("加点事件")
+        if raw_ev is None:
+            return None
+        acts = _actions(raw_ev, "events.js commonEvent.加点事件", self.common)
+        if len(acts) != 1 or acts[0].get("type") != "choices" or acts[0].get("timeout"):
+            return None
+        raw_choices = _array(acts[0].get("choices"), "events.js commonEvent.加点事件")
+        if not raw_choices:
+            return None
+        parsed_opts = []
+        for raw_opt in raw_choices:
+            opt = _object(raw_opt, "events.js commonEvent.加点事件")
+            if opt.get("need") or opt.get("_disabled") or opt.get("condition") not in (None, "", "true", True):
+                return None
+            sub = _actions(opt.get("action"), "events.js commonEvent.加点事件", self.common)
+            if not sub:
+                return None
+            dh = da = dd = dw = 0
+            for sa in sub:
+                if sa.get("type") not in ("setValue", "addValue"):
+                    return None
+                op = "+=" if sa.get("type") == "addValue" else sa.get("operator")
+                nm = sa.get("name")
+                if op != "+=" or nm not in ("status:hp", "status:atk", "status:def", "status:mdef"):
+                    return None
+                vs = _strip_parens(re.sub(r"\s+", "", str(sa.get("value", ""))))
+                if vs == "flag:arg1":
+                    mult = 1
+                else:
+                    m_arg = re.fullmatch(r"(\d+)\*flag:arg1|flag:arg1\*(\d+)", vs)
+                    if not m_arg:
+                        return None
+                    mult = int(m_arg.group(1) or m_arg.group(2))
+                if nm == "status:hp":
+                    dh += mult
+                elif nm == "status:atk":
+                    da += mult
+                elif nm == "status:def":
+                    dd += mult
+                elif nm == "status:mdef":
+                    dw += mult
+            parsed_opts.append((dh, da, dd, dw))
+        return tuple(parsed_opts)
+
+    def _record_tile_dir_restrictions(self, at, tile, where):
+        fn, x, y = at
+        c_out = tile.get("cannotOut")
+        c_in = tile.get("cannotIn")
+        out_dirs = _parse_dir_list(c_out, f"{where} cannotOut") if c_out else ()
+        in_dirs = _parse_dir_list(c_in, f"{where} cannotIn") if c_in else ()
+        if not out_dirs and not in_dirs:
+            return
+        self.one_way_cells.add(at)
+        for d in out_dirs:
+            dx, dy = _DIR_DELTA[d]
+            self.blocked_moves.add((at, (fn, x + dx, y + dy)))
+        # In mota-js v2.6, cannotIn lists forbidden movement directions directly (e.g. arrowRight has cannotOut=['up','down','left'] & cannotIn=['left']);
+        # in mota-js v2.7+, cannotIn is compared against turnDirection(':back', direction) (e.g. arrowRight has cannotIn=['right']).
+        direct_in = (
+            self.cannot_in_direct
+            if self.cannot_in_direct is not None
+            else (self.is_legacy_v26 or bool(set(out_dirs) & set(in_dirs)))
+        )
+        for d in in_dirs:
+            if direct_in:
+                dx, dy = _DIR_DELTA[d]
+                self.blocked_moves.add(((fn, x - dx, y - dy), at))
+            else:
+                bdx, bdy = _DIR_DELTA[d]
+                self.blocked_moves.add(((fn, x + bdx, y + bdy), at))
+
     def _try_passive_self_hide(self, raw, where):
         actions = _actions(raw, where, self.common)
         if not actions or not any(act.get("type") == "hide" for act in actions):
@@ -1801,7 +1987,7 @@ class _Project:
                 for pages in auto_ev.values()
             )
         )
-        if has_active_auto or any(floor.get(field) for field in ("cannotMove", "cannotMoveIn", "parallelDo")):
+        if has_active_auto or floor.get("parallelDo"):
             _reject("dynamic_event", where, "directional movement, auto, or parallel events")
         self._scan_first_arrive(floor_id, floor.get("firstArrive"), f"{where} firstArrive")
         self._effect(floor.get("eachArrive"), f"{where} eachArrive")
@@ -1820,6 +2006,45 @@ class _Project:
         if len(rows) != height or any(not isinstance(row, list) or len(row) != width for row in rows):
             _reject("parse_error", where, "map dimensions do not match grid")
         bounds = {(x, y) for y in range(height) for x in range(width)}
+        floor_num = self.floor_numbers[floor_id]
+        for (x, y), dirs_raw in self._coordinate_table(floor, "cannotMove", bounds, where).items():
+            at_cm = (floor_num, x, y)
+            cm_dirs = _parse_dir_list(dirs_raw, f"{where} ({x},{y}) cannotMove")
+            if cm_dirs:
+                self.one_way_cells.add(at_cm)
+                for d in cm_dirs:
+                    dx, dy = _DIR_DELTA[d]
+                    self.blocked_moves.add((at_cm, (floor_num, x + dx, y + dy)))
+        for (x, y), dirs_raw in self._coordinate_table(floor, "cannotMoveIn", bounds, where).items():
+            at_cmi = (floor_num, x, y)
+            cmi_dirs = _parse_dir_list(dirs_raw, f"{where} ({x},{y}) cannotMoveIn")
+            if cmi_dirs:
+                self.one_way_cells.add(at_cmi)
+                for back_d in cmi_dirs:
+                    bdx, bdy = _DIR_DELTA[back_d]
+                    self.blocked_moves.add(((floor_num, x + bdx, y + bdy), at_cmi))
+        for layer in ("bgmap", "fgmap"):
+            raw_layer = floor.get(layer)
+            if not raw_layer:
+                continue
+            rows_layer = _array(raw_layer, f"{where} {layer}")
+            if len(rows_layer) != height or any(not isinstance(r, list) or len(r) != width for r in rows_layer):
+                _reject("parse_error", where, f"{layer} dimensions do not match grid")
+            for ly, lrow in enumerate(rows_layer):
+                for lx, lnum in enumerate(lrow):
+                    lk = str(_number(lnum, f"{where} {layer} ({lx},{ly})"))
+                    if lk == "0":
+                        continue
+                    ltile = self.tiles.get(lk)
+                    if not isinstance(ltile, dict):
+                        continue
+                    _executables(ltile, f"{where} {layer} ({lx},{ly})")
+                    ltid = str(ltile.get("id") or "")
+                    ltrig = ltile.get("trigger")
+                    if ltile.get("script") or ltrig not in (None, "null") or ltile.get("cannotMove") or ltile.get("cannotMoveIn"):
+                        _reject("unsupported_tile", f"{where} {layer} ({lx},{ly})", f"active {layer} tile {ltid!r}")
+                    if ltile.get("cannotOut") or ltile.get("cannotIn"):
+                        self._record_tile_dir_restrictions((floor_num, lx, ly), ltile, f"{where} {layer} ({lx},{ly})")
         for (x, y), action in self._coordinate_table(floor, "beforeBattle", bounds, where).items():
             self._effect(action, f"{where} ({x},{y}) beforeBattle")
         tables = {key: self._coordinate_table(floor, key, bounds, where)
@@ -1850,7 +2075,8 @@ class _Project:
         has_bad_script = bool(tile.get("script")) and not (
             tile_id == "lavaNet" and _is_noop_lavanet_script(tile.get("script"))
         )
-        if has_bad_script or tile.get("cannotMove") or tile.get("cannotMoveIn") or tile.get("cannotOut") or tile.get("cannotIn"):
+        has_dir_lock = bool(tile.get("cannotOut") or tile.get("cannotIn"))
+        if has_bad_script or tile.get("cannotMove") or tile.get("cannotMoveIn"):
             _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
         tile_ev_handled = False
         if tile.get("event"):
@@ -1952,6 +2178,14 @@ class _Project:
                     self.zone_enemies.append((at, zone_range, zone_square, zone_dmg))
             if not enemy.get("notBomb"):
                 self.bombable_candidates.add(at)
+            if self.flags.get("enableAddPoint") and enemy.get("point", 0):
+                pt = _number(enemy.get("point"), f"{enemy_where} point", 1)
+                if not self.unit_point_choices:
+                    _reject("unsupported_enemy", enemy_where, "battle triggers an attribute point event")
+                self.battle_choices[at] = tuple(
+                    (dh * pt, da * pt, dd * pt, dw * pt)
+                    for dh, da, dd, dw in self.unit_point_choices
+                )
             self.enemy_id_at[at] = tile_id
             self.enemy_overrides_at[at] = (enemy, enemy_where)
             self._add_event(
@@ -1960,6 +2194,7 @@ class _Project:
                     enemy, enemy_where, self.flags, self.values,
                     legacy_v28=legacy_v28,
                     legacy_v26=legacy_v26,
+                    allow_add_point=bool(self.unit_point_choices),
                 ),
                 enemy.get("name") or tile_id,
             )
@@ -2034,6 +2269,10 @@ class _Project:
                 self._local_shop(at, event, where)
             else:
                 _reject("dynamic_event", where, f"unsupported {kind} placement")
+        if has_dir_lock:
+            if not walkable or is_enemy or is_door or is_item or passive_hidden or npc_handled or tile_ev_handled or at in self.events:
+                _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
+            self._record_tile_dir_restrictions(at, tile, where)
         if walkable and not is_item and at in self.events and self.events[at].kind != "goal":
             if tile_ev_handled:
                 self.step_into_items.add(at)
@@ -2129,6 +2368,14 @@ class _Project:
             return False
         if len(actions) == 1 and actions[0].get("type") == "win":
             return True
+        if at is not None and len(actions) == 2 and actions[0].get("type") in ("setValue", "addValue") and actions[1].get("type") == "win":
+            act0 = actions[0]
+            op0 = "+=" if act0.get("type") == "addValue" else act0.get("operator")
+            v0 = _strip_parens(re.sub(r"\s+", "", str(act0.get("value", ""))))
+            m_wb = re.fullmatch(r"item:lifeWand\*(\d+)|(\d+)\*item:lifeWand", v0)
+            if act0.get("name") == "status:hp" and op0 == "+=" and m_wb:
+                self.win_wand_bonus_at[at] = int(m_wb.group(1) or m_wb.group(2))
+                return True
         if at is not None:
             if len(actions) == 1 and actions[0].get("type") == "changeFloor":
                 self.pending_after_battle_portals[at] = _object(actions[0], where)
@@ -2932,11 +3179,20 @@ class _Project:
                 self.cells.add(at)
             self._add_event(at, "key", pairs if len(pairs) > 1 else pairs[0][0], npc_name)
             return True
-        if len(non_keys) == 1 and non_keys[0][1] == 1 and not key_counter:
-            if has_hide:
-                self.cells.add(at)
-            self._grant_item_as_event(at, non_keys[0][0], ratio, where, npc_name)
-            return True
+        if len(non_keys) == 1 and not key_counter:
+            iid, qty = non_keys[0]
+            if iid == "lifeWand" and qty >= 1:
+                self._validate_lifewand_item(where)
+                self.wand_items_count += qty
+                if has_hide:
+                    self.cells.add(at)
+                self._add_event(at, "wand", qty, npc_name)
+                return True
+            if qty == 1:
+                if has_hide:
+                    self.cells.add(at)
+                self._grant_item_as_event(at, iid, ratio, where, npc_name)
+                return True
         return False
 
     def _resolve_req_entry(self, req):
@@ -3057,8 +3313,13 @@ class _Project:
 
     def _scan_item(self, at, tile_id, ratio, where):
         item = _object(self.items.get(tile_id), f"{where} item {tile_id}")
-        _executables(item, where)
         name = str(item.get("name") or tile_id)
+        if tile_id == "lifeWand":
+            self._validate_lifewand_item(where)
+            self.wand_items_count += 1
+            self._add_event(at, "wand", 1, name)
+            return
+        _executables(item, where)
         if tile_id in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet"):
             if tile_id == "fly":
                 self._validate_fly_item(where)
@@ -3356,6 +3617,8 @@ class _Project:
             meta["difficulty"] = self.difficulty
         if self.init_bombs > 0:
             meta["init_bombs"] = self.init_bombs
+        if self.init_wands > 0:
+            meta["init_wands"] = self.init_wands
         key_names = _ALL_KEY_NAMES if self.uses_steel_key else _KEY_NAMES
         has_bombs = self.init_bombs > 0 or self.bomb_items_count > 0
         bombable_events = (
@@ -3368,6 +3631,8 @@ class _Project:
         )
         step_items = (self.step_into_items & self.events.keys()) if self.cell_hazards else None
         step_trigs = (self.step_into_triggers & self.events.keys()) if self.cell_hazards else None
+        b_choices = {pos: opts for pos, opts in self.battle_choices.items() if pos in self.events} or None
+        win_w_bonus = self.win_wand_bonus_at.get(at, 0)
         return StaticTowerIR(
             str(self.first.get("title") or self.report["name"]), self.cells, self.portals,
             self.events.values(), self.initial, at, at, objective=mode,
@@ -3381,6 +3646,10 @@ class _Project:
             step_into_triggers=step_trigs or None,
             bombable_events=bombable_events or None,
             event_dests=self.event_dests or None,
+            blocked_moves=self.blocked_moves or None,
+            battle_choices=b_choices,
+            wand_heal=self.wand_heal,
+            win_wand_bonus=win_w_bonus,
         )
 
 
@@ -3416,6 +3685,13 @@ def _scan(project_dir, difficulty=None, *, keep_post_win=False):
             s2_tags.append(f"bombs={total_bombs}")
         if project.event_dests:
             s2_tags.append(f"afterBattle_teleport={len(project.event_dests)}")
+        if project.one_way_cells:
+            s2_tags.append(f"oneWay={len(project.one_way_cells)}")
+        if project.battle_choices:
+            s2_tags.append(f"addPoint={len(project.battle_choices)}")
+        total_wands = project.init_wands + project.wand_items_count
+        if total_wands:
+            s2_tags.append(f"lifeWand={total_wands}")
         if s2_tags:
             tier = "S2_spatial_or_tool_static"
             reasons.extend(s2_tags)

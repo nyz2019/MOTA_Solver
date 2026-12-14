@@ -64,6 +64,10 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
         step_into_triggers=step_into_triggers,
         bombable_events=bombable_events,
         event_dests=getattr(tower, "event_dests", None) or None,
+        blocked_moves=getattr(tower, "blocked_moves", None) or None,
+        battle_choices=getattr(tower, "battle_choices", None) or None,
+        wand_heal=getattr(tower, "wand_heal", 0),
+        win_wand_bonus=getattr(tower, "win_wand_bonus", 0),
     )
 
 

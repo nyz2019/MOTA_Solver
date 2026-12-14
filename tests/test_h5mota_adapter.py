@@ -1920,3 +1920,184 @@ class H5motaAdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lethal hazard walk"):
             tower.verify_records(bad_walk, require_economy=True)
 
+    def test_s2_one_way_arrows_v26_vs_v27_cannotmove_and_bgmap_validation(self):
+        self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1']")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 100, atk: 10, def: 5, mdef: 0,")
+        self.edit(
+            "maps.js",
+            "31: {cls: 'items', id: 'redGem'},",
+            "31: {cls: 'items', id: 'redGem'},\n"
+            "164: {cls: 'terrains', id: 'arrowRight', canPass: true, cannotOut: ['up', 'down', 'left'], cannotIn: ['right']},\n"
+            "305: {cls: 'terrains', id: 'grass', canPass: true},",
+        )
+        self.write("floors/F1.js", """main.floors.F1 = {
+            floorId: 'F1', title: '1F', name: '1', width: 4, height: 2,
+            bgmap: [[305, 0, 0, 0], [0, 305, 0, 0]],
+            map: [[0, 164, 0, 202], [31, 0, 27, 1]],
+            cannotMove: {'1,1': ['right']},
+            cannotMoveIn: {'0,1': ['right']},
+            events: {},
+            afterBattle: {'3,0': [{type: 'win'}]},
+            changeFloor: {},
+        };""")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S2_spatial_or_tool_static", audit)
+        self.assertTrue(any(r.startswith("oneWay=") for r in audit["reasons"]), audit)
+
+        tower = load_h5mota(self.root)
+        self.assertIn(((1, 1, 0), "右"), tower.neighbors[(1, 0, 0)])
+        self.assertNotIn(((1, 1, 0), "左"), tower.neighbors[(1, 2, 0)])
+        self.assertNotIn(((1, 0, 0), "左"), tower.neighbors[(1, 1, 0)])
+        self.assertNotIn(((1, 1, 1), "下"), tower.neighbors[(1, 1, 0)])
+        self.assertNotIn(((1, 2, 1), "右"), tower.neighbors[(1, 1, 1)])
+        self.assertNotIn(((1, 0, 1), "左"), tower.neighbors[(1, 1, 1)])
+
+        sol, _ = solve_tower(tower, seconds=2, width=60)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, _ = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+        self.assertEqual(fin.attack, 11)
+
+        forged = [
+            recs[0],
+            dict(
+                recs[0],
+                起格=(1, 2, 0),
+                步行=[{"方向": "左", "踏入": (1, 1, 0), "抵达": (1, 1, 0)}],
+            ),
+        ]
+        with self.assertRaises(ValueError):
+            tower.verify_records(forged, require_economy=True)
+
+        libs_dir = self.root / "libs"
+        libs_dir.mkdir(exist_ok=True)
+        (libs_dir / "maps.js").write_text(
+            "maps.prototype._canMoveHero_checkCannotInOut = function (number, name, direction) {\n"
+            "    return core.inArray((this.getBlockByNumber(number).event || {})[name], direction);\n"
+            "};\n",
+            encoding="utf-8",
+        )
+        self.edit("maps.js", "cannotIn: ['right']", "cannotIn: ['left']")
+        tower_v26 = load_h5mota(self.root)
+        self.assertIn(((1, 1, 0), "右"), tower_v26.neighbors[(1, 0, 0)])
+        self.assertNotIn(((1, 1, 0), "左"), tower_v26.neighbors[(1, 2, 0)])
+
+        self.edit(
+            "maps.js",
+            "305: {cls: 'terrains', id: 'grass', canPass: true},",
+            "305: {cls: 'terrains', id: 'ski', trigger: 'ski', canPass: true},",
+        )
+        self.assert_unsupported(r"bgmap")
+
+    def test_s2_add_point_choices_lifewand_and_forged_oracle_rejection(self):
+        self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1']")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 50, atk: 10, def: 12, mdef: 0,")
+        self.edit(
+            "data.js",
+            "values: {redGem: 1, redPotion: 4,},",
+            "values: {redGem: 1, redPotion: 4,}, flags: {enableAddPoint: true},",
+        )
+        self.edit(
+            "items.js",
+            "yellowKey: {cls: 'tools', name: '黄钥匙'},",
+            "yellowKey: {cls: 'tools', name: '黄钥匙'},\n"
+            "            lifeWand: {\n"
+            "                cls: 'tools', name: '生命魔杖',\n"
+            "                useItemEvent: [\n"
+            "                    {type: 'function', function: \"function() { core.addItem('lifeWand', 1); }\"},\n"
+            "                    {type: 'input', text: '输入使用数量'},\n"
+            "                    {type: 'if', condition: 'flag:input <= item:lifeWand', true: [\n"
+            "                        {type: 'if', condition: 'flag:input >= 0', true: [\n"
+            "                            {type: 'setValue', name: 'item:lifeWand', operator: '-=', value: 'flag:input'},\n"
+            "                            {type: 'setValue', name: 'status:hp', operator: '+=', value: 'flag:input * 100'},\n"
+            "                        ]},\n"
+            "                    ]},\n"
+            "                ],\n"
+            "            },",
+        )
+        self.write("events.js", """var events_fixture = {
+            commonEvent: {
+                '加点事件': [
+                    {
+                        type: 'choices',
+                        choices: [
+                            {text: '攻击+1', action: [{type: 'setValue', name: 'status:atk', operator: '+=', value: '1*flag:arg1'}]},
+                            {text: '防御+2', action: [{type: 'setValue', name: 'status:def', operator: '+=', value: '2*flag:arg1'}]},
+                            {text: '魔防+10', action: [{type: 'setValue', name: 'status:mdef', operator: '+=', value: '10*flag:arg1'}]},
+                            {text: '生命+50', action: [{type: 'setValue', name: 'status:hp', operator: '+=', value: '50*flag:arg1'}]},
+                        ],
+                    },
+                ],
+            },
+        };""")
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '加点史莱姆', hp: 20, atk: 10, def: 5, money: 0, exp: 0, point: 5, special: 0},
+            boss: {name: '试炼魔王', hp: 10, atk: 12, def: 14, money: 0, exp: 0, point: 0, special: [22], damage: 120},
+        };""")
+        self.write("floors/F1.js", """main.floors.F1 = {
+            floorId: 'F1', title: '1F', name: '1', width: 4, height: 1,
+            map: [[0, 101, 201, 202]],
+            events: {
+                '1,0': [
+                    {type: 'setValue', name: 'item:lifeWand', operator: '+=', value: '3'},
+                    {type: 'hide', remove: true},
+                ],
+            },
+            afterBattle: {
+                '3,0': [
+                    {type: 'setValue', name: 'status:hp', operator: '+=', value: '(item:lifeWand*1000000)'},
+                    {type: 'win', reason: ''},
+                ],
+            },
+            changeFloor: {},
+        };""")
+        audit = screen_h5mota_project(self.root)
+        self.assertEqual(audit["tier"], "S2_spatial_or_tool_static", audit)
+        self.assertIn("addPoint=1", audit["reasons"])
+        self.assertIn("lifeWand=3", audit["reasons"])
+
+        tower = load_h5mota(self.root)
+        self.assertEqual(tower.wand_heal, 100)
+        self.assertEqual(tower.win_wand_bonus, 1000000)
+        sol, _ = solve_tower(tower, seconds=3, width=60)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, counts, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.wands, 2)
+        self.assertEqual(fin.hp, 2000030)
+        self.assertEqual(counts.get("use_wand"), 1)
+        self.assertGreaterEqual(min_hp, 1)
+
+        bad_choice = [dict(r) for r in recs]
+        for r in bad_choice:
+            if "加点选项" in r:
+                r["加点选项"] = 99
+                break
+        with self.assertRaisesRegex(ValueError, "invalid battle choice"):
+            tower.verify_records(bad_choice, require_economy=True)
+
+        bad_wand = [dict(r) for r in recs]
+        for r in bad_wand:
+            if "生命魔杖" in r:
+                r["生命魔杖"] = r["生命魔杖"] + 1
+                break
+        with self.assertRaisesRegex(ValueError, "wand state differs"):
+            tower.verify_records(bad_wand, require_economy=True)
+
+    def test_corpus_point_practice_solves_and_verifies(self):
+        corpus_dir = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "point_practice" / "加点练习小塔"
+        if not corpus_dir.is_dir():
+            self.skipTest("Local point_practice corpus not present")
+        audit = screen_h5mota_project(corpus_dir)
+        self.assertEqual(audit["tier"], "S2_spatial_or_tool_static", audit)
+        tower = load_h5mota(corpus_dir)
+        sol, _ = solve_tower(tower, seconds=8.0, width=220)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertGreaterEqual(fin.wands, 30)
+        self.assertGreaterEqual(fin.hp, 30_000_000_000)
+
+
