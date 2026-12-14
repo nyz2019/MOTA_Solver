@@ -717,7 +717,7 @@ def _hero_inventory(hero):
         else:
             inventory[name] += _number(entry, where)
     for name, count in inventory.items():
-        if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "lifeWand"):
+        if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "shoes", "lifeWand"):
             _reject("unsupported_item", "data.js hero.items", name)
     return inventory
 
@@ -1074,7 +1074,10 @@ def _parse_enemy_override_value(field, raw, where):
 def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=False, allow_add_point=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
-    if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 15, 20, 22)) for entry in special):
+    if any(
+        type(entry) is not int or (entry not in range(10) and entry not in (11, 15, 16, 17, 18, 19, 20, 22))
+        for entry in special
+    ):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
     if legacy_v26 and 22 in special:
         _reject("unsupported_enemy", where, "special 22 is not implemented in v2.6 functions.js")
@@ -1131,6 +1134,22 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=Fal
         int(1 in special), 2 in special, hits, int(3 in special),
         _number(enemy.get("money", 0), where),
     )
+    has_hatred = 17 in special
+    self_destruct = 19 in special
+    if self_destruct:
+        return base + (
+            (
+                break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio,
+                fixed_damage, vamp_ratio, int(vamp_add), int(has_hatred), 1,
+            ),
+        )
+    if has_hatred:
+        return base + (
+            (
+                break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio,
+                fixed_damage, vamp_ratio, int(vamp_add), 1,
+            ),
+        )
     if vamp_ratio:
         if vamp_add:
             return base + ((break_armor, counter_ratio, 3 if counter_ratio else 0, purge_ratio, fixed_damage, vamp_ratio, 1),)
@@ -1322,6 +1341,17 @@ class _Project:
         self.wand_items_count = 0
         self.wand_heal = 0
         self.win_wand_bonus_at = {}
+        self.pincer_enemies = []
+        self.pincer_cells = {}
+        self.snipe_enemies = []
+        self.snipe_static_blocks = set()
+        self.self_destruct_count = 0
+        self.hatred_enemy_count = 0
+        self.hatred_step = 0
+        self.hatred_halve = False
+        self.init_hatred = 0
+        self.pending_auto_gates = []
+        self.flag_unit_increments = {}
         self.is_legacy_v26 = False
         self.uses_steel_key = False
         self.has_fly = False
@@ -1618,7 +1648,13 @@ class _Project:
             self._validate_cross_item("data.js hero.items")
             self.has_initial_cross = True
         if inventory.get("amulet", 0) > 0:
-            self._validate_amulet_item("data.js hero.items")
+            self._validate_amulet_item("data.js hero.items", "amulet")
+            if not self.is_legacy_v26:
+                self.has_initial_amulet = True
+        if inventory.get("shoes", 0) > 0:
+            if not self.is_legacy_v26:
+                _reject("unsupported_item", "data.js hero.items", "shoes")
+            self._validate_amulet_item("data.js hero.items", "shoes")
             self.has_initial_amulet = True
         if inventory.get("bomb", 0) > 0:
             self._validate_bomb_item("data.js hero.items")
@@ -1735,13 +1771,13 @@ class _Project:
         ):
             _reject("unsupported_item", where, "custom effect on 'cross'")
 
-    def _validate_amulet_item(self, where):
-        item = _object(self.items.get("amulet"), f"{where} item amulet")
+    def _validate_amulet_item(self, where, item_id="amulet"):
+        item = _object(self.items.get(item_id), f"{where} item {item_id}")
         _executables(item, where)
         if item.get("cls") != "constants" or any(
             item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")
         ):
-            _reject("unsupported_item", where, "custom effect on 'amulet'")
+            _reject("unsupported_item", where, f"custom effect on {item_id!r}")
 
     def _validate_bomb_item(self, where):
         item = _object(self.items.get("bomb"), f"{where} item bomb")
@@ -1975,19 +2011,53 @@ class _Project:
             self.has_fly = True
         return True
 
+    def _scan_auto_events(self, auto_ev, floor_num, bounds, where):
+        if not auto_ev:
+            return
+        if not isinstance(auto_ev, dict):
+            _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+        for coord_key, pages in auto_ev.items():
+            if pages is None:
+                continue
+            if not isinstance(pages, dict):
+                _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+            active_pages = [p for p in pages.values() if p is not None]
+            if not active_pages:
+                continue
+            if not isinstance(coord_key, str) or "," not in coord_key:
+                _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+            parts = coord_key.split(",")
+            if len(parts) != 2 or not all(re.fullmatch(r"\s*-?\d+\s*", p) for p in parts):
+                _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+            ax, ay = int(parts[0]), int(parts[1])
+            if (ax, ay) not in bounds:
+                _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+            for page in active_pages:
+                if not isinstance(page, dict) or page.get("multiExecute"):
+                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+                extra_keys = set(page) - {
+                    "condition", "currentFloor", "priority", "delayExecute", "multiExecute", "data",
+                }
+                if extra_keys:
+                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+                cond = _strip_parens(re.sub(r"\s+", "", str(page.get("condition", ""))))
+                m = re.fullmatch(r"flag:([\w$]+)(?:===|==|>=)(\d+)", cond)
+                if not m or int(m.group(2)) < 1:
+                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+                p_acts = _actions(page.get("data"), f"{where} autoEvent ({ax},{ay})", self.common)
+                if len(p_acts) != 1 or p_acts[0].get("type") != "openDoor":
+                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+                gate_pos = self._parse_open_door_action(
+                    p_acts[0], floor_num, f"{where} autoEvent ({ax},{ay})", default_at=(floor_num, ax, ay)
+                )
+                if gate_pos is None:
+                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+                self.pending_auto_gates.append((m.group(1), int(m.group(2)), gate_pos))
+
     def _scan_floor(self, floor_id, floor):
         where = f"floors/{floor_id}.js"
         _executables(floor, where)
-        auto_ev = floor.get("autoEvent")
-        has_active_auto = bool(auto_ev) and (
-            not isinstance(auto_ev, dict)
-            or any(
-                pages is not None
-                and (not isinstance(pages, dict) or any(v is not None for v in pages.values()))
-                for pages in auto_ev.values()
-            )
-        )
-        if has_active_auto or floor.get("parallelDo"):
+        if floor.get("parallelDo"):
             _reject("dynamic_event", where, "directional movement, auto, or parallel events")
         self._scan_first_arrive(floor_id, floor.get("firstArrive"), f"{where} firstArrive")
         self._effect(floor.get("eachArrive"), f"{where} eachArrive")
@@ -2007,6 +2077,7 @@ class _Project:
             _reject("parse_error", where, "map dimensions do not match grid")
         bounds = {(x, y) for y in range(height) for x in range(width)}
         floor_num = self.floor_numbers[floor_id]
+        self._scan_auto_events(floor.get("autoEvent"), floor_num, bounds, where)
         for (x, y), dirs_raw in self._coordinate_table(floor, "cannotMove", bounds, where).items():
             at_cm = (floor_num, x, y)
             cm_dirs = _parse_dir_list(dirs_raw, f"{where} ({x},{y}) cannotMove")
@@ -2168,7 +2239,7 @@ class _Project:
             if 20 in special_list:
                 self.invincible_enemies.add(at)
             legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
-            legacy_v26 = self.functions_sha256 in _V26_FUNCTIONS_SHA256
+            legacy_v26 = self.is_legacy_v26
             if 15 in special_list and not self.hero_flags.get("no_zone") and not cell_disabled:
                 raw_zone = enemy.get("value") if (legacy_v28 or legacy_v26) else enemy.get("zone")
                 zone_dmg = _number(raw_zone or 0, f"{enemy_where} zone")
@@ -2176,6 +2247,30 @@ class _Project:
                 zone_square = bool(enemy.get("zoneSquare"))
                 if zone_dmg > 0:
                     self.zone_enemies.append((at, zone_range, zone_square, zone_dmg))
+            if not cell_disabled:
+                if 16 in special_list and not self.hero_flags.get("no_betweenAttack"):
+                    self.pincer_enemies.append((at, tile_id))
+                if 17 in special_list:
+                    self.hatred_enemy_count += 1
+                if 18 in special_list:
+                    no_snipe = bool(self.hero_flags.get("no_snipe")) if legacy_v26 else bool(self.hero_flags.get("no_repulse"))
+                    if not no_snipe:
+                        if legacy_v28 or legacy_v26:
+                            raw_snipe = enemy.get("value")
+                            snipe_sq = False
+                        else:
+                            raw_snipe = (
+                                enemy.get("repulse")
+                                if (self.functions_sha256 is not None or enemy.get("repulse") is not None)
+                                else enemy.get("value")
+                            )
+                            snipe_sq = bool(enemy.get("zoneSquare"))
+                        snipe_dmg = _number(raw_snipe or 0, f"{enemy_where} snipe")
+                        if snipe_dmg < 0:
+                            _reject("unsupported_enemy", enemy_where, "negative snipe damage")
+                        self.snipe_enemies.append((at, snipe_dmg, snipe_sq))
+                if 19 in special_list:
+                    self.self_destruct_count += 1
             if not enemy.get("notBomb"):
                 self.bombable_candidates.add(at)
             if self.flags.get("enableAddPoint") and enemy.get("point", 0):
@@ -2201,7 +2296,14 @@ class _Project:
         elif is_door:
             if walkable or event or trigger not in (None, "openDoor"):
                 _reject("unsupported_door", where, f"nonstandard trigger or passability for {tile_id!r}")
-            default = {_DOORS[tile_id]: 1} if tile_id in _DOORS else {}
+            if tile_id in _DOORS:
+                default = {_DOORS[tile_id]: 1}
+            elif tile_id == "specialDoor":
+                default = {"specialKey": 1}
+            elif tile_id == "steelDoor":
+                default = {} if self.flags.get("steelDoorWithoutKey") else {"steelKey": 1}
+            else:
+                default = {}
             door = _object(tile.get("doorInfo", {}), where)
             keys = _object(door.get("keys", default), where)
             if all(type(count) is int and count == 0 for count in keys.values()):
@@ -2232,13 +2334,15 @@ class _Project:
             self._scan_item(at, tile_id, ratio, where)
             if at in self.events:
                 self.step_into_items.add(at)
-        elif trigger not in (None, "null", "action", "changeFloor"):
-            _reject("unsupported_tile", where, f"{tile_id!r} uses trigger {trigger!r}")
-        elif tile_id == "lavaNet":
+        elif tile_id == "lavaNet" and trigger in (None, "null", "passNet"):
+            if event:
+                _reject("unsupported_tile", where, f"active event on {tile_id!r}")
             walkable = True
             self.lava_net_positions.add(at)
         elif tile_id in ("poisonNet", "weakNet", "curseNet", "ice"):
             _reject("unsupported_tile", where, f"hazard {tile_id!r}")
+        elif trigger not in (None, "null", "action", "changeFloor"):
+            _reject("unsupported_tile", where, f"{tile_id!r} uses trigger {trigger!r}")
 
         for key, applies in (("afterBattle", is_enemy), ("afterOpenDoor", is_door), ("afterGetItem", is_item)):
             if key != "afterBattle" or not applies:
@@ -2251,6 +2355,8 @@ class _Project:
         )
         if walkable or is_enemy or is_door or is_item or passive_hidden or is_stair_portal or tile_ev_handled:
             self.cells.add(at)
+        if tile_key != "0" and not (is_enemy or is_door or is_item or passive_hidden):
+            self.snipe_static_blocks.add(at)
         if cell_disabled:
             self.disabled_cells.add(at)
         if passive_hidden:
@@ -2296,9 +2402,11 @@ class _Project:
     def _add_event(self, at, kind, value, name):
         self.events[at] = EventIR(len(self.events) + 1, at, kind, value, str(name), str(name))
 
-    def _parse_open_door_action(self, act, floor_num, where):
+    def _parse_open_door_action(self, act, floor_num, where, *, default_at=None):
         if act.get("type") != "openDoor":
             return None
+        if act.get("loc") is None and act.get("floorId") is None and default_at is not None:
+            return default_at
         target_fid = _normalize_floor_target(act.get("floorId"), floor_num, self.floor_id_by_num)
         if target_fid is None or target_fid not in self.floor_numbers:
             return None
@@ -2385,6 +2493,19 @@ class _Project:
                 gate_pos = self._parse_open_door_action(actions[0], at[0], where)
                 if gate_pos is not None:
                     self.sentry_gates.setdefault((None, 1, gate_pos), []).append(at)
+                    self.after_battle_side_effects.add(at)
+                    return False
+            if len(actions) == 1 and actions[0].get("type") in ("setValue", "addValue"):
+                inc = actions[0]
+                inc_name = inc.get("name")
+                inc_op = "+=" if inc.get("type") == "addValue" else inc.get("operator")
+                if (
+                    isinstance(inc_name, str)
+                    and inc_name.startswith("flag:")
+                    and inc_op == "+="
+                    and str(inc.get("value")).strip() == "1"
+                ):
+                    self.flag_unit_increments.setdefault(inc_name[5:], []).append(at)
                     self.after_battle_side_effects.add(at)
                     return False
             if len(actions) == 2 and actions[0].get("type") in ("setValue", "addValue") and actions[1].get("type") == "if":
@@ -2488,15 +2609,37 @@ class _Project:
         _reject("dynamic_event", where, f"unsupported afterBattle actions {[act.get('type') for act in actions]!r}")
 
     def _finalize_sentry_gates(self):
+        if self.pending_auto_gates or self.flag_unit_increments:
+            auto_flags = {fname for fname, _, _ in self.pending_auto_gates}
+            orphan_flags = set(self.flag_unit_increments) - auto_flags
+            if orphan_flags:
+                _reject("dynamic_event", "floors", f"unsupported afterBattle flag increment {sorted(orphan_flags)[0]!r}")
+            if auto_flags & (self.flags_read | self.branch_switch_flags | set(self.branch_flag_transitions)):
+                _reject("dynamic_event", "floors", "autoEvent sentry flag is referenced elsewhere")
+            for flag_name, threshold, gate_pos in self.pending_auto_gates:
+                sentries = self.flag_unit_increments.get(flag_name, ())
+                key = (flag_name, threshold, gate_pos)
+                if key in self.sentry_gates or not sentries:
+                    _reject("unsupported_door", "floors", "specialDoor sentry count or flag state mismatch")
+                self.sentry_gates[key] = list(sentries)
         if not self.sentry_gates and not self.special_doors:
             return
-        if len(self.sentry_gates) != 1 or self.special_doors != {pos for _, _, pos in self.sentry_gates}:
+        gate_positions = [pos for _, _, pos in self.sentry_gates]
+        if len(gate_positions) != len(set(gate_positions)) or self.special_doors != set(gate_positions):
             _reject("unsupported_door", "floors", "specialDoor requires a unique matching sentry gate")
-        (flag_name, threshold, gate_pos), sentries = next(iter(self.sentry_gates.items()))
-        if len(sentries) != threshold or (flag_name is not None and self.hero_flags.get(flag_name, 0) != 0):
-            _reject("unsupported_door", "floors", "specialDoor sentry count or flag state mismatch")
-        self.gate_at = gate_pos
-        self.sentry_events = frozenset((pos[0], self.events[pos].id) for pos in sentries)
+        for (flag_name, threshold, _), sentries in self.sentry_gates.items():
+            if len(sentries) != threshold or (flag_name is not None and self.hero_flags.get(flag_name, 0) != 0):
+                _reject("unsupported_door", "floors", "specialDoor sentry count or flag state mismatch")
+        if len(self.sentry_gates) == 1:
+            (_, _, gate_pos), sentries = next(iter(self.sentry_gates.items()))
+            self.gate_at = gate_pos
+            self.sentry_events = frozenset((pos[0], self.events[pos].id) for pos in sentries)
+        else:
+            for (_, _, gate_pos), sentries in self.sentry_gates.items():
+                self.special_doors.discard(gate_pos)
+                self.cells.add(gate_pos)
+                for pos in sentries:
+                    self._add_cell_prereq(gate_pos, pos)
 
     def _add_event_prereq(self, target_pos, req_pos):
         cur = list(self.event_prereqs.get(target_pos, ()))
@@ -2521,7 +2664,9 @@ class _Project:
 
     def _finalize_s2_mechanics(self):
         lava_dmg = 0 if self.has_initial_amulet else _number(self.values.get("lavaDamage", 100), "data.js values.lavaDamage")
-        if lava_dmg > 0 and self.lava_net_positions and "amulet" in self.item_positions:
+        if lava_dmg > 0 and self.lava_net_positions and (
+            ("shoes" if self.is_legacy_v26 else "amulet") in self.item_positions
+        ):
             _reject("unsupported_item", "floors", "mid-game 'amulet' pickup with active lavaNet")
 
         zone_sources = {pos for pos, _, _, _ in self.zone_enemies}
@@ -2560,7 +2705,64 @@ class _Project:
             for pos, (base_d, z_list) in hazards.items()
             if base_d > 0 or z_list
         }
-        if self.cell_hazards and self.flags.get("disableShopOnDamage") and any(sh.remote for sh in self.shops):
+
+        snipe_sources = {pos for pos, _, _ in self.snipe_enemies}
+        if snipe_sources:
+            if snipe_sources & (set(self.remote_show_targets) | set(self.remote_hide_targets)):
+                _reject("unsupported_enemy", "floors", "remote show/hide on special 18 snipe enemy")
+            if snipe_sources & set(self.enemy_mutations):
+                _reject("unsupported_enemy", "floors", "dynamic mutation on special 18 snipe enemy")
+            if snipe_sources & (set(self.event_dests) | self.goals):
+                _reject("unsupported_enemy", "floors", "special 18 snipe enemy cannot be a terminal boss or warp trigger")
+            self.snipe_enemies = [
+                (pos, dmg, sq)
+                for pos, dmg, sq in self.snipe_enemies
+                if pos in self.events and self.events[pos].kind == "monster"
+            ]
+            self.snipe_static_blocks -= set(self.remote_hide_targets)
+
+        pincer_sources = {pos for pos, _ in self.pincer_enemies}
+        if pincer_sources:
+            if pincer_sources & (set(self.remote_show_targets) | set(self.remote_hide_targets)):
+                _reject("unsupported_enemy", "floors", "remote show/hide on special 16 pincer enemy")
+            if pincer_sources & set(self.enemy_mutations):
+                _reject("unsupported_enemy", "floors", "dynamic mutation on special 16 pincer enemy")
+            if pincer_sources & snipe_sources:
+                _reject("unsupported_enemy", "floors", "combined special 16 pincer and special 18 snipe enemy")
+            pincer_by_at = {
+                pos: tid
+                for pos, tid in self.pincer_enemies
+                if pos in self.events and self.events[pos].kind == "monster"
+            }
+            p_cells = {}
+            for cpos in sorted(self.cells):
+                fn, cx, cy = cpos
+                pairs = []
+                left, right = (fn, cx - 1, cy), (fn, cx + 1, cy)
+                if left in pincer_by_at and right in pincer_by_at and pincer_by_at[left] == pincer_by_at[right]:
+                    pairs.append((left, right))
+                top, bot = (fn, cx, cy - 1), (fn, cx, cy + 1)
+                if top in pincer_by_at and bot in pincer_by_at and pincer_by_at[top] == pincer_by_at[bot]:
+                    pairs.append((top, bot))
+                if pairs:
+                    p_cells[cpos] = tuple(pairs)
+            self.pincer_cells = p_cells
+
+        self.hatred_step = _number(self.values.get("hatred", 0), "data.js values.hatred")
+        self.init_hatred = _number(self.hero_flags.get("hatred", 0), "data.js hero.flags.hatred")
+        if self.hatred_step < 0 or self.init_hatred < 0:
+            _reject("unsupported_value", "data.js", "negative hatred value")
+        self.hatred_halve = (
+            bool(self.flags.get("hatredDecrease"))
+            if (self.is_legacy_v26 or "hatredDecrease" in self.flags)
+            else True
+        )
+
+        if (
+            (self.cell_hazards or self.pincer_cells or self.snipe_enemies)
+            and self.flags.get("disableShopOnDamage")
+            and any(sh.remote for sh in self.shops)
+        ):
             _reject("nonstandard_gimmick", "data.js flags", "disableShopOnDamage with active hazards")
 
         has_bombs = self.init_bombs > 0 or self.bomb_items_count > 0
@@ -3320,7 +3522,9 @@ class _Project:
             self._add_event(at, "wand", 1, name)
             return
         _executables(item, where)
-        if tile_id in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet"):
+        if tile_id in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet") or (
+            tile_id == "shoes" and self.is_legacy_v26
+        ):
             if tile_id == "fly":
                 self._validate_fly_item(where)
                 self.has_fly = True
@@ -3334,10 +3538,10 @@ class _Project:
                 self.item_positions.setdefault("cross", []).append(at)
                 self._add_event(at, "item", "cross", name)
                 return
-            if tile_id == "amulet":
-                self._validate_amulet_item(where)
-                self.item_positions.setdefault("amulet", []).append(at)
-                self._add_event(at, "item", "amulet", name)
+            if tile_id in ("amulet", "shoes"):
+                self._validate_amulet_item(where, tile_id)
+                self.item_positions.setdefault(tile_id, []).append(at)
+                self._add_event(at, "item", tile_id, name)
                 return
             if tile_id == "bomb":
                 self._validate_bomb_item(where)
@@ -3629,8 +3833,14 @@ class _Project:
             if has_bombs
             else None
         )
-        step_items = (self.step_into_items & self.events.keys()) if self.cell_hazards else None
-        step_trigs = (self.step_into_triggers & self.events.keys()) if self.cell_hazards else None
+        need_step_into = bool(
+            self.cell_hazards
+            or self.pincer_cells
+            or self.snipe_enemies
+            or any(src in self.step_into_items for src, _ in self.blocked_moves)
+        )
+        step_items = (self.step_into_items & self.events.keys()) if need_step_into else None
+        step_trigs = (self.step_into_triggers & self.events.keys()) if need_step_into else None
         b_choices = {pos: opts for pos, opts in self.battle_choices.items() if pos in self.events} or None
         win_w_bonus = self.win_wand_bonus_at.get(at, 0)
         return StaticTowerIR(
@@ -3650,6 +3860,15 @@ class _Project:
             battle_choices=b_choices,
             wand_heal=self.wand_heal,
             win_wand_bonus=win_w_bonus,
+            hatred_step=self.hatred_step,
+            hatred_halve=self.hatred_halve,
+            init_hatred=self.init_hatred,
+            pincer_cells=self.pincer_cells or None,
+            between_ceil=bool(self.flags.get("betweenAttackCeil")),
+            between_max=bool(self.flags.get("betweenAttackMax")),
+            snipe_enemies=self.snipe_enemies or None,
+            snipe_static_blocks=self.snipe_static_blocks or None,
+            snipe_check_move=not self.is_legacy_v26,
         )
 
 
@@ -3692,6 +3911,14 @@ def _scan(project_dir, difficulty=None, *, keep_post_win=False):
         total_wands = project.init_wands + project.wand_items_count
         if total_wands:
             s2_tags.append(f"lifeWand={total_wands}")
+        if project.pincer_cells:
+            s2_tags.append(f"pincer={len(project.pincer_cells)}")
+        if project.hatred_enemy_count and (project.hatred_step > 0 or project.init_hatred > 0):
+            s2_tags.append(f"hatred={project.hatred_enemy_count}")
+        if project.snipe_enemies:
+            s2_tags.append(f"snipe={len(project.snipe_enemies)}")
+        if project.self_destruct_count:
+            s2_tags.append(f"selfDestruct={project.self_destruct_count}")
         if s2_tags:
             tier = "S2_spatial_or_tool_static"
             reasons.extend(s2_tags)
