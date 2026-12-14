@@ -6239,13 +6239,35 @@ def _expand_node_s2(
                     break
             if has_zero_entry_sc:
                 continue
-        is_pure_hp_scale = (
+        is_prunable_hp_scale = (
             e.kind == "scale"
+            and has_hazards
             and isinstance(e.value, tuple)
             and len(e.value) >= 1
             and e.value[0] > 1
             and all(v == 1 for v in e.value[1:])
+            and not (
+                ebit
+                & (
+                    getattr(analysis, "dest_event_mask", 0)
+                    | getattr(analysis, "prereq_sources", 0)
+                    | tower.sentries
+                    | tower.required
+                )
+            )
+            and not getattr(tower, "enemy_mutations", None)
         )
+
+        def _scale_is_non_unlocking_leaf(cur_st, cur_vis, cur_rc, cur_orig, cur_sn, nxt_st):
+            if getattr(nxt_st, "snipe_pos", ()) != getattr(cur_st, "snipe_pos", ()):
+                return False
+            if analysis.is_unlocking(cur_st.done, cur_vis, cur_rc & ~cur_st.done, idx):
+                return False
+            sv_sc, sc_sc = analysis.zero_hazard_reach(cur_st.done, cur_orig, cur_sn)
+            if analysis.is_unlocking(cur_st.done, sv_sc, sc_sc & ~cur_st.done, idx):
+                return False
+            return True
+
         if e.kind == "scale" and isinstance(e.value, tuple) and e.value[0] > 1 and (avail_leaf_hp or avail_bank_hp):
             d_node, d_vis, d_rc, d_blk, rc_sc = _drink_profitable_bank_for_target(
                 node, vis, raw_contacts, blocked, idx, origin, walk_loss, arr_snipe
@@ -6255,7 +6277,11 @@ def _expand_node_s2(
                     d_node.state, idx, rc_sc[0], walk_loss=rc_sc[1], snipe_pos=rc_sc[2]
                 )
                 if nxt_sc is not None:
-                    if is_pure_hp_scale and has_hazards and nxt_sc.hp <= d_node.state.hp:
+                    if (
+                        is_prunable_hp_scale
+                        and nxt_sc.hp <= d_node.state.hp
+                        and _scale_is_non_unlocking_leaf(d_node.state, d_vis, d_rc, rc_sc[0], rc_sc[2], nxt_sc)
+                    ):
                         continue
                     nv_sc, nc_sc, nb_sc = step_reach_fn(nxt_sc.done, nxt_sc.at, d_vis, d_rc, d_blk, idx)
                     yielded_any = True
@@ -6270,7 +6296,11 @@ def _expand_node_s2(
             else None
         )
         if nxt is not None:
-            if is_pure_hp_scale and has_hazards and nxt.hp <= s.hp:
+            if (
+                is_prunable_hp_scale
+                and nxt.hp <= s.hp
+                and _scale_is_non_unlocking_leaf(s, vis, raw_contacts, origin, arr_snipe, nxt)
+            ):
                 continue
             nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
             yielded_any = True

@@ -2180,5 +2180,50 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertTrue(tower.uses_snipe_state)
         self.assertTrue(tower.pincer_source_mask)
 
+    def test_s2_pure_hp_scale_bridge_not_pruned_when_unlocking(self):
+        from mota.ir import EventIR, State, StaticTowerIR
+
+        # Case 1: Pure HP x2 scale bridges a 60-dmg lava cell to the boss (40*2=80 <= 100).
+        t1 = StaticTowerIR(
+            name="scale_bridge_direct",
+            cells={(0, x, 0) for x in range(4)},
+            portals={},
+            events=(
+                EventIR(0, (0, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "hp_x2_bridge"),
+                EventIR(1, (0, 3, 0), "monster", (5, 0, 0, 0, 0, 0, 1), "boss"),
+            ),
+            initial=State(at=(0, 0, 0), hp=100, attack=10, defense=0, ward=0, keys=(0, 0, 0), done=0),
+            boss_at=(0, 3, 0),
+            exit_at=(0, 3, 0),
+            cell_hazards={(0, 1, 0): (60, ())},
+        )
+        sol1, _ = solve_tower(t1, seconds=3.0)
+        self.assertIsNotNone(sol1)
+        f1, _, mh1 = t1.verify_records(t1.unpack_route(sol1), require_economy=True)
+        self.assertEqual(f1.hp, 80)
+        self.assertGreaterEqual(mh1, 1)
+
+        # Case 2: Same bridge with a +50 leaf potion bank (150-120=30 -> 60 <= 150).
+        t2 = StaticTowerIR(
+            name="scale_bridge_with_bank",
+            cells={(0, x, 0) for x in range(5)},
+            portals={},
+            events=(
+                EventIR(0, (0, 0, 0), "hp", 50, "leaf_potion"),
+                EventIR(1, (0, 3, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "hp_x2_bank_bridge"),
+                EventIR(2, (0, 4, 0), "monster", (5, 0, 0, 0, 0, 0, 1), "boss"),
+            ),
+            initial=State(at=(0, 1, 0), hp=100, attack=10, defense=0, ward=0, keys=(0, 0, 0), done=0),
+            boss_at=(0, 4, 0),
+            exit_at=(0, 4, 0),
+            cell_hazards={(0, 2, 0): (120, ())},
+        )
+        sol2, _ = solve_tower(t2, seconds=3.0)
+        self.assertIsNotNone(sol2)
+        f2, _, mh2 = t2.verify_records(t2.unpack_route(sol2), require_economy=True)
+        self.assertEqual(f2.hp, 60)
+        self.assertGreaterEqual(mh2, 1)
+
+
 
 
