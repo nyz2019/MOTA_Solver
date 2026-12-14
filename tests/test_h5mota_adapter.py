@@ -1177,11 +1177,14 @@ class H5motaAdapterTests(unittest.TestCase):
             "{title: '普通', name: 'Normal', action: []}"
             "]},",
         )
-        # Default/Normal keeps lavaNet hazardous -> rejected.
-        with self.assertRaisesRegex(UnsupportedTowerError, "lavaNet"):
-            load_h5mota(self.root)
+        # Default/Normal keeps lavaNet hazardous (100 dmg on (1, 1, 0), lethal at 20 HP).
+        normal_tower = load_h5mota(self.root)
+        self.assertEqual(normal_tower.cell_hazards.get((1, 1, 0)), (100, ()))
+        sol_norm, _ = solve_tower(normal_tower, seconds=1, width=60)
+        self.assertIsNone(sol_norm)
         # Easy disables lavaNet and applies slime overrides cleanly.
         tower = load_h5mota(self.root, difficulty="Easy")
+        self.assertEqual(tower.cell_hazards, {})
         self.assertIn((1, 1, 0), tower.cells)
         sol, _ = solve_tower(tower, seconds=2, width=80)
         self.assertIsNotNone(sol)
@@ -1828,3 +1831,92 @@ class H5motaAdapterTests(unittest.TestCase):
         t_default = load_h5mota(self.root)
         t_looming = load_h5mota(self.root, difficulty="Looming")
         self.assertEqual(t_default.initial.hp, t_looming.initial.hp)
+
+    def test_s2_lavanet_zone_bomb_afterbattle_warp_and_oracle(self):
+        # Configure legacy v2.6 items wrapper + single-target bomb + special 15 zone + lavaNet + afterBattle changeFloor
+        self.write("items.js", """var items_fixture = {
+            items: {
+                yellowKey: {cls: 'tools', name: '黄钥匙'},
+                redJewel: {cls: 'items', name: '红宝石'},
+                blueGem: {cls: 'items', name: '蓝宝石'},
+                redPotion: {cls: 'items', name: '红血瓶'},
+                bomb: {cls: 'tools', name: '炸弹'},
+            },
+            itemEffect: {
+                redJewel: "core.status.hero.atk += core.values.redJewel * ratio",
+                blueGem: "core.status.hero.def += core.values.blueGem",
+                redPotion: "core.status.hero.hp += core.values.redPotion",
+            },
+            useItemEffect: {},
+        };""")
+        self.edit("data.js", "hp: 20,", "hp: 120,")
+        self.edit("data.js", "redGem: 1,", "redGem: 1, redJewel: 5, lavaDamage: 25,")
+        self.write("enemys.js", """var enemys_fixture = {
+            wizard: {name: '领域法师', hp: 500, atk: 999, def: 99, money: 50, exp: 10, special: [15], zone: 40, value: 40, range: 1},
+            guard: {name: '传送守卫', hp: 10, atk: 4, def: 0, money: 5, exp: 0, special: 0, notBomb: true},
+            boss: {name: '魔王', hp: 10, atk: 4, def: 0, special: 0, notBomb: true},
+        };""")
+        self.edit(
+            "maps.js",
+            "31: {cls: 'items', id: 'redGem'},",
+            "31: {cls: 'items', id: 'redJewel'},\n"
+            "11: {cls: 'animates', id: 'lavaNet', canPass: true, trigger: 'null'},\n"
+            "41: {cls: 'items', id: 'bomb'},\n"
+            "204: {cls: 'enemys', id: 'wizard'},\n"
+            "203: {cls: 'enemys', id: 'guard'},\n"
+            "299: {cls: 'enemys', id: 'boss'},",
+        )
+        # F1: (0,0) start -> (1,0) bomb -> (2,0) zone tile (40 dmg) -> (3,0) wizard (bombable!) -> (4,0) lavaNet (25 dmg; wizard zone extinguished!) -> (5,0) guard (warps to F2 (2,0) adjacent to boss (3,0)!)
+        self.write("floors/F1.js", """main.floors.F1 = {
+            floorId: 'F1', title: '1F', name: '1', width: 7, height: 2,
+            map: [[0, 41, 0, 204, 11, 203, 1], [31, 1, 1, 1, 1, 1, 1]],
+            events: {},
+            afterBattle: {
+                '5,0': [{type: 'changeFloor', floorId: 'F2', loc: [2, 0]}],
+            },
+            changeFloor: {},
+        };""")
+        self.write("floors/F2.js", """main.floors.F2 = {
+            floorId: 'F2', title: '2F', name: '2', width: 4, height: 1,
+            map: [[1, 1, 0, 299]],
+            events: {}, afterBattle: {'3,0': [{type: 'win'}]}, changeFloor: {},
+        };""")
+        tower = load_h5mota(self.root)
+        self.assertIn((1, 4, 0), tower.cell_hazards)
+        self.assertIn((1, 2, 0), tower.cell_hazards)
+        sol, _ = solve_tower(tower, seconds=3, width=60)
+        self.assertIsNotNone(sol)
+        records = tower.unpack_route(sol)
+        fin, counts, _ = tower.verify_records(records, require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+        self.assertEqual(counts.get("use_bomb"), 1)
+        # Bomb gives 0 gold/xp; initial 1 + guard 5 = 6 gold; walk losses = 40 (zone (2,0)) + 25 (lavaNet (4,0) after bombing wizard extinguishes zone) = 65
+        self.assertEqual(fin.gold, 6)
+        self.assertEqual(sum(r.get("步行伤害", 0) for r in records), 65)
+
+        # Forged replay 1: bombing a notBomb monster must be rejected by verify_records
+        bad_bomb = [dict(r) for r in records]
+        for r in bad_bomb:
+            if r["类别"] == "monster":
+                r["类别"] = "use_bomb"
+                r["花费"] = 1
+                r["货币"] = "bomb"
+                break
+        with self.assertRaisesRegex(ValueError, "invalid bomb input"):
+            tower.verify_records(bad_bomb, require_economy=True)
+
+        # Forged replay 2: lethal hazard walk must be rejected by verify_records
+        d_left = next(d for p, d in tower.neighbors[(1, 2, 0)] if p == (1, 1, 0))
+        d_right = next(d for p, d in tower.neighbors[(1, 1, 0)] if p == (1, 2, 0))
+        bad_walk = [dict(r) for r in records]
+        for idx_r, r in enumerate(bad_walk):
+            if r.get("步行伤害", 0) == 40:
+                extra = [
+                    {"方向": d_left, "踏入": (1, 1, 0), "抵达": (1, 1, 0)},
+                    {"方向": d_right, "踏入": (1, 2, 0), "抵达": (1, 2, 0)},
+                ]
+                bad_walk[idx_r] = dict(r, 步行=list(r["步行"]) + extra * 2)
+                break
+        with self.assertRaisesRegex(ValueError, "lethal hazard walk"):
+            tower.verify_records(bad_walk, require_economy=True)
+

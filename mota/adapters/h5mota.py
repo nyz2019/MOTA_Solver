@@ -15,7 +15,10 @@ _ALL_KEYS = (*_KEYS, "steelKey")
 _ALL_KEY_NAMES = (*_KEY_NAMES, "铁")
 _DOORS = {key.removesuffix("Key") + "Door": key for key in _KEYS}
 _STATS = {"atk": 2, "def": 3, "mdef": 5}
-_GEMS = {"redGem": "atk", "blueGem": "def", "greenGem": "mdef"}
+_GEMS = {
+    "redGem": "atk", "blueGem": "def", "greenGem": "mdef",
+    "redJewel": "atk", "blueJewel": "def", "greenJewel": "mdef",
+}
 _POTIONS = {"redPotion", "bluePotion", "yellowPotion", "greenPotion", "whitePotion"}
 _ITEMS = _GEMS | dict.fromkeys(_POTIONS, "hp")
 _UI_ACTIONS = {"comment", "text", "autoText", "scrollText", "tip", "playSound",
@@ -714,9 +717,57 @@ def _hero_inventory(hero):
         else:
             inventory[name] += _number(entry, where)
     for name, count in inventory.items():
-        if count and name not in (*_ALL_KEYS, "book", "fly", "cross"):
+        if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet"):
             _reject("unsupported_item", "data.js hero.items", name)
     return inventory
+
+
+def _is_noop_lavanet_script(script):
+    if script is None:
+        return True
+    if not isinstance(script, str):
+        return False
+    stripped = _code(script).strip()
+    return bool(
+        not stripped
+        or re.fullmatch(r"\(\s*function\s*\(\s*\)\s*\{\s*\}\s*\)\s*\(\s*\)\s*;?", stripped)
+    )
+
+
+def _normalize_items_catalog(raw_items, where):
+    items_obj = _object(raw_items, where)
+    sub_items = items_obj.get("items")
+    legacy_top_keys = {
+        "items", "itemEffect", "itemEffectTip",
+        "useItemEffect", "useItemEvent", "canUseItemEffect", "equipCondition",
+    }
+    if (
+        isinstance(sub_items, dict)
+        and "cls" not in sub_items
+        and set(items_obj) <= legacy_top_keys
+    ):
+        eff_map = _object(items_obj.get("itemEffect", {}), f"{where} itemEffect")
+        tip_map = _object(items_obj.get("itemEffectTip", {}), f"{where} itemEffectTip")
+        use_eff_map = _object(items_obj.get("useItemEffect", {}), f"{where} useItemEffect")
+        use_ev_map = _object(items_obj.get("useItemEvent", {}), f"{where} useItemEvent")
+        can_use_map = _object(items_obj.get("canUseItemEffect", {}), f"{where} canUseItemEffect")
+        flat = {}
+        for iid, entry in sub_items.items():
+            d = dict(_object(entry, f"{where} item {iid}"))
+            if d.get("cls") == "keys":
+                d["cls"] = "tools"
+            for k, table in (
+                ("itemEffect", eff_map),
+                ("itemEffectTip", tip_map),
+                ("useItemEffect", use_eff_map),
+                ("useItemEvent", use_ev_map),
+                ("canUseItemEffect", can_use_map),
+            ):
+                if k not in d and iid in table and table[iid] is not None:
+                    d[k] = table[iid]
+            flat[iid] = d
+        return flat
+    return items_obj
 
 
 def _xy(value, where):
@@ -980,7 +1031,9 @@ def _ratio(value, where):
     return float(value)
 
 
-_LEVEL_CHOOSE_ENEMY_NUM_FIELDS = frozenset({"hp", "atk", "def", "money", "exp", "n", "damage", "fixedDamage"})
+_LEVEL_CHOOSE_ENEMY_NUM_FIELDS = frozenset({
+    "hp", "atk", "def", "money", "exp", "n", "damage", "fixedDamage", "zone", "range", "value",
+})
 _LEVEL_CHOOSE_ENEMY_RATIO_FIELDS = frozenset({"defValue", "atkValue", "breakArmor", "counterAttack", "purify", "vampire"})
 
 
@@ -1007,7 +1060,7 @@ def _parse_enemy_override_value(field, raw, where):
 def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=False):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
-    if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 20, 22)) for entry in special):
+    if any(type(entry) is not int or (entry not in range(10) and entry not in (11, 15, 20, 22)) for entry in special):
         _reject("unsupported_enemy", where, f"special {special!r} cannot be modeled by IR")
     if legacy_v26 and 22 in special:
         _reject("unsupported_enemy", where, "special 22 is not implemented in v2.6 functions.js")
@@ -1089,7 +1142,7 @@ def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False)
         for part in parts:
             match = re.fullmatch(
                 r"core\.status\.hero\.(hp|atk|def|mdef)\s*\+=\s*"
-                r"(\d+|core\.values\.[\w$]+)(\s*\*\s*core\.status\.thisMap\.ratio)?",
+                r"(\d+|core\.values\.[\w$]+)(\s*\*\s*(?:core\.status\.thisMap\.)?ratio)?",
                 part,
             )
             if match:
@@ -1099,7 +1152,7 @@ def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False)
                 effects.append((stat, _number(amount, where) * (ratio if multiply else 1)))
                 continue
             m_gold = re.fullmatch(
-                r"core\.status\.hero\.money\s*\+=\s*(\d+)(\s*\*\s*core\.status\.thisMap\.ratio)?",
+                r"core\.status\.hero\.money\s*\+=\s*(\d+)(\s*\*\s*(?:core\.status\.thisMap\.)?ratio)?",
                 part,
             )
             if m_gold:
@@ -1119,6 +1172,13 @@ def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False)
             if m_add and m_add.group(2) in _ALL_KEYS:
                 qty = int(m_add.group(3)) if m_add.group(3) else 1
                 effects.append((f"item:{m_add.group(2)}", qty))
+                continue
+            m_v26_key = re.fullmatch(
+                r"core\.status\.hero\.items\.keys\.(yellowKey|blueKey|redKey|greenKey|steelKey)\s*\+\+",
+                part,
+            )
+            if m_v26_key:
+                effects.append((f"item:{m_v26_key.group(1)}", 1))
                 continue
             m_lv = re.fullmatch(r"core\.status\.hero\.lv\s*\+=\s*(\d+)", part)
             if m_lv and not enable_level_up:
@@ -1228,6 +1288,18 @@ class _Project:
         self.can_fly_floor = {}
         self.npc_event_tiles = set()
         self.has_initial_cross = False
+        self.has_initial_amulet = False
+        self.init_bombs = 0
+        self.bomb_items_count = 0
+        self.bombable_candidates = set()
+        self.after_battle_side_effects = set()
+        self.lava_net_positions = set()
+        self.zone_enemies = []
+        self.floor_dims = {}
+        self.step_into_items = set()
+        self.step_into_triggers = set()
+        self.pending_after_battle_portals = {}
+        self.event_dests = {}
         self.uses_steel_key = False
         self.has_fly = False
         self.level_choices = []
@@ -1253,7 +1325,7 @@ class _Project:
         self.hero_flags = _object(self.hero.get("flags", {}), "data.js hero.flags")
         self.values = _object(data.get("values", {}), "data.js values")
         self.enemies = self.read("enemys")
-        self.items = self.read("items")
+        self.items = _normalize_items_catalog(self.read("items"), "items.js")
         self.tiles = self.read("maps")
         common = self.read("events")
         self.common = _object(common.get("commonEvent", {}), "events.js commonEvent")
@@ -1319,6 +1391,7 @@ class _Project:
 
         self.initial = self._initial_state()
         self._finalize_invincibles()
+        self._finalize_s2_mechanics()
         if self.ui_flags_set & self.flags_read:
             _reject("dynamic_event", "firstArrive", "UI flag referenced by gameplay condition")
         if self.has_fly and (
@@ -1486,7 +1559,12 @@ class _Project:
         hero = self.hero
         loc = _object(hero.get("loc"), "data.js hero.loc")
         at = self._position(self.first.get("floorId"), (loc.get("x"), loc.get("y")), "data.js hero.loc")
-        if at not in self.cells or at in self.events or at in self.free_doors or at in self.special_doors:
+        if (
+            at not in self.cells
+            or (at in self.events and at not in self.step_into_items)
+            or at in self.free_doors
+            or at in self.special_doors
+        ):
             _reject("unsupported_floor", "data.js hero.loc", "initial position is not clear ground")
         if hero.get("equipment"):
             _reject("unsupported_item", "data.js hero.equipment", "equipped items")
@@ -1497,6 +1575,12 @@ class _Project:
         if inventory.get("cross", 0) > 0:
             self._validate_cross_item("data.js hero.items")
             self.has_initial_cross = True
+        if inventory.get("amulet", 0) > 0:
+            self._validate_amulet_item("data.js hero.items")
+            self.has_initial_amulet = True
+        if inventory.get("bomb", 0) > 0:
+            self._validate_bomb_item("data.js hero.items")
+            self.init_bombs = inventory["bomb"]
         if inventory.get("steelKey", 0) > 0:
             self.uses_steel_key = True
         stats = {
@@ -1528,6 +1612,7 @@ class _Project:
             keys=tuple(inventory[key] for key in active_keys), gold=stats["money"],
             shop_counts=tuple(_number(self.hero_flags.get(name, 0), f"hero.flags.{name}")
                               for name in self.counters),
+            bombs=self.init_bombs,
         )
 
     def _effect(self, raw, where, allowed=()):
@@ -1603,6 +1688,40 @@ class _Project:
             item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")
         ):
             _reject("unsupported_item", where, "custom effect on 'cross'")
+
+    def _validate_amulet_item(self, where):
+        item = _object(self.items.get("amulet"), f"{where} item amulet")
+        _executables(item, where)
+        if item.get("cls") != "constants" or any(
+            item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")
+        ):
+            _reject("unsupported_item", where, "custom effect on 'amulet'")
+
+    def _validate_bomb_item(self, where):
+        item = _object(self.items.get("bomb"), f"{where} item bomb")
+        _executables(item, where)
+        if item.get("cls") != "tools" or any(
+            item.get(k) for k in ("itemEffect", "useItemEvent", "equip")
+        ):
+            _reject("unsupported_item", where, "custom effect on 'bomb'")
+        if self.flags.get("bombFourDirections"):
+            _reject("unsupported_item", where, "four-direction bomb flag enabled")
+        use_effect = item.get("useItemEffect")
+        if use_effect is not None:
+            if not isinstance(use_effect, str):
+                _reject("unsupported_item", where, "custom useItemEffect on 'bomb'")
+            norm = re.sub(r"\s+", "", _code(use_effect))
+            is_standard_v28_plus = (
+                "!enemy.notBomb" in norm
+                and "if(false){" in norm
+                and "bomb(core.nextX(),core.nextY())" in norm
+                and "core.removeBlock(x,y)" in norm
+                and "hero.money+=" not in norm
+                and "hero.exp+=" not in norm
+                and "insertAction(todo)" not in norm
+            )
+            if not is_standard_v28_plus:
+                _reject("unsupported_item", where, "custom useItemEffect on 'bomb'")
 
     def _try_passive_self_hide(self, raw, where):
         actions = _actions(raw, where, self.common)
@@ -1705,8 +1824,12 @@ class _Project:
             self._effect(action, f"{where} ({x},{y}) beforeBattle")
         tables = {key: self._coordinate_table(floor, key, bounds, where)
                   for key in ("events", "changeFloor", "afterBattle", "afterOpenDoor", "afterGetItem")}
-        ratio = _number(floor.get("ratio", 1), f"{where} ratio", 1)
+        raw_ratio = floor.get("ratio")
+        if raw_ratio is None:
+            raw_ratio = floor.get("item_ratio", 1)
+        ratio = _number(raw_ratio, f"{where} ratio", 1)
         floor_num = self.floor_numbers[floor_id]
+        self.floor_dims[floor_num] = (width, height)
         self.can_fly_floor[floor_num] = (bool(floor.get("canFlyFrom")), floor.get("canFlyTo") is not False)
         for y, row in enumerate(rows):
             for x, tile in enumerate(row):
@@ -1724,7 +1847,10 @@ class _Project:
         if not isinstance(tile_id, str) or not isinstance(cls, str):
             _reject("parse_error", where, "invalid map tile ID or class")
         _executables(tile, where)
-        if tile.get("script") or tile.get("cannotMove") or tile.get("cannotMoveIn"):
+        has_bad_script = bool(tile.get("script")) and not (
+            tile_id == "lavaNet" and _is_noop_lavanet_script(tile.get("script"))
+        )
+        if has_bad_script or tile.get("cannotMove") or tile.get("cannotMoveIn") or tile.get("cannotOut") or tile.get("cannotIn"):
             _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
         tile_ev_handled = False
         if tile.get("event"):
@@ -1815,14 +1941,25 @@ class _Project:
             special_list = raw_special if isinstance(raw_special, list) else [raw_special]
             if 20 in special_list:
                 self.invincible_enemies.add(at)
+            legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+            legacy_v26 = self.functions_sha256 in _V26_FUNCTIONS_SHA256
+            if 15 in special_list and not self.hero_flags.get("no_zone") and not cell_disabled:
+                raw_zone = enemy.get("value") if (legacy_v28 or legacy_v26) else enemy.get("zone")
+                zone_dmg = _number(raw_zone or 0, f"{enemy_where} zone")
+                zone_range = _number(enemy.get("range") or 1, f"{enemy_where} range", 1)
+                zone_square = bool(enemy.get("zoneSquare"))
+                if zone_dmg > 0:
+                    self.zone_enemies.append((at, zone_range, zone_square, zone_dmg))
+            if not enemy.get("notBomb"):
+                self.bombable_candidates.add(at)
             self.enemy_id_at[at] = tile_id
             self.enemy_overrides_at[at] = (enemy, enemy_where)
             self._add_event(
                 at, "monster",
                 _enemy(
                     enemy, enemy_where, self.flags, self.values,
-                    legacy_v28=(self.functions_sha256 in _V28_FUNCTIONS_SHA256),
-                    legacy_v26=(self.functions_sha256 in _V26_FUNCTIONS_SHA256),
+                    legacy_v28=legacy_v28,
+                    legacy_v26=legacy_v26,
                 ),
                 enemy.get("name") or tile_id,
             )
@@ -1858,11 +1995,14 @@ class _Project:
             if event or trigger not in (None, "getItem"):
                 _reject("unsupported_item", where, f"nonstandard trigger for {tile_id!r}")
             self._scan_item(at, tile_id, ratio, where)
+            if at in self.events:
+                self.step_into_items.add(at)
         elif trigger not in (None, "null", "action", "changeFloor"):
             _reject("unsupported_tile", where, f"{tile_id!r} uses trigger {trigger!r}")
-        elif tile_id == "lavaNet" and _number(self.values.get("lavaDamage", 100), where) == 0:
+        elif tile_id == "lavaNet":
             walkable = True
-        elif tile_id in ("lavaNet", "poisonNet", "weakNet", "curseNet", "ice"):
+            self.lava_net_positions.add(at)
+        elif tile_id in ("poisonNet", "weakNet", "curseNet", "ice"):
             _reject("unsupported_tile", where, f"hazard {tile_id!r}")
 
         for key, applies in (("afterBattle", is_enemy), ("afterOpenDoor", is_door), ("afterGetItem", is_item)):
@@ -1894,6 +2034,11 @@ class _Project:
                 self._local_shop(at, event, where)
             else:
                 _reject("dynamic_event", where, f"unsupported {kind} placement")
+        if walkable and not is_item and at in self.events and self.events[at].kind != "goal":
+            if tile_ev_handled:
+                self.step_into_items.add(at)
+            else:
+                self.step_into_triggers.add(at)
         if portal is not None:
             if at not in self.cells and at not in self.events and at not in self.free_doors and at not in self.special_doors:
                 self.pending_blocked_portals[at] = _object(portal, where)
@@ -1985,10 +2130,15 @@ class _Project:
         if len(actions) == 1 and actions[0].get("type") == "win":
             return True
         if at is not None:
+            if len(actions) == 1 and actions[0].get("type") == "changeFloor":
+                self.pending_after_battle_portals[at] = _object(actions[0], where)
+                self.after_battle_side_effects.add(at)
+                return False
             if len(actions) == 1 and actions[0].get("type") == "openDoor":
                 gate_pos = self._parse_open_door_action(actions[0], at[0], where)
                 if gate_pos is not None:
                     self.sentry_gates.setdefault((None, 1, gate_pos), []).append(at)
+                    self.after_battle_side_effects.add(at)
                     return False
             if len(actions) == 2 and actions[0].get("type") in ("setValue", "addValue") and actions[1].get("type") == "if":
                 inc, branch = actions
@@ -2016,6 +2166,7 @@ class _Project:
                         gate_pos = self._parse_open_door_action(true_acts[0], at[0], where)
                         if gate_pos is not None:
                             self.sentry_gates.setdefault((flag_name, int(m.group(2)), gate_pos), []).append(at)
+                            self.after_battle_side_effects.add(at)
                             return False
             mutations = []
             has_win = False
@@ -2084,6 +2235,8 @@ class _Project:
                         self.post_win_portals.add(pos)
                 if mutations:
                     self.mutation_sources[at] = mutations
+                if not has_win:
+                    self.after_battle_side_effects.add(at)
                 return has_win
         _reject("dynamic_event", where, f"unsupported afterBattle actions {[act.get('type') for act in actions]!r}")
 
@@ -2118,6 +2271,56 @@ class _Project:
         cross_pos = self.cross_positions[0]
         for pos in self.invincible_enemies:
             self._add_event_prereq(pos, cross_pos)
+
+    def _finalize_s2_mechanics(self):
+        lava_dmg = 0 if self.has_initial_amulet else _number(self.values.get("lavaDamage", 100), "data.js values.lavaDamage")
+        if lava_dmg > 0 and self.lava_net_positions and "amulet" in self.item_positions:
+            _reject("unsupported_item", "floors", "mid-game 'amulet' pickup with active lavaNet")
+
+        zone_sources = {pos for pos, _, _, _ in self.zone_enemies}
+        if zone_sources:
+            if zone_sources & (set(self.remote_show_targets) | set(self.remote_hide_targets)):
+                _reject("unsupported_enemy", "floors", "remote show/hide on special 15 zone enemy")
+            if zone_sources & set(self.enemy_mutations):
+                _reject("unsupported_enemy", "floors", "dynamic mutation on special 15 zone enemy")
+
+        hazards = {}
+        if lava_dmg > 0:
+            for pos in self.lava_net_positions:
+                if pos in self.cells:
+                    hazards[pos] = [lava_dmg, []]
+        if not self.hero_flags.get("no_zone"):
+            for src_at, z_range, z_square, z_dmg in self.zone_enemies:
+                ev = self.events.get(src_at)
+                if ev is None or ev.kind != "monster":
+                    continue
+                fn, mx, my = src_at
+                w, h = self.floor_dims[fn]
+                for dx in range(-z_range, z_range + 1):
+                    for dy in range(-z_range, z_range + 1):
+                        if dx == 0 and dy == 0:
+                            continue
+                        if not z_square and abs(dx) + abs(dy) > z_range:
+                            continue
+                        nx, ny = mx + dx, my + dy
+                        if 0 <= nx < w and 0 <= ny < h:
+                            cpos = (fn, nx, ny)
+                            if cpos in self.cells:
+                                entry = hazards.setdefault(cpos, [0, []])
+                                entry[1].append((src_at, z_dmg))
+        self.cell_hazards = {
+            pos: (base_d, tuple(z_list))
+            for pos, (base_d, z_list) in hazards.items()
+            if base_d > 0 or z_list
+        }
+        if self.cell_hazards and self.flags.get("disableShopOnDamage") and any(sh.remote for sh in self.shops):
+            _reject("nonstandard_gimmick", "data.js flags", "disableShopOnDamage with active hazards")
+
+        has_bombs = self.init_bombs > 0 or self.bomb_items_count > 0
+        if has_bombs:
+            bad_bomb_after = (self.bombable_candidates & self.after_battle_side_effects) - self.goals
+            if bad_bomb_after:
+                _reject("unsupported_enemy", sorted(bad_bomb_after)[0], "bombable enemy has afterBattle side effects")
 
     def _pre_win_reachable_floors(self):
         init_fid = self.first.get("floorId")
@@ -2856,7 +3059,7 @@ class _Project:
         item = _object(self.items.get(tile_id), f"{where} item {tile_id}")
         _executables(item, where)
         name = str(item.get("name") or tile_id)
-        if tile_id in (*_ALL_KEYS, "book", "fly", "cross"):
+        if tile_id in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet"):
             if tile_id == "fly":
                 self._validate_fly_item(where)
                 self.has_fly = True
@@ -2869,6 +3072,16 @@ class _Project:
                 self.cross_positions.append(at)
                 self.item_positions.setdefault("cross", []).append(at)
                 self._add_event(at, "item", "cross", name)
+                return
+            if tile_id == "amulet":
+                self._validate_amulet_item(where)
+                self.item_positions.setdefault("amulet", []).append(at)
+                self._add_event(at, "item", "amulet", name)
+                return
+            if tile_id == "bomb":
+                self._validate_bomb_item(where)
+                self.bomb_items_count += 1
+                self._add_event(at, "bomb", 1, name)
                 return
             if any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip")):
                 _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
@@ -3042,43 +3255,51 @@ class _Project:
         ))
         self.report["shops_count"] += 1
 
+    def _resolve_single_portal(self, at, portal, floor_ids, event_landings, *, kind_label="changeFloor"):
+        index, x, y = at
+        offset = {":before": -1, ":next": 1}
+        floor_id = portal.get("floorId")
+        if floor_id is None or floor_id == ":now":
+            floor_id = floor_ids[index - 1]
+        elif isinstance(floor_id, str) and floor_id in offset:
+            target_index = index - 1 + offset[floor_id]
+            if not 0 <= target_index < len(floor_ids):
+                _reject("unsupported_portal", at, f"relative floor {floor_id} is out of range")
+            floor_id = floor_ids[target_index]
+        where = f"{kind_label} at {floor_ids[index - 1]} ({x},{y})"
+        if not isinstance(floor_id, str) or floor_id not in self.floors:
+            _reject("unsupported_portal", where, f"unknown floor {floor_id!r}")
+        stair = portal.get("stair")
+        if stair in ("upFloor", "downFloor", "flyPoint"):
+            coord = self.floors[floor_id].get(stair)
+            if coord is None:
+                positions = self.stairs.get((self.floor_numbers[floor_id], stair), ())
+                if len(positions) != 1:
+                    _reject("unsupported_portal", where, f"target {stair}: expected one landing")
+                coord = positions[0][1:]
+        elif stair in (None, ""):
+            coord = portal.get("loc") or (x, y)
+        elif stair == ":now":
+            coord = (x, y)
+        else:
+            _reject("unsupported_portal", where, f"unsupported stair {stair!r}")
+        target = self._position(floor_id, coord, where)
+        if target not in self.cells or target in self.free_doors or target in self.special_doors:
+            _reject("unsupported_portal", where, f"landing {floor_id} {coord!r} is not clear ground")
+        if target in self.events:
+            event_landings.append((at, target, where, coord))
+        return target
+
     def _resolve_portals(self):
         floor_ids = list(self.floors)
         event_landings = []
         for at, portal in self.portals.items():
-            index, x, y = at
-            offset = {":before": -1, ":next": 1}
-            floor_id = portal.get("floorId")
-            if floor_id is None or floor_id == ":now":
-                floor_id = floor_ids[index - 1]
-            elif isinstance(floor_id, str) and floor_id in offset:
-                target_index = index - 1 + offset[floor_id]
-                if not 0 <= target_index < len(floor_ids):
-                    _reject("unsupported_portal", at, f"relative floor {floor_id} is out of range")
-                floor_id = floor_ids[target_index]
-            where = f"changeFloor at {floor_ids[index - 1]} ({x},{y})"
-            if not isinstance(floor_id, str) or floor_id not in self.floors:
-                _reject("unsupported_portal", where, f"unknown floor {floor_id!r}")
-            stair = portal.get("stair")
-            if stair in ("upFloor", "downFloor", "flyPoint"):
-                coord = self.floors[floor_id].get(stair)
-                if coord is None:
-                    positions = self.stairs.get((self.floor_numbers[floor_id], stair), ())
-                    if len(positions) != 1:
-                        _reject("unsupported_portal", where, f"target {stair}: expected one landing")
-                    coord = positions[0][1:]
-            elif stair in (None, ""):
-                coord = portal.get("loc") or (x, y)
-            elif stair == ":now":
-                coord = (x, y)
-            else:
-                _reject("unsupported_portal", where, f"unsupported stair {stair!r}")
-            target = self._position(floor_id, coord, where)
-            if target not in self.cells or target in self.free_doors or target in self.special_doors:
-                _reject("unsupported_portal", where, f"landing {floor_id} {coord!r} is not clear ground")
-            if target in self.events:
-                event_landings.append((at, target, where, coord))
-            self.portals[at] = target
+            self.portals[at] = self._resolve_single_portal(at, portal, floor_ids, event_landings)
+        for at, portal in self.pending_after_battle_portals.items():
+            if at in self.events and self.events[at].kind == "monster":
+                self.event_dests[at] = self._resolve_single_portal(
+                    at, portal, floor_ids, event_landings, kind_label="afterBattle changeFloor"
+                )
         if event_landings:
             hero_loc = _object(self.hero.get("loc"), "data.js hero.loc")
             start_pos = self._position(self.first.get("floorId"), (hero_loc.get("x"), hero_loc.get("y")), "start")
@@ -3133,7 +3354,20 @@ class _Project:
         meta = {"floor_ids": dict(self.floor_numbers), "engine": "h5mota"}
         if self.difficulty is not None:
             meta["difficulty"] = self.difficulty
+        if self.init_bombs > 0:
+            meta["init_bombs"] = self.init_bombs
         key_names = _ALL_KEY_NAMES if self.uses_steel_key else _KEY_NAMES
+        has_bombs = self.init_bombs > 0 or self.bomb_items_count > 0
+        bombable_events = (
+            {
+                pos for pos in self.bombable_candidates
+                if pos in self.events and self.events[pos].kind == "monster" and pos != at
+            }
+            if has_bombs
+            else None
+        )
+        step_items = (self.step_into_items & self.events.keys()) if self.cell_hazards else None
+        step_trigs = (self.step_into_triggers & self.events.keys()) if self.cell_hazards else None
         return StaticTowerIR(
             str(self.first.get("title") or self.report["name"]), self.cells, self.portals,
             self.events.values(), self.initial, at, at, objective=mode,
@@ -3142,6 +3376,11 @@ class _Project:
             event_prereqs=self.event_prereqs,
             cell_prereqs=self.cell_prereqs,
             enemy_mutations=self.enemy_mutations,
+            cell_hazards=self.cell_hazards or None,
+            step_into_items=step_items or None,
+            step_into_triggers=step_trigs or None,
+            bombable_events=bombable_events or None,
+            event_dests=self.event_dests or None,
         )
 
 
@@ -3165,6 +3404,21 @@ def _scan(project_dir, difficulty=None, *, keep_post_win=False):
         if project.shops:
             tier = "S1_classic_static"
             reasons.append(f"shops={len(project.shops)}")
+        active_lavanets = sum(1 for base_d, _ in project.cell_hazards.values() if base_d > 0)
+        active_zones = len({m_pos for _, z_list in project.cell_hazards.values() for m_pos, _ in z_list})
+        total_bombs = project.init_bombs + project.bomb_items_count
+        s2_tags = []
+        if active_lavanets:
+            s2_tags.append(f"lavaNet={active_lavanets}")
+        if active_zones:
+            s2_tags.append(f"zone={active_zones}")
+        if total_bombs:
+            s2_tags.append(f"bombs={total_bombs}")
+        if project.event_dests:
+            s2_tags.append(f"afterBattle_teleport={len(project.event_dests)}")
+        if s2_tags:
+            tier = "S2_spatial_or_tool_static"
+            reasons.extend(s2_tags)
         if not project.goals:
             reasons.append("explicit_objective_required")
     report.update(tier=tier, reasons=reasons, tier_reasons=reasons, gimmick_reasons=gimmicks)

@@ -2,6 +2,7 @@
 from collections import deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
+import heapq
 
 from .fast_kernel import HAS_C_KERNEL, battle_loss_fast
 from .lightq_sample import DIRECTIONS, Node, State
@@ -29,12 +30,13 @@ class EventIR:
 
 @dataclass(frozen=True)
 class IRState(State):
-    """Extended immutable search state carrying currency, shop counters, and equip slots."""
+    """Extended immutable search state carrying currency, shop counters, equip slots, and bombs."""
 
     gold: int = 0
     shop_counts: tuple = ()
     lp: int = 0
     equips: tuple = ()
+    bombs: int = 0
 
 
 def _has_vampire_trait(enemy):
@@ -128,6 +130,11 @@ class StaticTowerIR:
         event_prereqs=None,
         cell_prereqs=None,
         enemy_mutations=None,
+        cell_hazards=None,
+        step_into_items=None,
+        step_into_triggers=None,
+        bombable_events=None,
+        event_dests=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -164,6 +171,12 @@ class StaticTowerIR:
                                   for e in self.events
                               ))
         self.uses_equip_state = any(e.kind == "equip" for e in self.events) or bool(getattr(initial, "equips", ()))
+        init_bombs = int(self.metadata.get("init_bombs", getattr(initial, "bombs", 0)))
+        self.uses_bomb_state = bool(
+            init_bombs
+            or bombable_events
+            or any(e.kind == "bomb" for e in self.events)
+        )
         self.shop_at = {s.at: i for i, s in enumerate(self.shops)}
         map_shop_at = {s.at: i for i, s in enumerate(self.shops) if not s.remote}
         self._shop_refs = {(s.at, s.id): i for i, s in enumerate(self.shops)}
@@ -179,7 +192,10 @@ class StaticTowerIR:
             if len(init_equips) < num_slots:
                 init_equips = init_equips + ((0, 0, 0),) * (num_slots - len(init_equips))
 
-        if (self.uses_gold_state or self.uses_lp_state or self.uses_equip_state) and not isinstance(initial, IRState):
+        need_ir_state = (
+            self.uses_gold_state or self.uses_lp_state or self.uses_equip_state or self.uses_bomb_state
+        )
+        if need_ir_state and not isinstance(initial, IRState):
             self.initial = IRState(
                 at=initial.at,
                 hp=initial.hp,
@@ -193,15 +209,23 @@ class StaticTowerIR:
                 gold=int(self.metadata.get("init_gold", 0)),
                 shop_counts=default_counts,
                 equips=init_equips,
+                bombs=init_bombs,
             )
         elif self.shops and len(initial.shop_counts) <= max_counter:
             self.initial = replace(
                 initial,
                 shop_counts=initial.shop_counts + (0,) * (max_counter + 1 - len(initial.shop_counts)),
                 equips=init_equips if self.uses_equip_state else initial.equips,
+                bombs=init_bombs if self.uses_bomb_state else getattr(initial, "bombs", 0),
             )
-        elif self.uses_equip_state and initial.equips != init_equips:
-            self.initial = replace(initial, equips=init_equips)
+        elif (self.uses_equip_state and initial.equips != init_equips) or (
+            self.uses_bomb_state and getattr(initial, "bombs", 0) != init_bombs
+        ):
+            self.initial = replace(
+                initial,
+                equips=init_equips if self.uses_equip_state else initial.equips,
+                bombs=init_bombs if self.uses_bomb_state else getattr(initial, "bombs", 0),
+            )
         else:
             self.initial = initial
 
@@ -253,6 +277,62 @@ class StaticTowerIR:
                     raise ValueError(f"Unknown shop unlock target {sh.unlock_at!r}")
                 self.shop_unlock_mask[sidx] = 1 << self.event_at[sh.unlock_at]
 
+        self.cell_hazards = {}
+        zone_source_mask = 0
+        for pos, spec in (cell_hazards or {}).items():
+            if pos not in self.cells:
+                continue
+            base_dmg, raw_zones = spec
+            base_dmg = int(base_dmg)
+            if base_dmg < 0:
+                raise ValueError(f"Negative cell hazard damage at {pos!r}")
+            parsed_zones = []
+            for m_ref, z_dmg in raw_zones:
+                z_val = int(z_dmg)
+                if z_val < 0:
+                    raise ValueError(f"Negative zone damage at {pos!r}")
+                if z_val == 0:
+                    continue
+                if isinstance(m_ref, int):
+                    m_idx = m_ref
+                else:
+                    if m_ref not in self.event_at:
+                        raise ValueError(f"Unknown zone monster source {m_ref!r}")
+                    m_idx = self.event_at[m_ref]
+                parsed_zones.append((m_idx, z_val))
+                zone_source_mask |= 1 << m_idx
+            if base_dmg > 0 or parsed_zones:
+                self.cell_hazards[pos] = (base_dmg, tuple(parsed_zones))
+        self.zone_source_mask = zone_source_mask
+
+        self.step_into_item_mask = 0
+        for ref in (step_into_items or ()):
+            idx = ref if isinstance(ref, int) else self.event_at[ref]
+            self.step_into_item_mask |= 1 << idx
+
+        self.step_into_trigger_mask = 0
+        for ref in (step_into_triggers or ()):
+            idx = ref if isinstance(ref, int) else self.event_at[ref]
+            self.step_into_trigger_mask |= 1 << idx
+
+        self.bombable_mask = 0
+        for ref in (bombable_events or ()):
+            idx = ref if isinstance(ref, int) else self.event_at[ref]
+            if self.events[idx].kind != "monster":
+                raise ValueError(f"Bombable target {ref!r} must be a monster")
+            self.bombable_mask |= 1 << idx
+
+        self.event_dests = {}
+        for src_ref, dst_pos in (event_dests or {}).items():
+            idx = src_ref if isinstance(src_ref, int) else self.event_at[src_ref]
+            if dst_pos not in self.cells:
+                raise ValueError(f"Event destination {dst_pos!r} is not a walkable cell")
+            self.event_dests[idx] = dst_pos
+
+        self.uses_s2_spatial = bool(
+            self.cell_hazards or self.uses_bomb_state or self.event_dests
+        )
+
         if self.objective == "full_clear":
             self.required = sum(
                 1 << i
@@ -281,12 +361,19 @@ class StaticTowerIR:
         self._build_packed_graph(map_shop_at)
         self._zero_keys_on_exit = bool(self.metadata.get("zero_keys_on_exit", False))
         self._neighborhood_cache = lru_cache(maxsize=40000)(self._compute_neighborhood)
+        if self.uses_s2_spatial:
+            self._hazard_contacts_cache = lru_cache(maxsize=65536)(self._compute_hazard_contacts_by_group)
+            self._zero_hazard_vis_cache = lru_cache(maxsize=65536)(self._compute_zero_hazard_vis_by_group)
+        else:
+            self._hazard_contacts_cache = None
+            self._zero_hazard_vis_cache = None
 
     def _build_packed_graph(self, map_shop_at):
         blockers = {p: self.event_at[p] for p in self.cells if p in self.event_at}
         dynamic = (
             blockers.keys()
             | self.cell_prereqs.keys()
+            | self.cell_hazards.keys()
             | ({self.gate_at} if self.gate_at is not None else set())
         )
         gated_portals = {p for p in self.portals if p in dynamic and p in self.cells}
@@ -366,6 +453,178 @@ class StaticTowerIR:
                 self.blocked.append((rbit, self.cell_prereqs[gp]))
             if self.gate_at is not None and gp == self.gate_at:
                 self.blocked.append((rbit, self.sentries))
+
+        self.base_hazard_group_mask = 0
+        self.zone_hazard_group_masks = ()
+        self.hazard_edges = ()
+        if self.cell_hazards:
+            zone_gmasks = {}
+            for pos, (base_dmg, zones) in self.cell_hazards.items():
+                gbit = 1 << self.parts[pos]
+                if base_dmg > 0:
+                    self.base_hazard_group_mask |= gbit
+                for m_idx, _ in zones:
+                    zone_gmasks[m_idx] = zone_gmasks.get(m_idx, 0) | gbit
+            for gp, rid in relay_id.items():
+                if gp in self.cell_hazards:
+                    base_dmg, zones = self.cell_hazards[gp]
+                    rbit = 1 << rid
+                    if base_dmg > 0:
+                        self.base_hazard_group_mask |= rbit
+                    for m_idx, _ in zones:
+                        zone_gmasks[m_idx] = zone_gmasks.get(m_idx, 0) | rbit
+            self.zone_hazard_group_masks = tuple(
+                (1 << m_idx, gmask) for m_idx, gmask in sorted(zone_gmasks.items())
+            )
+            h_edges = []
+            for group_id, group in enumerate(self.groups):
+                edge_set = set()
+                for position in group:
+                    for target, _ in self.neighbors[position]:
+                        if target not in self.cells:
+                            continue
+                        if target in gated_portals:
+                            dest_gid = relay_id[target]
+                        else:
+                            landing = self.portals.get(target, target)
+                            if landing not in self.parts:
+                                continue
+                            dest_gid = self.parts[landing]
+                        if dest_gid == group_id:
+                            continue
+                        charged = target if target in self.cell_hazards else None
+                        edge_set.add((dest_gid, charged))
+                h_edges.append(tuple(sorted(edge_set, key=lambda x: (x[0], x[1] is not None, x[1] or ()))))
+            for gp, rid in relay_id.items():
+                landing = self.portals[gp]
+                if landing in self.parts:
+                    h_edges[rid] = ((self.parts[landing], None),)
+            self.hazard_edges = tuple(h_edges)
+
+    def cell_damage(self, pos, done):
+        """Return active checkBlock hazard damage when stepping onto pos under bitmask done."""
+        haz = self.cell_hazards.get(pos)
+        if haz is None:
+            return 0
+        base_dmg, zones = haz
+        dmg = base_dmg
+        for m_idx, z_dmg in zones:
+            if not (done & (1 << m_idx)):
+                dmg += z_dmg
+        return dmg
+
+    def active_hazard_group_mask(self, done):
+        """Bitmask of packed groups currently dealing >0 entry damage under done."""
+        if not self.cell_hazards:
+            return 0
+        mask = self.base_hazard_group_mask
+        for m_bit, gmask in self.zone_hazard_group_masks:
+            if not (done & m_bit):
+                mask |= gmask
+        return mask
+
+    def _compute_zero_hazard_vis_by_group(self, done, start_grp):
+        blocked = self.active_hazard_group_mask(done)
+        for bit, required in self.blocked:
+            if (done & required) != required:
+                blocked |= bit
+        visited = 0
+        frontier = 1 << start_grp
+        while frontier:
+            bit = frontier & -frontier
+            frontier ^= bit
+            visited |= bit
+            group = bit.bit_length() - 1
+            frontier |= self.edges[group] & ~(blocked | visited)
+        return visited
+
+    def zero_hazard_vis(self, done, start):
+        """Bitmask of open groups reachable from start with 0 walk damage."""
+        start_grp = self.parts[start]
+        if self._zero_hazard_vis_cache is not None:
+            return self._zero_hazard_vis_cache(done, start_grp)
+        return self._compute_zero_hazard_vis_by_group(done, start_grp)
+
+    def _compute_hazard_contacts_by_group(self, done, start_grp):
+        blocked = 0
+        for bit, required in self.blocked:
+            if (done & required) != required:
+                blocked |= bit
+        if not self.cell_hazards:
+            visited = 0
+            frontier = 1 << start_grp
+            contacts = {}
+            dist_grp = {}
+            while frontier:
+                bit = frontier & -frontier
+                frontier ^= bit
+                visited |= bit
+                grp = bit.bit_length() - 1
+                dist_grp[grp] = 0
+                frontier |= self.edges[grp] & ~(blocked | visited)
+                for idx, pos in self.contacts[grp].items():
+                    if not (done & (1 << idx)) and idx not in contacts:
+                        contacts[idx] = (pos, 0)
+            return contacts, dist_grp
+
+        dist_grp = {start_grp: 0}
+        pq = [(0, start_grp)]
+        while pq:
+            cost, grp = heapq.heappop(pq)
+            if cost > dist_grp[grp]:
+                continue
+            for dest_gid, charged in self.hazard_edges[grp]:
+                if blocked & (1 << dest_gid):
+                    continue
+                step_dmg = self.cell_damage(charged, done) if charged is not None else 0
+                ncost = cost + step_dmg
+                if ncost < dist_grp.get(dest_gid, 10**12):
+                    dist_grp[dest_gid] = ncost
+                    heapq.heappush(pq, (ncost, dest_gid))
+
+        best_contacts = {}
+        for grp, cost in dist_grp.items():
+            for idx, pos in self.contacts[grp].items():
+                if done & (1 << idx):
+                    continue
+                prev = best_contacts.get(idx)
+                if prev is None or cost < prev[1]:
+                    best_contacts[idx] = (pos, cost)
+        return best_contacts, dist_grp
+
+    def hazard_contacts(self, done, start):
+        """Return ({event_idx: (min_dmg_origin, min_walk_loss)}, {group_id: min_walk_loss})."""
+        start_grp = self.parts[start]
+        if self._hazard_contacts_cache is not None:
+            return self._hazard_contacts_cache(done, start_grp)
+        return self._compute_hazard_contacts_by_group(done, start_grp)
+
+    def shop_contact_cost(self, done, start, shop_idx):
+        """Return (origin, min_walk_loss) to reach shop_idx from start under done, or None."""
+        req = self.shop_unlock_mask.get(shop_idx, 0)
+        if req and (done & req) != req:
+            return None
+        shop = self.shops[shop_idx]
+        _, dist_grp = self.hazard_contacts(done, start)
+        if shop.remote:
+            rfloors = shop.remote_floors
+            if rfloors is None:
+                return start, 0
+            if start[0] in rfloors:
+                return start, 0
+            best = None
+            for grp, cost in dist_grp.items():
+                g_cells = self.groups[grp]
+                if g_cells and g_cells[0][0] in rfloors:
+                    if best is None or cost < best[1]:
+                        best = (g_cells[0], cost)
+            return best
+        best = None
+        for grp, cost in dist_grp.items():
+            pos = self.shop_contacts[grp].get(shop_idx)
+            if pos is not None and (best is None or cost < best[1]):
+                best = (pos, cost)
+        return best
 
     def effective_enemy(self, index, done):
         """Return effective enemy tuple for event index after applying triggered mutations."""
@@ -475,8 +734,46 @@ class StaticTowerIR:
             cache[cache_key] = loss
         return loss
 
-    def reach(self, done, start):
-        """Oriented walk + portal BFS returning ({event_idx: (origin, dir)}, parents)."""
+    def reach_with_costs(self, done, start):
+        """Oriented walk + portal search returning (contacts, parents, dist_by_cell)."""
+        if not self.cell_hazards:
+            contacts, parents = self._reach_bfs(done, start)
+            return contacts, parents, {c: 0 for c in parents}
+        parents = {start: None}
+        best_dist = {start: (0, 0)}
+        contacts = {}
+        contact_rank = {}
+        pq = [(0, 0, start)]
+        gate_closed = (done & self.sentries) != self.sentries
+        while pq:
+            cost, steps, at = heapq.heappop(pq)
+            if (cost, steps) > best_dist[at]:
+                continue
+            for target, direction in self.neighbors[at]:
+                index = self.event_at.get(target)
+                if index is not None and not (done & (1 << index)):
+                    rk = (cost, steps)
+                    if index not in contact_rank or rk < contact_rank[index]:
+                        contact_rank[index] = rk
+                        contacts[index] = (at, direction)
+                    continue
+                if target not in self.cells or (gate_closed and target == self.gate_at):
+                    continue
+                cell_req = self.cell_prereqs.get(target)
+                if cell_req and (done & cell_req) != cell_req:
+                    continue
+                step_dmg = self.cell_damage(target, done)
+                landing = self.portals.get(target, target)
+                if landing not in self.cells:
+                    continue
+                nrk = (cost + step_dmg, steps + 1)
+                if nrk < best_dist.get(landing, (10**12, 10**12)):
+                    best_dist[landing] = nrk
+                    parents[landing] = at, direction, target
+                    heapq.heappush(pq, (nrk[0], nrk[1], landing))
+        return contacts, parents, {c: rk[0] for c, rk in best_dist.items()}
+
+    def _reach_bfs(self, done, start):
         parents = {start: None}
         contacts = {}
         queue = deque([start])
@@ -497,6 +794,13 @@ class StaticTowerIR:
                 if landing not in parents and landing in self.cells:
                     parents[landing] = at, direction, target
                     queue.append(landing)
+        return contacts, parents
+
+    def reach(self, done, start):
+        """Oriented walk + portal search returning ({event_idx: (origin, dir)}, parents)."""
+        if not self.cell_hazards:
+            return self._reach_bfs(done, start)
+        contacts, parents, _ = self.reach_with_costs(done, start)
         return contacts, parents
 
     def _compute_neighborhood(self, done, start):
@@ -522,8 +826,10 @@ class StaticTowerIR:
     def available(self, done, start):
         return self.neighborhood(done, start)[0]
 
-    def resolve(self, state, index, origin):
+    def resolve(self, state, index, origin, walk_loss=0):
         """Apply single interaction event at index from contact origin; return new State or None."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
         event_prereqs = self.event_prereqs
         if event_prereqs:
             prereq = event_prereqs.get(index)
@@ -532,12 +838,19 @@ class StaticTowerIR:
         event = self.events[index]
         value = event.value
         kind = event.kind
-        at, hp, keys = origin, state.hp, state.keys
+        ebit = 1 << index
+        at, hp, keys = origin, state.hp - walk_loss, state.keys
+        if self.step_into_trigger_mask & ebit:
+            hp -= self.cell_damage(event.at, state.done)
+            if hp <= 0:
+                return None
+            at = self.portals.get(event.at, event.at)
         attack, defense, ward, xp, rank = state.attack, state.defense, state.ward, state.xp, state.rank
         gold_gain = 0
         is_ir = type(state) is IRState or isinstance(state, IRState)
         lp = state.lp if is_ir else getattr(state, "lp", 0)
         equips = state.equips if is_ir else getattr(state, "equips", ())
+        bombs = state.bombs if is_ir else getattr(state, "bombs", 0)
         is_boss = event.at == self.boss_at
 
         if kind == "goal":
@@ -666,11 +979,24 @@ class StaticTowerIR:
                         return None
                     kl[color_idx] += qty
                 keys = tuple(kl)
+        elif kind == "bomb":
+            if state.done & ebit:
+                return None
+            bombs += int(value)
         elif kind == "item":
             pass
 
-        done_next = state.done | (1 << index)
-        if self.uses_gold_state or self.uses_lp_state or self.uses_equip_state or is_ir:
+        if self.step_into_item_mask & ebit:
+            hp -= self.cell_damage(event.at, state.done)
+            if hp <= 0:
+                return None
+            if not is_boss:
+                at = self.portals.get(event.at, event.at)
+        if not is_boss and self.event_dests and index in self.event_dests:
+            at = self.event_dests[index]
+
+        done_next = state.done | ebit
+        if self.uses_gold_state or self.uses_lp_state or self.uses_equip_state or self.uses_bomb_state or is_ir:
             return IRState(
                 at,
                 hp,
@@ -685,11 +1011,41 @@ class StaticTowerIR:
                 shop_counts=state.shop_counts if is_ir else getattr(state, "shop_counts", ()),
                 lp=lp,
                 equips=equips,
+                bombs=bombs,
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, done_next)
 
-    def resolve_shop(self, state, shop_idx, option_idx, origin):
+    def resolve_bomb(self, state, index, origin, walk_loss=0):
+        """Use 1 bomb from adjacent origin to eliminate a bombable monster at index."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        ebit = 1 << index
+        if (state.done & ebit) or not (self.bombable_mask & ebit):
+            return None
+        bombs = getattr(state, "bombs", 0)
+        if bombs < 1:
+            return None
+        return IRState(
+            origin,
+            state.hp - walk_loss,
+            state.attack,
+            state.defense,
+            state.ward,
+            state.xp,
+            state.rank,
+            state.keys,
+            state.done | ebit,
+            gold=getattr(state, "gold", 0),
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=bombs - 1,
+        )
+
+    def resolve_shop(self, state, shop_idx, option_idx, origin, walk_loss=0):
         """Apply single shop purchase from contact origin; return new IRState or None."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
         req = self.shop_unlock_mask.get(shop_idx, 0)
         if req and (state.done & req) != req:
             return None
@@ -715,7 +1071,7 @@ class StaticTowerIR:
         else:
             raise ValueError(f"Unsupported shop currency {shop.currency!r}")
 
-        new_hp = state.hp + opt.hp
+        new_hp = state.hp - walk_loss + opt.hp
         if new_hp <= 0:
             return None
 
@@ -748,63 +1104,118 @@ class StaticTowerIR:
             shop_counts=shop_counts,
             lp=lp,
             equips=getattr(state, "equips", ()),
+            bombs=getattr(state, "bombs", 0),
         )
 
-    def _find_shop_contact(self, parents, shop, position, preferred=None):
+    def _find_shop_contact(self, parents, shop, position, preferred=None, dist=None):
         if shop.remote:
             rfloors = shop.remote_floors
             if rfloors is None:
                 return position, "remote"
-            if preferred is not None and preferred in parents and preferred[0] in rfloors:
-                return preferred, "remote"
+            if dist is None:
+                if preferred is not None and preferred in parents and preferred[0] in rfloors:
+                    return preferred, "remote"
+                if position[0] in rfloors:
+                    return position, "remote"
+                for origin in parents:
+                    if origin[0] in rfloors:
+                        return origin, "remote"
+                return None
             if position[0] in rfloors:
                 return position, "remote"
+            best = None
             for origin in parents:
                 if origin[0] in rfloors:
-                    return origin, "remote"
+                    rk = (dist[origin], 0 if origin == preferred else 1)
+                    if best is None or rk < best[0]:
+                        best = (rk, origin)
+            return (best[1], "remote") if best is not None else None
+        if dist is None:
+            if preferred is not None and preferred in parents:
+                for target, direction in self.neighbors[preferred]:
+                    if target == shop.at:
+                        return preferred, direction
+            for origin in parents:
+                for target, direction in self.neighbors[origin]:
+                    if target == shop.at:
+                        return origin, direction
             return None
-        if preferred is not None and preferred in parents:
-            for target, direction in self.neighbors[preferred]:
-                if target == shop.at:
-                    return preferred, direction
+        best = None
         for origin in parents:
             for target, direction in self.neighbors[origin]:
                 if target == shop.at:
-                    return origin, direction
-        return None
+                    rk = (dist[origin], 0 if origin == preferred else 1)
+                    if best is None or rk < best[0]:
+                        best = (rk, origin, direction)
+        return (best[1], best[2]) if best is not None else None
 
     def replay(self, end):
-        """Reconstruct step-by-step walk & event/shop replay records from search Node."""
+        """Reconstruct step-by-step walk & event/shop/bomb replay records from search Node."""
         chain = []
         while end.parent is not None:
             chain.append(end)
             end = end.parent
         state = end.state
         for node in reversed(chain):
-            contacts, parents = self.reach(state.done, state.at)
+            contacts, parents, dist = self.reach_with_costs(state.done, state.at)
             ev_ref = node.event
             is_shop = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "shop"
+            is_bomb = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "bomb"
             if is_shop:
                 _, shop_idx, option_idx = ev_ref
                 shop = self.shops[shop_idx]
                 opt = shop.options[option_idx]
-                contact = self._find_shop_contact(parents, shop, state.at, preferred=node.state.at)
+                contact = self._find_shop_contact(
+                    parents, shop, state.at, preferred=node.state.at,
+                    dist=dist if self.cell_hazards else None,
+                )
                 if contact is None:
                     raise RuntimeError("shop unreachable during replay", shop)
                 origin, direction = contact
+                walk_loss = dist[origin]
                 cost = shop.price(option_idx, getattr(state, "shop_counts", ()))
-                result = self.resolve_shop(state, shop_idx, option_idx, origin)
+                result = (
+                    self.resolve_shop(state, shop_idx, option_idx, origin, walk_loss=walk_loss)
+                    if walk_loss
+                    else self.resolve_shop(state, shop_idx, option_idx, origin)
+                )
                 if result != node.state:
                     raise RuntimeError("replayed shop state differs from search", shop, opt)
+            elif is_bomb:
+                _, target_idx = ev_ref
+                origin, direction = contacts[target_idx]
+                if origin != node.state.at and node.state.at in parents:
+                    ev_at = self.events[target_idx].at
+                    if not self.cell_hazards or dist[node.state.at] == dist[origin]:
+                        for target, alt_dir in self.neighbors[node.state.at]:
+                            if target == ev_at:
+                                origin, direction = node.state.at, alt_dir
+                                break
+                walk_loss = dist[origin]
+                result = self.resolve_bomb(state, target_idx, origin, walk_loss=walk_loss)
+                if result != node.state:
+                    raise RuntimeError("replayed bomb state differs from search", self.events[target_idx])
             else:
                 origin, direction = contacts[ev_ref]
-                if origin != node.state.at and node.state.at in parents:
+                ebit = 1 << ev_ref
+                stays_at_origin = (
+                    not ((self.step_into_item_mask | self.step_into_trigger_mask) & ebit)
+                    and ev_ref not in self.event_dests
+                    and self.events[ev_ref].at != self.boss_at
+                )
+                if stays_at_origin and origin != node.state.at and node.state.at in parents:
                     ev_at = self.events[ev_ref].at
-                    for target, alt_dir in self.neighbors[node.state.at]:
-                        if target == ev_at:
-                            origin, direction = node.state.at, alt_dir
-                            break
-                result = self.resolve(state, ev_ref, origin)
+                    if not self.cell_hazards or dist[node.state.at] == dist[origin]:
+                        for target, alt_dir in self.neighbors[node.state.at]:
+                            if target == ev_at:
+                                origin, direction = node.state.at, alt_dir
+                                break
+                walk_loss = dist[origin]
+                result = (
+                    self.resolve(state, ev_ref, origin, walk_loss=walk_loss)
+                    if walk_loss
+                    else self.resolve(state, ev_ref, origin)
+                )
                 if result != node.state:
                     raise RuntimeError("replayed state differs from search", self.events[ev_ref])
 
@@ -842,6 +1253,36 @@ class StaticTowerIR:
                 }
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
+            elif is_bomb:
+                event = self.events[target_idx]
+                rec = {
+                    "步行": list(reversed(moves)),
+                    "起格": origin,
+                    "接触方向": direction,
+                    "事件位置": event.at,
+                    "事件ID": event.id,
+                    "事件": f"炸弹：{event.name}",
+                    "类别": "use_bomb",
+                    "花费": 1,
+                    "货币": "bomb",
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if event.display_name:
+                    rec["怪物名"] = event.display_name
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
             else:
                 event = self.events[ev_ref]
                 rec = {
@@ -873,8 +1314,12 @@ class StaticTowerIR:
                     rec["怪物名"] = event.display_name
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
+            if self.cell_hazards:
+                rec["步行伤害"] = walk_loss
             if self.uses_lp_state:
                 rec["属性点"] = result.lp
+            if self.uses_bomb_state:
+                rec["炸弹"] = result.bombs
             yield rec
             state = result
         if state.at != self.exit_at or (state.done & self.required) != self.required:
@@ -890,7 +1335,7 @@ class StaticTowerIR:
         node = Node(self.initial)
         for packed_node in reversed(order):
             item = packed_node.event
-            contacts, cells = self.reach(node.state.done, node.state.at)
+            contacts, cells, dist = self.reach_with_costs(node.state.done, node.state.at)
             candidates, groups = self.neighborhood(node.state.done, node.state.at)
             packed_cells = {
                 p for i, group in enumerate(self.groups) if groups & (1 << i) for p in group
@@ -899,20 +1344,44 @@ class StaticTowerIR:
                 raise ValueError("packed walk graph disagrees with coordinate graph")
             if isinstance(item, tuple) and len(item) == 3 and item[0] == "shop":
                 _, shop_idx, opt_idx = item
-                sc = self._find_shop_contact(cells, self.shops[shop_idx], node.state.at)
+                sc = self._find_shop_contact(
+                    cells, self.shops[shop_idx], node.state.at,
+                    preferred=packed_node.state.at,
+                    dist=dist if self.cell_hazards else None,
+                )
                 if sc is None:
                     raise ValueError("packed shop unreachable during unpack")
                 origin, _ = sc
-                successor = self.resolve_shop(node.state, shop_idx, opt_idx, origin)
+                wloss = dist[origin]
+                successor = (
+                    self.resolve_shop(node.state, shop_idx, opt_idx, origin, walk_loss=wloss)
+                    if wloss
+                    else self.resolve_shop(node.state, shop_idx, opt_idx, origin)
+                )
                 if successor is None:
                     raise ValueError("packed shop purchase cannot be replayed")
+            elif isinstance(item, tuple) and len(item) == 2 and item[0] == "bomb":
+                _, target_idx = item
+                origin, _ = contacts[target_idx]
+                successor = self.resolve_bomb(
+                    node.state, target_idx, origin, walk_loss=dist[origin]
+                )
+                if successor is None:
+                    raise ValueError("packed bomb use cannot be replayed")
             else:
                 origin, _ = contacts[item]
-                successor = self.resolve(node.state, item, origin)
+                wloss = dist[origin]
+                successor = (
+                    self.resolve(node.state, item, origin, walk_loss=wloss)
+                    if wloss
+                    else self.resolve(node.state, item, origin)
+                )
                 if successor is None:
                     raise ValueError("packed route cannot be replayed")
             if self.uses_lp_state and successor.lp != packed_node.state.lp:
                 raise ValueError("packed level point state differs")
+            if self.uses_bomb_state and successor.bombs != packed_node.state.bombs:
+                raise ValueError("packed bomb state differs")
             node = Node(successor, node, item)
         records = list(self.replay(node))
         self.verify_records(records, require_economy=True)
@@ -924,9 +1393,12 @@ class StaticTowerIR:
         counts = {"monster": 0, "stat": 0}
         if self.shops:
             counts["shop"] = 0
+        if self.uses_bomb_state:
+            counts["use_bomb"] = 0
         lowest = state.hp
         for step, record in enumerate(records, 1):
             position = state.at
+            walk_hp = state.hp
             for move in record["步行"]:
                 target = tuple(move["踏入"])
                 if (target, move["方向"]) not in self.neighbors[position]:
@@ -939,9 +1411,18 @@ class StaticTowerIR:
                 cell_req = self.cell_prereqs.get(target)
                 if cell_req and (state.done & cell_req) != cell_req:
                     raise ValueError((step, "prereq blocked passage"))
+                if self.cell_hazards:
+                    step_dmg = self.cell_damage(target, state.done)
+                    walk_hp -= step_dmg
+                    if walk_hp <= 0:
+                        raise ValueError((step, "lethal hazard walk", target))
+                    lowest = min(lowest, walk_hp)
                 position = self.portals.get(target, target)
                 if position != tuple(move["抵达"]):
                     raise ValueError((step, "incorrect stair landing", position))
+            walk_loss = state.hp - walk_hp
+            if self.cell_hazards and "步行伤害" in record and record["步行伤害"] != walk_loss:
+                raise ValueError((step, "walk hazard damage differs", position))
             target = tuple(record["事件位置"])
             previous_hp = state.hp
             if record["类别"] == "shop":
@@ -972,7 +1453,27 @@ class StaticTowerIR:
                     raise ValueError((step, "shop payment differs", "花费", target))
                 if need_payment and record.get("货币") != shop.currency:
                     raise ValueError((step, "shop payment differs", "货币", target))
-                state = self.resolve_shop(state, shop_idx, option_idx, position)
+                state = (
+                    self.resolve_shop(state, shop_idx, option_idx, position, walk_loss=walk_loss)
+                    if walk_loss
+                    else self.resolve_shop(state, shop_idx, option_idx, position)
+                )
+            elif record["类别"] == "use_bomb":
+                index = self.event_at.get(target)
+                if (
+                    index is None
+                    or position != tuple(record["起格"])
+                    or (target, record["接触方向"]) not in self.neighbors[position]
+                    or (state.done & (1 << index))
+                    or not (self.bombable_mask & (1 << index))
+                    or self.events[index].id != record["事件ID"]
+                ):
+                    raise ValueError((step, "invalid bomb input", target))
+                if (require_economy or "花费" in record or "货币" in record) and (
+                    record.get("花费"), record.get("货币")
+                ) != (1, "bomb"):
+                    raise ValueError((step, "bomb payment differs", target))
+                state = self.resolve_bomb(state, index, position, walk_loss=walk_loss)
             else:
                 index = self.event_at[target]
                 if (
@@ -987,7 +1488,11 @@ class StaticTowerIR:
                     record.get("花费"), record.get("货币")
                 ) != (self.events[index].value, "gold"):
                     raise ValueError((step, "toll payment differs", target))
-                state = self.resolve(state, index, position)
+                state = (
+                    self.resolve(state, index, position, walk_loss=walk_loss)
+                    if walk_loss
+                    else self.resolve(state, index, position)
+                )
 
             if state is None or (
                 state.hp,
@@ -1027,8 +1532,16 @@ class StaticTowerIR:
             if self.uses_equip_state or "装备" in record:
                 if getattr(state, "equips", ()) != tuple(tuple(x) for x in record.get("装备", ())):
                     raise ValueError((step, "equip state differs", target))
+            if self.uses_bomb_state or "炸弹" in record:
+                if getattr(state, "bombs", 0) != record.get("炸弹"):
+                    raise ValueError((step, "bomb state differs", target))
 
-            kind = "shop" if record["类别"] == "shop" else self.events[index].kind
+            if record["类别"] == "shop":
+                kind = "shop"
+            elif record["类别"] == "use_bomb":
+                kind = "use_bomb"
+            else:
+                kind = self.events[index].kind
             if kind in counts:
                 counts[kind] += 1
             lowest = min(lowest, state.hp)

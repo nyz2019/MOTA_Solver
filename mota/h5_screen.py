@@ -286,7 +286,7 @@ def prescreen_h5_texts(texts, name="h5_project", *, max_floors=None, _partial=Fa
             specials = special if isinstance(special, list) else [special]
             codes = [
                 code for code in specials
-                if type(code) is not int or (code not in range(10) and code not in (11, 20, 22))
+                if type(code) is not int or (code not in range(10) and code not in (11, 15, 20, 22))
             ]
             if codes:
                 notes.append(f"unsupported special {codes!r}")
@@ -498,7 +498,11 @@ def _trial(project_root, seconds):
                 alt = load_h5mota(project_root, difficulty=diff)
             except UnsupportedTowerError:
                 continue
-            if alt.initial == tower.initial:
+            if (
+                alt.initial == tower.initial
+                and alt.cell_hazards == tower.cell_hazards
+                and alt.events == tower.events
+            ):
                 continue
             alt_sol, _ = solve_tower(alt, seconds=seconds)
             if alt_sol is not None:
@@ -507,8 +511,8 @@ def _trial(project_root, seconds):
     if solution is None:
         return dict(result, status="no_solution_within_budget")
     try:
-        steps = list(tower.replay(solution))
-        final, counts, lowest = tower.verify_records(steps)
+        steps = tower.unpack_route(solution)
+        final, counts, lowest = tower.verify_records(steps, require_economy=True)
         if final != solution.state:
             raise ValueError("verified state differs from solver state")
     except (RuntimeError, ValueError) as exc:
@@ -541,6 +545,11 @@ def render_h5_report(summary, records):
         f"- 扫描项目总数：**{summary['total_projects']}**",
         f"- `S0_pure_static`：**{summary['tier_counts'].get('S0_pure_static', 0)}**",
         f"- `S1_classic_static`：**{summary['tier_counts'].get('S1_classic_static', 0)}**",
+        *(
+            [f"- `S2_spatial_or_tool_static`：**{summary['tier_counts']['S2_spatial_or_tool_static']}**"]
+            if summary["tier_counts"].get("S2_spatial_or_tool_static")
+            else []
+        ),
         f"- `S2_gimmick_or_unsupported`：**{summary['tier_counts'].get('S2_gimmick_or_unsupported', 0)}**",
         "- 阶段：" + "，".join(f"`{stage}` {count}" for stage, count in summary["stage_counts"].items()),
         "- `prescreen` 为阶段 A 拒绝，`phase_a_error` / `phase_b_error` 为抓取失败，`full` 已运行完整静态筛查。",
@@ -622,7 +631,9 @@ def screen_h5_corpus(root, json_out=None, report_out=None, *, probes=(), solve_s
 
     records = []
     for project_root, rec in entries:
-        if solve_seconds is not None and rec["tier"] in ("S0_pure_static", "S1_classic_static"):
+        if solve_seconds is not None and rec["tier"] in (
+            "S0_pure_static", "S1_classic_static", "S2_spatial_or_tool_static"
+        ):
             rec["trial"] = _trial(project_root, solve_seconds)
         records.append(rec)
         stage_counts[rec["stage"]] += 1

@@ -30,6 +30,15 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
         ]
         for idx, muts in getattr(tower, "enemy_mutations", {}).items()
     } or None
+    step_into_items = [
+        i for i in range(len(tower.events)) if getattr(tower, "step_into_item_mask", 0) & (1 << i)
+    ] or None
+    step_into_triggers = [
+        i for i in range(len(tower.events)) if getattr(tower, "step_into_trigger_mask", 0) & (1 << i)
+    ] or None
+    bombable_events = [
+        i for i in range(len(tower.events)) if getattr(tower, "bombable_mask", 0) & (1 << i)
+    ] or None
     return StaticTowerIR(
         name=f"{tower.name}@live",
         cells=tower.cells,
@@ -50,6 +59,11 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
         event_prereqs=event_prereqs,
         cell_prereqs=cell_prereqs,
         enemy_mutations=enemy_mutations,
+        cell_hazards=getattr(tower, "cell_hazards", None) or None,
+        step_into_items=step_into_items,
+        step_into_triggers=step_into_triggers,
+        bombable_events=bombable_events,
+        event_dests=getattr(tower, "event_dests", None) or None,
     )
 
 
