@@ -849,54 +849,61 @@ class TowerAnalysis:
         self._pot_tier_cache = {}
         self._md_mask = self.door_mask
         self._dm_mask = self.door_mask | self.monster_mask
-        door_bvals = [
-            (1 << self.event_group[i])
-            if (self.door_mask & (1 << i)) and self.event_group[i] >= 0
-            else 0
-            for i in range(len(tower.events))
-        ]
-        self._door_block_all, self._door_block_tables = _chunk_or_tables(door_bvals)
-        dm_bvals = [
-            (1 << self.event_group[i])
-            if (self._dm_mask & (1 << i)) and self.event_group[i] >= 0
-            else 0
-            for i in range(len(tower.events))
-        ]
-        self._dm_block_all, self._dm_block_tables = _chunk_or_tables(dm_bvals)
-        num_grps_all = len(self._edges)
-        rev_edges = [0] * num_grps_all
-        for ug, em in enumerate(self._edges):
-            ub = 1 << ug
-            rem_e = em
-            while rem_e:
-                vb = rem_e & -rem_e
-                rem_e ^= vb
-                rev_edges[vb.bit_length() - 1] |= ub
-        self._rev_edges = tuple(rev_edges)
-        grp_hp_ev = [0] * num_grps_all
-        for pi_h, ev_h in enumerate(tower.events):
-            if ev_h.kind != "hp":
-                continue
-            pbit_h = 1 << pi_h
-            gh = self.event_group[pi_h]
-            if gh >= 0:
-                grp_hp_ev[gh] |= pbit_h
-            else:
-                for og_h, _ in self.adj_origins[pi_h]:
-                    rem_og = og_h
-                    while rem_og:
-                        ob = rem_og & -rem_og
-                        rem_og ^= ob
-                        grp_hp_ev[ob.bit_length() - 1] |= pbit_h
-        self._group_hp_event_mask = tuple(grp_hp_ev)
-        pincer_checks = []
-        for p_cell, p_pairs in (getattr(tower, "pincer_cells", None) or {}).items():
-            pg = self._parts.get(p_cell, -1)
-            if pg >= 0 and p_pairs:
-                pincer_checks.append(
-                    (1 << pg, tuple((1 << i1) | (1 << i2) for i1, i2 in p_pairs))
-                )
-        self._pincer_group_checks = tuple(pincer_checks)
+        if self.uses_s2_spatial:
+            door_bvals = [
+                (1 << self.event_group[i])
+                if (self.door_mask & (1 << i)) and self.event_group[i] >= 0
+                else 0
+                for i in range(len(tower.events))
+            ]
+            self._door_block_all, self._door_block_tables = _chunk_or_tables(door_bvals)
+            dm_bvals = [
+                (1 << self.event_group[i])
+                if (self._dm_mask & (1 << i)) and self.event_group[i] >= 0
+                else 0
+                for i in range(len(tower.events))
+            ]
+            self._dm_block_all, self._dm_block_tables = _chunk_or_tables(dm_bvals)
+            num_grps_all = len(self._edges)
+            rev_edges = [0] * num_grps_all
+            for ug, em in enumerate(self._edges):
+                ub = 1 << ug
+                rem_e = em
+                while rem_e:
+                    vb = rem_e & -rem_e
+                    rem_e ^= vb
+                    rev_edges[vb.bit_length() - 1] |= ub
+            self._rev_edges = tuple(rev_edges)
+            grp_hp_ev = [0] * num_grps_all
+            for pi_h, ev_h in enumerate(tower.events):
+                if ev_h.kind != "hp":
+                    continue
+                pbit_h = 1 << pi_h
+                gh = self.event_group[pi_h]
+                if gh >= 0:
+                    grp_hp_ev[gh] |= pbit_h
+                else:
+                    for og_h, _ in self.adj_origins[pi_h]:
+                        rem_og = og_h
+                        while rem_og:
+                            ob = rem_og & -rem_og
+                            rem_og ^= ob
+                            grp_hp_ev[ob.bit_length() - 1] |= pbit_h
+            self._group_hp_event_mask = tuple(grp_hp_ev)
+            pincer_checks = []
+            for p_cell, p_pairs in (getattr(tower, "pincer_cells", None) or {}).items():
+                pg = self._parts.get(p_cell, -1)
+                if pg >= 0 and p_pairs:
+                    pincer_checks.append(
+                        (1 << pg, tuple((1 << i1) | (1 << i2) for i1, i2 in p_pairs))
+                    )
+            self._pincer_group_checks = tuple(pincer_checks)
+        else:
+            self._door_block_all, self._door_block_tables = 0, ()
+            self._dm_block_all, self._dm_block_tables = 0, ()
+            self._rev_edges = ()
+            self._group_hp_event_mask = ()
+            self._pincer_group_checks = ()
         if not sym:
             # Directed steps share full fill cached by (done_mask, start_group).
             self._cached_directed_reach = self.init_reach
@@ -2609,7 +2616,11 @@ def _smooth_stat_priority(
         if msd_mask
         else frozenset()
     )
-    mkey_mask = getattr(analysis, "mandatory_key_mask", 0) if getattr(analysis, "uses_s2_spatial", False) else 0
+    s2_haz = bool(
+        getattr(analysis, "uses_s2_spatial", False)
+        and (getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None))
+    )
+    mkey_mask = getattr(analysis, "mandatory_key_mask", 0) if s2_haz else 0
     s2_sc_mask = getattr(analysis, "scale_mask", 0) if getattr(analysis, "uses_s2_spatial", False) else 0
     s2_sen_mask = getattr(tower, "sentries", 0) if getattr(analysis, "uses_s2_spatial", False) else 0
     sen_unit = 3.5 * max(avg_ad, 500.0) if s2_sen_mask else 0.0
@@ -2623,7 +2634,7 @@ def _smooth_stat_priority(
                     scale_guard_by_color[dc] |= 1 << di
     scale_guard_by_color = tuple(scale_guard_by_color)
     use_unlocked_pot = bool(
-        getattr(analysis, "uses_s2_spatial", False)
+        s2_haz
         and key_weight > 0.0
         and hasattr(analysis, "unlocked_potions")
     )
@@ -2681,10 +2692,9 @@ def _smooth_stat_priority(
         if use_ward:
             val += ww * s.ward
         if key_weight > 0.0 and avg_ad > 0.0:
-            s2_sp = getattr(analysis, "uses_s2_spatial", False)
             for c, cnt in enumerate(s.keys):
-                c_mult = (1.0 if c == 0 else (1.75 if c == 1 else 3.0)) if s2_sp else 1.0
-                if s2_sp:
+                c_mult = (1.0 if c == 0 else (1.75 if c == 1 else 3.0)) if s2_haz else 1.0
+                if s2_haz:
                     credit_mask = analysis.mandatory_by_color[c] | scale_guard_by_color[c]
                     if credit_mask:
                         mand_open = (credit_mask & s.done).bit_count()
@@ -7478,6 +7488,7 @@ def bucketed_beam_search(
         return root, root, 0
 
     work_mask = analysis.work_mask
+    has_hazards = bool(getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None))
     bucket_mask = (
         (
             work_mask
@@ -7488,12 +7499,11 @@ def bucketed_beam_search(
             | getattr(analysis, "toll_mask", 0)
             | getattr(analysis, "paid_trade_mask", 0)
         )
-        if s2_spatial
+        if (s2_spatial and has_hazards)
         else work_mask
     )
     gem_prog = analysis.gem_mask & ~(analysis.ward_gem_mask if getattr(analysis, "high_purge_mask", 0) else 0)
     prog_mask = tower.required if getattr(analysis, "is_full_clear", True) else (work_mask | gem_prog)
-    has_hazards = bool(getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None))
     uses_rich_plain_key = bool(
         getattr(tower, "uses_bomb_state", False)
         or getattr(tower, "uses_wand_state", False)
@@ -8418,7 +8428,7 @@ def _scale_deferral_search(
         p1_share = min(0.65, max(0.55, 0.70 - 0.6 * post_scale_frac))
     rem = deadline - perf_counter()
     anchor_pool = {} if s2_sp else None
-    p1_goal_bonus = 0.0
+    p1_goal_bonus = 0.0 if s2_sp else 300.0
     sol1, pre_cp, exp1 = bucketed_beam_search(
         tower, analysis, run_w, all_doors, heur,
         deadline=min(deadline, perf_counter() + rem * p1_share),
@@ -8955,7 +8965,7 @@ def solve_tower(
                 else (
                     0.34
                     if (analysis.total_work > 360 and getattr(analysis, "boss_final_loss", 0) > 0)
-                    else (0.42 if analysis.total_work > 360 else 0.50)
+                    else (0.42 if analysis.total_work > 360 else (0.64 if analysis.has_shops else 0.50))
                 )
             ),
             12.5,
