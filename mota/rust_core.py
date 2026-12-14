@@ -114,6 +114,9 @@ def encode_heur_spec(spec):
     if kind == "shop_exchange":
         _, atk_mult, def_mult, key_cost_scale, gold_mult = spec
         return (1, (float(atk_mult), float(def_mult), float(key_cost_scale), float(gold_mult)), False, None)
+    if kind == "shop_exchange_horizon":
+        _, atk_mult, def_mult, key_cost_scale, gold_mult = spec
+        return (5, (float(atk_mult), float(def_mult), float(key_cost_scale), float(gold_mult)), False, None)
     if kind == "smooth_stat":
         _, atk_mult, def_mult, ward_mult, key_weight = spec
         return (2, (float(atk_mult), float(def_mult), float(ward_mult), float(key_weight)), False, None)

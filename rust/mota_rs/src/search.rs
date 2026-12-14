@@ -214,22 +214,39 @@ pub struct SearchConfig<B: BitSet> {
 }
 
 #[inline]
-fn exit_rank<B: BitSet>(_core: &TowerCore<B>, st: &StateCore<B>, score_mode: u8) -> (i64, i64) {
+fn exit_rank<B: BitSet>(core: &TowerCore<B>, st: &StateCore<B>, score_mode: u8) -> (i64, i64) {
+    target_rank(core, st, score_mode, false)
+}
+
+#[inline]
+fn target_rank<B: BitSet>(
+    core: &TowerCore<B>,
+    st: &StateCore<B>,
+    score_mode: u8,
+    is_milestone: bool,
+) -> (i64, i64) {
     if score_mode == 1 {
         (st.attack + st.defense, st.hp)
+    } else if is_milestone {
+        let wealth_hp = st.hp
+            + (st.gold as f64 * core.best_hp_per_gold) as i64
+            + (st.xp as f64 * core.best_hp_per_xp) as i64
+            + (st.lp as f64 * core.best_hp_per_lp) as i64;
+        (wealth_hp, st.attack + st.defense)
     } else {
         (st.hp, 0)
     }
 }
 
 #[inline]
-fn better_exit<B: BitSet>(
+fn better_target<B: BitSet>(
     core: &TowerCore<B>,
     st: &StateCore<B>,
     score_mode: u8,
+    is_milestone: bool,
     cur: Option<(u32, i64, (i64, i64))>,
 ) -> bool {
-    let rk = exit_rank(core, st, score_mode);
+    let rk = target_rank(core, st, score_mode, is_milestone);
     cur.map_or(true, |(_, _, crk)| rk > crk)
 }
 
@@ -540,6 +557,15 @@ fn select_diverse_beam<B: BitSet>(
                     key = (((tilt as i32 + 10) as u64) << 2)
                         | (u64::from(hoard) << 1)
                         | u64::from(trade_hoard);
+                    if diversity_mode == 2 && core.shops.len() > 1 {
+                        let mut smask: u64 = 0;
+                        for si in 0..core.shops.len().min(8) {
+                            if core.is_shop_avail(&item.vis, &item.state.done, si) {
+                                smask |= 1u64 << si;
+                            }
+                        }
+                        key = (key << 8) | smask;
+                    }
                 }
                 if !core.perm_src_mask.is_zero() {
                     let pd = item.vis.count_and(&core.perm_src_mask) as u64;
@@ -1690,10 +1716,40 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
             continue;
         }
 
-        let mut steps: Vec<(u32, StateCore<B>)> = Vec::with_capacity(24);
+        let mut max_steps: usize = 24;
+        if core.is_symmetric && is_fixed_opt && price_group.1 < 0 && cost > 0 {
+            for &(si2, oi2, cost2, _, g2, r2) in &stat_cands {
+                if (si2, oi2) != (si, oi)
+                    && g2.0 == price_group.0
+                    && g2.1 < 0
+                    && (g2.2 == 255 || g2.2 == 0)
+                    && cost2 > cost
+                {
+                    for k in 2..=max_steps {
+                        let ki = k as i128;
+                        let q = (ki * cost as i128) / (cost2 as i128);
+                        if q > 0
+                            && q * (r2.0 as i128) >= ki * (rewards.0 as i128)
+                            && q * (r2.1 as i128) >= ki * (rewards.1 as i128)
+                            && q * (r2.2 as i128) >= ki * (rewards.2 as i128)
+                            && q * (r2.3 as i128) >= ki * (rewards.3 as i128)
+                            && (q * (cost2 as i128) < ki * (cost as i128)
+                                || q * (r2.0 as i128) > ki * (rewards.0 as i128)
+                                || q * (r2.1 as i128) > ki * (rewards.1 as i128)
+                                || q * (r2.2 as i128) > ki * (rewards.2 as i128)
+                                || q * (r2.3 as i128) > ki * (rewards.3 as i128))
+                        {
+                            max_steps = k - 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let mut steps: Vec<(u32, StateCore<B>)> = Vec::with_capacity(max_steps);
         let mut cur_st = s.clone();
         let mut cur_tid = entry.trace_id;
-        for _ in 0..24 {
+        for _ in 0..max_steps {
             if let Some(nxt) = core.resolve_shop(&cur_st, si, oi, origin) {
                 cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                 cur_st = nxt;
@@ -4118,9 +4174,11 @@ pub fn bucketed_beam_search<B: BitSet>(
     }
 
     let use_currency_pareto = core.has_shops || core.has_tolls;
+    let is_milestone_comp = cfg.target_done.is_none() && cfg.target_comp.is_some();
     let effective_hp_bound_gt: Option<i64> = if cfg.hp_bound_gt.is_some() {
         cfg.hp_bound_gt
     } else if cfg.target_done.is_none()
+        && cfg.target_comp.is_none()
         && !core.relaxed_keys
         && !use_currency_pareto
         && !core.has_nonmonotone_traits
@@ -4136,6 +4194,8 @@ pub fn bucketed_beam_search<B: BitSet>(
     let is_target = |st: &StateCore<B>, visited: &B| -> bool {
         if let Some(td) = &cfg.target_done {
             st.done == *td && cfg.target_comp.as_ref().map_or(false, |tc| visited == tc)
+        } else if let Some(tc) = &cfg.target_comp {
+            st.at_cell != core.exit_cell && visited.intersects(tc)
         } else {
             st.at_cell == core.exit_cell
         }
@@ -4286,9 +4346,14 @@ pub fn bucketed_beam_search<B: BitSet>(
                 None => raw_tid,
             };
             *expanded += 1;
-            if new_st.at_cell == core.exit_cell && cfg.target_done.is_none() {
-                if better_exit(core, &new_st, cfg.score_mode, *best) {
-                    *best = Some((cand_tid, new_st.hp, exit_rank(core, &new_st, cfg.score_mode)));
+            let is_milestone = cfg.target_done.is_none() && cfg.target_comp.is_some();
+            if new_st.at_cell == core.exit_cell && cfg.target_done.is_none() && !is_milestone {
+                if better_target(core, &new_st, cfg.score_mode, false, *best) {
+                    *best = Some((
+                        cand_tid,
+                        new_st.hp,
+                        target_rank(core, &new_st, cfg.score_mode, false),
+                    ));
                 }
                 if cfg.stop_on_first {
                     return true;
@@ -4305,16 +4370,25 @@ pub fn bucketed_beam_search<B: BitSet>(
 
             let hit_target = if let Some(td) = &cfg.target_done {
                 new_st.done == *td && cfg.target_comp.as_ref().map_or(false, |tc| &cand_vis == tc)
+            } else if let Some(tc) = &cfg.target_comp {
+                new_st.at_cell != core.exit_cell && cand_vis.intersects(tc)
             } else {
                 new_st.at_cell == core.exit_cell
             };
             if hit_target {
-                if better_exit(core, &new_st, cfg.score_mode, *best) {
-                    *best = Some((cand_tid, new_st.hp, exit_rank(core, &new_st, cfg.score_mode)));
+                if better_target(core, &new_st, cfg.score_mode, is_milestone, *best) {
+                    *best = Some((
+                        cand_tid,
+                        new_st.hp,
+                        target_rank(core, &new_st, cfg.score_mode, is_milestone),
+                    ));
                 }
                 if cfg.stop_on_first {
                     return true;
                 }
+                continue;
+            }
+            if is_milestone && new_st.at_cell == core.exit_cell {
                 continue;
             }
 
@@ -4567,12 +4641,15 @@ pub fn bucketed_beam_search<B: BitSet>(
                                 local_expand_buf.drain(..)
                             {
                                 local_expanded += 1;
-                                if new_st.at_cell == core.exit_cell && cfg.target_done.is_none() {
-                                    if better_exit(core, &new_st, cfg.score_mode, local_best) {
+                                if new_st.at_cell == core.exit_cell
+                                    && cfg.target_done.is_none()
+                                    && !is_milestone_comp
+                                {
+                                    if better_target(core, &new_st, cfg.score_mode, false, local_best) {
                                         local_best = Some((
                                             cand_tid,
                                             new_st.hp,
-                                            exit_rank(core, &new_st, cfg.score_mode),
+                                            target_rank(core, &new_st, cfg.score_mode, false),
                                         ));
                                     }
                                     continue;
@@ -4591,17 +4668,33 @@ pub fn bucketed_beam_search<B: BitSet>(
                                             .target_comp
                                             .as_ref()
                                             .map_or(false, |tc| &cand_vis == tc)
+                                } else if let Some(tc) = &cfg.target_comp {
+                                    new_st.at_cell != core.exit_cell && cand_vis.intersects(tc)
                                 } else {
                                     new_st.at_cell == core.exit_cell
                                 };
                                 if hit_target {
-                                    if better_exit(core, &new_st, cfg.score_mode, local_best) {
+                                    if better_target(
+                                        core,
+                                        &new_st,
+                                        cfg.score_mode,
+                                        is_milestone_comp,
+                                        local_best,
+                                    ) {
                                         local_best = Some((
                                             cand_tid,
                                             new_st.hp,
-                                            exit_rank(core, &new_st, cfg.score_mode),
+                                            target_rank(
+                                                core,
+                                                &new_st,
+                                                cfg.score_mode,
+                                                is_milestone_comp,
+                                            ),
                                         ));
                                     }
+                                    continue;
+                                }
+                                if is_milestone_comp && new_st.at_cell == core.exit_cell {
                                     continue;
                                 }
 

@@ -20,6 +20,12 @@ pub enum HeuristicSpec {
         key_cost_scale: f64,
         gold_mult: f64,
     },
+    ShopExchangeHorizon {
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+    },
     SmoothStat {
         atk_mult: f64,
         def_mult: f64,
@@ -284,6 +290,7 @@ pub struct ShopExchangeRuntime {
     kw: [f64; 4],
     key_cost_scale: f64,
     esc_items: Vec<EscGroup>,
+    horizon_decay: bool,
 }
 
 impl ShopExchangeRuntime {
@@ -293,6 +300,17 @@ impl ShopExchangeRuntime {
         def_mult: f64,
         key_cost_scale: f64,
         gold_mult: f64,
+    ) -> Self {
+        Self::new_with_horizon(core, atk_mult, def_mult, key_cost_scale, gold_mult, false)
+    }
+
+    pub fn new_with_horizon<B: BitSet>(
+        core: &TowerCore<B>,
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+        horizon_decay: bool,
     ) -> Self {
         let mut hp_rates = [core.best_hp_per_gold, core.best_hp_per_xp, core.best_hp_per_lp];
         let counts = ShopCountArray::from_slice(&core.init_shop_counts, core.num_counters);
@@ -484,6 +502,7 @@ impl ShopExchangeRuntime {
             kw,
             key_cost_scale,
             esc_items,
+            horizon_decay,
         }
     }
 
@@ -502,14 +521,55 @@ impl ShopExchangeRuntime {
             let sum_k: i64 = (0..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
             key_score = 50.0 * sum_k as f64;
         }
+        let (eff_atk_w, eff_def_w, boss_pen) = if self.horizon_decay && core.total_work > 0 {
+            let tw = core.total_work as f64;
+            let dw = (core.work_mask.count_and(&state.done) as usize).min(core.total_work) as f64;
+            let rem_frac = (tw - dw) / tw;
+            if rem_frac < 0.35 {
+                let t = (0.35 - rem_frac) / 0.35;
+                let decay = 1.0 - 0.85 * t;
+                let mut bpen = 0.0f64;
+                if core.boss_is_monster {
+                    if let Some(b_idx) = core.boss_index {
+                        if !state.done.test(b_idx) {
+                            let raw_pen = match core.battle_loss(
+                                b_idx,
+                                state.attack,
+                                state.defense,
+                                state.ward,
+                                state.hp,
+                                Some(&state.done),
+                            ) {
+                                Some(bl) => (bl.min(150_000).max(0)) as f64,
+                                None => {
+                                    let b_def = core
+                                        .effective_enemy(b_idx, &state.done)
+                                        .map_or(0, |e| e.defense);
+                                    150_000.0 + ((b_def + 1 - state.attack).max(0) as f64) * 500.0
+                                }
+                            };
+                            bpen = (t * t) * raw_pen;
+                        }
+                    }
+                }
+                (self.attack_weight * decay, self.defense_weight * decay, bpen)
+            } else {
+                (self.attack_weight, self.defense_weight, 0.0)
+            }
+        } else {
+            (self.attack_weight, self.defense_weight, 0.0)
+        };
         let mut score = state.hp as f64
             + state.gold as f64 * self.gold_rate
             + state.lp as f64 * self.lp_rate
             + state.xp as f64 * self.xp_rate
-            + state.attack as f64 * self.attack_weight
-            + state.defense as f64 * self.defense_weight
+            + state.attack as f64 * eff_atk_w
+            + state.defense as f64 * eff_def_w
             + state.ward as f64 * self.ward_weight
             + key_score;
+        if boss_pen > 0.0 {
+            score -= boss_pen;
+        }
 
         if !self.esc_items.is_empty() {
             for grp in &self.esc_items {
@@ -1423,6 +1483,19 @@ impl HeuristicRuntime {
                 *def_mult,
                 *key_cost_scale,
                 *gold_mult,
+            )),
+            HeuristicSpec::ShopExchangeHorizon {
+                atk_mult,
+                def_mult,
+                key_cost_scale,
+                gold_mult,
+            } => HeuristicRuntime::ShopExchange(ShopExchangeRuntime::new_with_horizon(
+                core,
+                *atk_mult,
+                *def_mult,
+                *key_cost_scale,
+                *gold_mult,
+                true,
             )),
             HeuristicSpec::SmoothStat {
                 atk_mult,

@@ -1247,6 +1247,88 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertEqual(py_res["gold"], st_rs.gold)
         self.assertEqual(py_res["done"], st_rs.done)
 
+    def test_cross_tier_fixed_shop_horizon_and_milestone_diff(self):
+        if not HAS_RUST_CORE:
+            self.skipTest("Rust extension not compiled")
+
+        import mota.static_solver as ss
+
+        cells = {(1, x, 0) for x in range(6)}
+        events = [
+            EventIR(1, (1, 1, 0), "gold", 200, "Gold1"),
+            EventIR(2, (1, 2, 0), "door", 0, "YellowDoor"),
+            EventIR(3, (1, 3, 0), "gold", 200, "Gold2"),
+            EventIR(4, (1, 5, 0), "monster", (400, 60, 20, 0, 0, False, 1, 0, 0), "Boss"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 0),
+                "Tier1",
+                "gold",
+                ("fixed", 25, 0),
+                -1,
+                (ShopOption("Atk+4", 25, attack=4), ShopOption("HP+200", 25, hp=200)),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 4, 1),
+                "Tier2",
+                "gold",
+                ("fixed", 100, 0),
+                -1,
+                (ShopOption("Atk+20", 100, attack=20), ShopOption("HP+1000", 100, hp=1000)),
+                remote=False,
+            ),
+        )
+        init = IRState((1, 0, 0), 500, 25, 10, 0, 0, 0, (1, 0, 0, 0), 0, gold=100, shop_counts=())
+        tower = StaticTowerIR(
+            "syn_cross_tier_milestone",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        heur = _shop_exchange_priority(an, 1.6, 1.4, 0.33, horizon_decay=True)
+        tc = an.shop_vis_mask[1]
+
+        rs_ms, _, rs_ms_exp = bucketed_beam_search(
+            tower, an, 40, an.door_indices, heur, target_comp=tc, diversity_mode=2
+        )
+        rs_sol, _, rs_exp = bucketed_beam_search(
+            tower, an, 40, an.door_indices, heur, diversity_mode=2
+        )
+        old_flag = ss.HAS_RUST_CORE
+        try:
+            ss.HAS_RUST_CORE = False
+            py_ms, _, py_ms_exp = bucketed_beam_search(
+                tower, an, 40, an.door_indices, heur, target_comp=tc, diversity_mode=2
+            )
+            py_sol, _, py_exp = bucketed_beam_search(
+                tower, an, 40, an.door_indices, heur, diversity_mode=2
+            )
+        finally:
+            ss.HAS_RUST_CORE = old_flag
+
+        self.assertIsNotNone(rs_ms)
+        self.assertIsNotNone(py_ms)
+        self.assertStateBitExact(py_ms.state, rs_ms.state, "milestone target_comp")
+        self.assertEqual(rs_ms_exp, py_ms_exp)
+
+        self.assertIsNotNone(rs_sol)
+        self.assertIsNotNone(py_sol)
+        self.assertStateBitExact(py_sol.state, rs_sol.state, "horizon + diversity_mode=2")
+        self.assertEqual(rs_exp, py_exp)
+        recs = tower.unpack_route(rs_sol)
+        st, _, _ = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(st.hp, rs_sol.state.hp)
+
 
 if __name__ == "__main__":
     unittest.main()

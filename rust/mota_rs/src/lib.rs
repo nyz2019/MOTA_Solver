@@ -206,6 +206,12 @@ mod py_bridge {
                 hp_frac: f2,
                 cash_discount: f3,
             },
+            5 => HeuristicSpec::ShopExchangeHorizon {
+                atk_mult: f0,
+                def_mult: f1,
+                key_cost_scale: f2,
+                gold_mult: f3,
+            },
             _ => HeuristicSpec::HpOnly,
         }
     }
