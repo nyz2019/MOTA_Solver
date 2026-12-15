@@ -2224,6 +2224,158 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertEqual(f2.hp, 60)
         self.assertGreaterEqual(mh2, 1)
 
+    def test_h2_ui_plugin_whitelist_cannot_in_v27_and_autoevent_boundaries(self):
+        from mota.ir import UnsupportedTowerError
+
+        def write_proj(root, *, plugins_js=None, maps_js=None, floors=None, floor_ids=("F1",)):
+            proj = root / "project"
+            (proj / "floors").mkdir(parents=True, exist_ok=True)
+            (proj / "data.js").write_text(
+                f"""var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {{
+    main: {{ floorIds: {list(floor_ids)!r} }},
+    firstData: {{
+        title: "H2 Test", name: "h2_test", version: "Ver 2.7.3", floorId: "{floor_ids[0]}",
+        hero: {{ loc: {{ x: 0, y: 0 }}, hp: 100, atk: 20, def: 10, mdef: 0, money: 0, exp: 0,
+                items: {{ keys: {{ yellowKey: 0, blueKey: 0, redKey: 0 }}, constants: {{}}, tools: {{}} }}, flags: {{}} }},
+        values: {{ redGem: 1, blueGem: 1, greenGem: 1, redPotion: 10 }}, flags: {{}}, shops: []
+    }}
+}};""",
+                encoding="utf-8",
+            )
+            (proj / "items.js").write_text(
+                """var items_296f5d02_12fd_4166_a7c1_b5e830c9ee3a = {
+    yellowKey: { cls: "tools", name: "黄钥匙" }, blueKey: { cls: "tools", name: "蓝钥匙" }, redKey: { cls: "tools", name: "红钥匙" }
+};""",
+                encoding="utf-8",
+            )
+            (proj / "enemys.js").write_text(
+                """var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 = {
+    boss: { name: "魔王", hp: 20, atk: 10, def: 0, money: 0, exp: 0, special: 0 },
+    sentry: { name: "守卫", hp: 10, atk: 10, def: 0, money: 0, exp: 0, special: 0 }
+};""",
+                encoding="utf-8",
+            )
+            (proj / "events.js").write_text(
+                "var events_c12a15a8_c380_4b28_8144_256cba95f760 = { commonEvent: {} };",
+                encoding="utf-8",
+            )
+            (proj / "maps.js").write_text(
+                maps_js
+                or """var maps_90f36752_8815_4be8_b32b_d7fad1d0542e = {
+    85: { cls: "terrains", id: "specialDoor", canPass: false, trigger: "openDoor" },
+    201: { cls: "enemys", id: "sentry" },
+    202: { cls: "enemys", id: "boss" }
+};""",
+                encoding="utf-8",
+            )
+            (proj / "plugins.js").write_text(
+                plugins_js or "var plugins_bb40132b_638b_4a9f_b028_d3fe47acc8d1 = { init: function () {} };",
+                encoding="utf-8",
+            )
+            if floors is None:
+                floors = {
+                    "F1": """main.floors.F1 = {
+    floorId: "F1", title: "1F", name: "1", width: 3, height: 1,
+    map: [[0, 0, 202]], events: {}, afterBattle: { "2,0": [{ type: "win", reason: "" }] }, changeFloor: {}
+};"""
+                }
+            for fid, src in floors.items():
+                (proj / "floors" / f"{fid}.js").write_text(src, encoding="utf-8")
+            return root
+
+        # H2-1a: core aliasing inside setStatusBarInnerHTML must be rejected
+        with tempfile.TemporaryDirectory() as td:
+            root = write_proj(
+                Path(td),
+                plugins_js="""var plugins_bb40132b_638b_4a9f_b028_d3fe47acc8d1 = {
+    init: function () {
+        core.utils.setStatusBarInnerHTML = function (name, value) {
+            var c = core; c.openDoor(1, 0); return value;
+        };
+    }
+};""",
+            )
+            self.assertEqual(screen_h5mota_project(root)["tier"], "S2_gimmick_or_unsupported")
+            with self.assertRaises(UnsupportedTowerError):
+                load_h5mota(root)
+
+        # H2-1b: direct enemy stat mutation in _getCurrentEnemys_sort must be rejected
+        with tempfile.TemporaryDirectory() as td:
+            root = write_proj(
+                Path(td),
+                plugins_js="""var plugins_bb40132b_638b_4a9f_b028_d3fe47acc8d1 = {
+    init: function () {
+        core.enemys._getCurrentEnemys_sort = function (a, b) { a.hp = 1; return 0; };
+    }
+};""",
+            )
+            self.assertEqual(screen_h5mota_project(root)["tier"], "S2_gimmick_or_unsupported")
+            with self.assertRaises(UnsupportedTowerError):
+                load_h5mota(root)
+
+        # H2-2: v2.7+ overlapping cannotOut/cannotIn without libs/maps.js must preserve v2.7+ direction
+        with tempfile.TemporaryDirectory() as td:
+            root = write_proj(
+                Path(td),
+                maps_js="""var maps_90f36752_8815_4be8_b32b_d7fad1d0542e = {
+    90: { cls: "terrains", id: "lBarrier", canPass: true, cannotOut: ["up"], cannotIn: ["up", "left"] },
+    202: { cls: "enemys", id: "boss" }
+};""",
+                floors={
+                    "F1": """main.floors.F1 = {
+    floorId: "F1", title: "1F", name: "1", width: 3, height: 3,
+    map: [[0, 0, 0], [0, 90, 0], [0, 0, 202]],
+    events: {}, afterBattle: { "2,2": [{ type: "win", reason: "" }] }, changeFloor: {}
+};"""
+                },
+            )
+            tower = load_h5mota(root)
+            self.assertIn(((1, 0, 1), (1, 1, 1)), tower.blocked_moves)
+            self.assertNotIn(((1, 2, 1), (1, 1, 1)), tower.blocked_moves)
+
+        # H2-3a: autoEvent openDoor with needKey=true must be rejected
+        with tempfile.TemporaryDirectory() as td:
+            root = write_proj(
+                Path(td),
+                floors={
+                    "F1": """main.floors.F1 = {
+    floorId: "F1", title: "1F", name: "1", width: 4, height: 1,
+    map: [[0, 201, 85, 202]], events: {},
+    afterBattle: { "1,0": [{ type: "setValue", name: "flag:s1", operator: "+=", value: "1" }], "3,0": [{ type: "win", reason: "" }] },
+    autoEvent: { "2,0": { "0": { condition: "flag:s1==1", currentFloor: true, priority: 0, delayExecute: false, multiExecute: false, data: [{ type: "openDoor", loc: [2, 0], needKey: true }] } } },
+    changeFloor: {}
+};"""
+                },
+            )
+            self.assertEqual(screen_h5mota_project(root)["tier"], "S2_gimmick_or_unsupported")
+            with self.assertRaises(UnsupportedTowerError):
+                load_h5mota(root)
+
+        # H2-3b: autoEvent with currentFloor=true on F2 opening a door on F1 must be rejected
+        with tempfile.TemporaryDirectory() as td:
+            root = write_proj(
+                Path(td),
+                floor_ids=("F1", "F2"),
+                floors={
+                    "F1": """main.floors.F1 = {
+    floorId: "F1", title: "1F", name: "1", width: 4, height: 1,
+    map: [[0, 201, 85, 202]], events: {},
+    afterBattle: { "1,0": [{ type: "setValue", name: "flag:s1", operator: "+=", value: "1" }], "3,0": [{ type: "win", reason: "" }] },
+    changeFloor: {}
+};""",
+                    "F2": """main.floors.F2 = {
+    floorId: "F2", title: "2F", name: "2", width: 2, height: 1,
+    map: [[0, 0]], events: {},
+    autoEvent: { "0,0": { "0": { condition: "flag:s1==1", currentFloor: true, priority: 0, delayExecute: false, multiExecute: false, data: [{ type: "openDoor", loc: [2, 0], floorId: "F1" }] } } },
+    changeFloor: {}
+};""",
+                },
+            )
+            self.assertEqual(screen_h5mota_project(root)["tier"], "S2_gimmick_or_unsupported")
+            with self.assertRaises(UnsupportedTowerError):
+                load_h5mota(root)
+
+
 
 
 

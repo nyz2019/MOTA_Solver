@@ -177,6 +177,8 @@ _FORBIDDEN_UI_PLUGIN_IDENTS = frozenset({
     "getEnemyInfo", "checkBlock", "changeFloor", "moveHero", "insertAction",
     "events", "maps", "blocks", "items", "lose", "win", "gameOver", "plugin",
     "random", "rand", "rand2", "main",
+    "status", "material", "openDoor", "removeBlock", "setBlock", "control",
+    "showBlock", "hideBlock",
 })
 _REGEX_PREFIX_CHARS = frozenset("=([,:;!&|?{+-*~^%")
 _REGEX_PREFIX_WORDS = frozenset({"return", "typeof", "void", "in", "of", "case", "throw"})
@@ -274,11 +276,16 @@ def _scan_js_block(source, open_brace_idx):
     return None, None
 
 
-def _is_pure_ui_hook_body(stripped_code, allowed_core_props):
+def _is_pure_ui_hook_body(stripped_code, allowed_core_props, *, allow_mutation=True):
     """Verify a stripped JS callback body touches only allowed pure-UI core properties."""
     if not stripped_code:
         return False
     if re.search(r"\b(?:core|this)\s*\[", stripped_code):
+        return False
+    # Reject bare `core` references (e.g. `var c = core;`) not immediately followed by property access.
+    if re.search(r"\bcore\b(?!\s*\.)", stripped_code):
+        return False
+    if not allow_mutation and re.search(r"(?<![=!<>])=(?!=)|\+\+|--", stripped_code):
         return False
     for ident in re.findall(r"[A-Za-z_$][\w$]*", stripped_code):
         if ident in _FORBIDDEN_UI_PLUGIN_IDENTS:
@@ -494,12 +501,13 @@ class _LiteralParser:
                 end_idx, stripped = _scan_js_block(self.source, self.current.start())
                 if end_idx is None:
                     return False
+                is_status_hook = lhs == ("core", "utils", "setStatusBarInnerHTML")
                 allowed_core = (
                     frozenset({"statusBar", "formatBigNumber", "strlen", "utils"})
-                    if lhs == ("core", "utils", "setStatusBarInnerHTML")
+                    if is_status_hook
                     else frozenset()
                 )
-                if not _is_pure_ui_hook_body(stripped, allowed_core):
+                if not _is_pure_ui_hook_body(stripped, allowed_core, allow_mutation=is_status_hook):
                     return False
                 self.seek(end_idx)
                 self.accept(";")
@@ -1935,7 +1943,7 @@ class _Project:
         direct_in = (
             self.cannot_in_direct
             if self.cannot_in_direct is not None
-            else (self.is_legacy_v26 or bool(set(out_dirs) & set(in_dirs)))
+            else self.is_legacy_v26
         )
         for d in in_dirs:
             if direct_in:
@@ -2051,6 +2059,8 @@ class _Project:
                     p_acts[0], floor_num, f"{where} autoEvent ({ax},{ay})", default_at=(floor_num, ax, ay)
                 )
                 if gate_pos is None:
+                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
+                if page.get("currentFloor") and gate_pos[0] != floor_num:
                     _reject("dynamic_event", where, "directional movement, auto, or parallel events")
                 self.pending_auto_gates.append((m.group(1), int(m.group(2)), gate_pos))
 
@@ -2403,7 +2413,7 @@ class _Project:
         self.events[at] = EventIR(len(self.events) + 1, at, kind, value, str(name), str(name))
 
     def _parse_open_door_action(self, act, floor_num, where, *, default_at=None):
-        if act.get("type") != "openDoor":
+        if act.get("type") != "openDoor" or act.get("needKey"):
             return None
         if act.get("loc") is None and act.get("floorId") is None and default_at is not None:
             return default_at
