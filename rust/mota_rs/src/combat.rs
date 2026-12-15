@@ -4,9 +4,9 @@ use crate::model::{
     ShopPricing, StateCore, TowerCore,
 };
 
-/// Compute battle HP loss matching `mota/ir.py:StaticTowerIR.battle_loss` bit-for-bit.
+/// Compute exact battle HP loss in `i128` matching `mota/ir.py:StaticTowerIR.battle_loss`.
 #[inline]
-pub fn battle_loss_enemy(
+pub fn battle_loss_enemy_i128(
     enemy: &EnemyData,
     attack: i64,
     defense: i64,
@@ -14,7 +14,7 @@ pub fn battle_loss_enemy(
     use_ward: bool,
     difficulty: Difficulty,
     hero_hp: i64,
-) -> Option<i64> {
+) -> Option<i128> {
     let mut eff_ward: i128 = if use_ward { ward as i128 } else { 0 };
     let mut strike = attack as i128 - enemy.defense as i128;
     if strike <= 0 {
@@ -61,7 +61,7 @@ pub fn battle_loss_enemy(
 
     let retaliation = (enemy.attack as i128 + counter_atk - def_eff).max(0);
     let eff_hp = if enemy.vampire_add {
-        enemy.hp as i128 + vamp_dmg
+        (enemy.hp as i128).saturating_add(vamp_dmg)
     } else {
         enemy.hp as i128
     };
@@ -73,9 +73,21 @@ pub fn battle_loss_enemy(
     } else {
         hits_taken + 1
     };
-    let extra_dmg =
-        break_dmg + purge_dmg + vamp_dmg + if counter_flat != 0 { counter_flat * counter_turns } else { 0 };
-    let mut loss = (hits_taken * (enemy.hits as i128) * retaliation + extra_dmg - eff_ward).max(0) + fixed_dmg;
+    let extra_dmg = break_dmg
+        .saturating_add(purge_dmg)
+        .saturating_add(vamp_dmg)
+        .saturating_add(if counter_flat != 0 {
+            counter_flat.saturating_mul(counter_turns)
+        } else {
+            0
+        });
+    let combat_dmg = hits_taken
+        .saturating_mul(enemy.hits as i128)
+        .saturating_mul(retaliation)
+        .saturating_add(extra_dmg)
+        .saturating_sub(eff_ward)
+        .max(0);
+    let mut loss = combat_dmg.saturating_add(fixed_dmg);
 
     if difficulty == Difficulty::Normal {
         loss = ((loss as f64) * 0.96) as i128;
@@ -83,15 +95,30 @@ pub fn battle_loss_enemy(
         loss = ((loss as f64) * 0.90) as i128;
     }
 
-    Some(loss.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
+    Some(loss)
+}
+
+/// Compute battle HP loss clamped to `i64` for internal Rust search/heuristics.
+#[inline]
+pub fn battle_loss_enemy(
+    enemy: &EnemyData,
+    attack: i64,
+    defense: i64,
+    ward: i64,
+    use_ward: bool,
+    difficulty: Difficulty,
+    hero_hp: i64,
+) -> Option<i64> {
+    battle_loss_enemy_i128(enemy, attack, defense, ward, use_ward, difficulty, hero_hp)
+        .map(|loss| loss.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
 }
 
 impl ShopData {
     #[inline]
-    pub fn price(&self, option_idx: usize, shop_counts: &ShopCountArray) -> i64 {
+    pub fn price_i128(&self, option_idx: usize, shop_counts: &ShopCountArray) -> i128 {
         let opt = &self.options[option_idx];
         if let Some(c) = opt.cost {
-            return c;
+            return c as i128;
         }
         let k: i128 = if self.counter_id >= 0 {
             shop_counts.get(self.counter_id as usize) as i128
@@ -101,15 +128,26 @@ impl ShopData {
         match self.pricing {
             ShopPricing::Fixed => 0,
             ShopPricing::Linear(base, step) => {
-                (base as i128 + (step as i128) * k) as i64
+                (base as i128).saturating_add((step as i128).saturating_mul(k))
             }
             ShopPricing::Quadratic(base, step) => {
-                (base as i128 + ((step as i128) * k * (k + 1)).div_euclid(2)) as i64
+                let tri = (step as i128)
+                    .saturating_mul(k)
+                    .saturating_mul(k.saturating_add(1))
+                    .div_euclid(2);
+                (base as i128).saturating_add(tri)
             }
             ShopPricing::Square(base) => {
-                ((base as i128) * (k + 1) * (k + 1)) as i64
+                let kp1 = k.saturating_add(1);
+                (base as i128).saturating_mul(kp1).saturating_mul(kp1)
             }
         }
+    }
+
+    #[inline]
+    pub fn price(&self, option_idx: usize, shop_counts: &ShopCountArray) -> i64 {
+        self.price_i128(option_idx, shop_counts)
+            .clamp(i64::MIN as i128, i64::MAX as i128) as i64
     }
 }
 
@@ -172,7 +210,7 @@ impl<B: BitSet> TowerCore<B> {
                     return None;
                 }
                 let enemy = self.effective_enemy(index, &state.done)?;
-                let loss = battle_loss_enemy(
+                let loss = battle_loss_enemy_i128(
                     enemy,
                     attack,
                     defense,
@@ -181,12 +219,12 @@ impl<B: BitSet> TowerCore<B> {
                     self.difficulty,
                     hp,
                 )?;
-                if loss >= hp {
+                if loss >= hp as i128 {
                     return None;
                 }
-                hp -= loss;
-                xp += enemy.xp;
-                gold += enemy.gold;
+                hp = (hp as i128 - loss).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+                xp = xp.saturating_add(enemy.xp);
+                gold = gold.saturating_add(enemy.gold);
 
                 if !self.growth.is_empty() {
                     let n_growth = self.growth.len() as u32;
@@ -195,11 +233,11 @@ impl<B: BitSet> TowerCore<B> {
                         if xp < threshold {
                             break;
                         }
-                        xp -= threshold;
+                        xp = xp.saturating_sub(threshold);
                         rank += 1;
-                        attack += a;
-                        defense += d;
-                        ward += m;
+                        attack = attack.saturating_add(a);
+                        defense = defense.saturating_add(d);
+                        ward = ward.saturating_add(m);
                     }
                 }
 
@@ -211,27 +249,27 @@ impl<B: BitSet> TowerCore<B> {
                 }
             }
             EventKindData::Stat { da, dd, dw } => {
-                attack += *da;
-                defense += *dd;
-                ward += *dw;
+                attack = attack.saturating_add(*da);
+                defense = defense.saturating_add(*dd);
+                ward = ward.saturating_add(*dw);
             }
             EventKindData::Hp(delta) => {
-                hp += *delta;
+                hp = hp.saturating_add(*delta);
             }
             EventKindData::Gold(delta) => {
-                gold += *delta;
+                gold = gold.saturating_add(*delta);
             }
             EventKindData::Lp(delta) => {
                 if state.done.test(index) {
                     return None;
                 }
-                lp += *delta;
+                lp = lp.saturating_add(*delta);
             }
             EventKindData::Toll(cost) => {
                 if state.done.test(index) || gold < *cost {
                     return None;
                 }
-                gold -= *cost;
+                gold = gold.saturating_sub(*cost);
             }
             EventKindData::Key(pairs) => {
                 for &(c_idx, qty) in pairs.iter() {
@@ -258,9 +296,9 @@ impl<B: BitSet> TowerCore<B> {
                     && eff_ew >= eff_cw
                     && (*ea > ca || *ed > cd || eff_ew > eff_cw)
                 {
-                    attack += *ea - ca;
-                    defense += *ed - cd;
-                    ward += eff_ew - eff_cw;
+                    attack = attack.saturating_add(ea.saturating_sub(ca));
+                    defense = defense.saturating_add(ed.saturating_sub(cd));
+                    ward = ward.saturating_add(eff_ew.saturating_sub(eff_cw));
                     eq_slice[sidx] = (*ea, *ed, eff_ew);
                 }
             }
@@ -274,14 +312,21 @@ impl<B: BitSet> TowerCore<B> {
                 ward_n,
                 ward_d,
             } => {
-                hp = ((hp as i128) * (*hp_n as i128)).div_euclid(*hp_d as i128) as i64;
-                if hp <= 0 {
+                let hp_scaled = ((hp as i128).saturating_mul(*hp_n as i128)).div_euclid(*hp_d as i128);
+                if hp_scaled <= 0 {
                     return None;
                 }
-                attack = ((attack as i128) * (*atk_n as i128)).div_euclid(*atk_d as i128) as i64;
-                defense = ((defense as i128) * (*def_n as i128)).div_euclid(*def_d as i128) as i64;
+                hp = hp_scaled.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+                attack = ((attack as i128).saturating_mul(*atk_n as i128))
+                    .div_euclid(*atk_d as i128)
+                    .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+                defense = ((defense as i128).saturating_mul(*def_n as i128))
+                    .div_euclid(*def_d as i128)
+                    .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
                 if self.use_ward {
-                    ward = ((ward as i128) * (*ward_n as i128)).div_euclid(*ward_d as i128) as i64;
+                    ward = ((ward as i128).saturating_mul(*ward_n as i128))
+                        .div_euclid(*ward_d as i128)
+                        .clamp(i64::MIN as i128, i64::MAX as i128) as i64;
                 }
             }
             EventKindData::Trade {
@@ -298,33 +343,33 @@ impl<B: BitSet> TowerCore<B> {
                         if gold < *cost {
                             return None;
                         }
-                        gold -= *cost;
+                        gold = gold.saturating_sub(*cost);
                     }
                     ShopCurrency::Xp => {
                         if xp < *cost {
                             return None;
                         }
-                        xp -= *cost;
+                        xp = xp.saturating_sub(*cost);
                     }
                     ShopCurrency::Lp => {
                         if lp < *cost {
                             return None;
                         }
-                        lp -= *cost;
+                        lp = lp.saturating_sub(*cost);
                     }
                 }
-                hp += *dh;
+                hp = hp.saturating_add(*dh);
                 if hp <= 0 {
                     return None;
                 }
-                attack += *da;
-                defense += *dd;
+                attack = attack.saturating_add(*da);
+                defense = defense.saturating_add(*dd);
                 if self.use_ward {
-                    ward += *dw;
+                    ward = ward.saturating_add(*dw);
                 }
                 for &(c_idx, qty) in kdeltas.iter() {
                     let ci = c_idx as usize;
-                    if keys.get(ci) + qty < 0 {
+                    if (keys.get(ci) as i64) + (qty as i64) < 0 {
                         return None;
                     }
                     keys.add_at(ci, qty);
@@ -368,7 +413,7 @@ impl<B: BitSet> TowerCore<B> {
             }
         }
         let opt = &shop.options[option_idx];
-        let cost = shop.price(option_idx, &state.shop_counts);
+        let cost = shop.price_i128(option_idx, &state.shop_counts);
 
         let mut gold = state.gold;
         let mut xp = state.xp;
@@ -376,26 +421,26 @@ impl<B: BitSet> TowerCore<B> {
 
         match shop.currency {
             ShopCurrency::Gold => {
-                if gold < cost {
+                if (gold as i128) < cost {
                     return None;
                 }
-                gold -= cost;
+                gold = ((gold as i128) - cost).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
             }
             ShopCurrency::Xp => {
-                if xp < cost {
+                if (xp as i128) < cost {
                     return None;
                 }
-                xp -= cost;
+                xp = ((xp as i128) - cost).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
             }
             ShopCurrency::Lp => {
-                if lp < cost {
+                if (lp as i128) < cost {
                     return None;
                 }
-                lp -= cost;
+                lp = ((lp as i128) - cost).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
             }
         }
 
-        let new_hp = state.hp + opt.hp;
+        let new_hp = state.hp.saturating_add(opt.hp);
         if new_hp <= 0 {
             return None;
         }
@@ -404,7 +449,7 @@ impl<B: BitSet> TowerCore<B> {
         if !opt.keys.is_empty() {
             for &(c_idx, qty) in opt.keys.iter() {
                 let ci = c_idx as usize;
-                if keys.get(ci) + qty < 0 {
+                if (keys.get(ci) as i64) + (qty as i64) < 0 {
                     return None;
                 }
                 keys.add_at(ci, qty);
@@ -416,12 +461,12 @@ impl<B: BitSet> TowerCore<B> {
             shop_counts.inc(shop.counter_id as usize, self.num_counters);
         }
 
-        let new_ward = state.ward + if self.use_ward { opt.ward } else { 0 };
+        let new_ward = state.ward.saturating_add(if self.use_ward { opt.ward } else { 0 });
 
         Some(StateCore {
             hp: new_hp,
-            attack: state.attack + opt.attack,
-            defense: state.defense + opt.defense,
+            attack: state.attack.saturating_add(opt.attack),
+            defense: state.defense.saturating_add(opt.defense),
             ward: new_ward,
             xp,
             gold,

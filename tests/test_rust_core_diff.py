@@ -1732,6 +1732,170 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertIsNotNone(rs_ok)
         self.assertStateBitExact(py_ok, rs_ok, "h3_7_both_switches")
 
+    def test_audit_h8_bigint_overflow_and_fallback(self):
+        """H8-1..H8-5: Big-int overflow, i32 key overflow, shop price truncation, and battle_loss parity."""
+        from mota.rust_core import battle_loss_direct, tower_fits_rust_int_bounds
+        from mota.static_solver import solve_tower
+
+        def _make_linear(
+            init_hp=1000,
+            init_atk=100,
+            init_def=100,
+            init_gold=0,
+            init_keys=(0, 0, 0, 0),
+            events=(),
+            shops=(),
+            difficulty="hard",
+        ):
+            n = len(events) + 2
+            cells = {(0, 0, x) for x in range(n)}
+            ev_list = []
+            for idx, (kind, val) in enumerate(events):
+                ev_list.append(EventIR(idx, (0, 0, idx + 1), kind, val, f"{kind}_{idx}"))
+            ev_list.append(EventIR(len(ev_list), (0, 0, n - 1), "goal", 0, "Goal"))
+            sc = tuple(0 for s in shops if s.counter_id >= 0)
+            init = IRState(
+                at=(0, 0, 0),
+                hp=init_hp,
+                attack=init_atk,
+                defense=init_def,
+                ward=0,
+                xp=0,
+                rank=0,
+                keys=init_keys,
+                done=0,
+                gold=init_gold,
+                shop_counts=sc,
+            )
+            return StaticTowerIR(
+                name="h8_test",
+                cells=cells,
+                portals={},
+                events=ev_list,
+                initial=init,
+                boss_at=(0, 0, n - 1),
+                exit_at=(0, 0, n - 1),
+                shops=tuple(shops),
+                objective="reach_goal",
+                difficulty=difficulty,
+            )
+
+        # H8-1: > i64::MAX initial HP & HP event cleanly falls back to Python without OverflowError.
+        t1 = _make_linear(
+            init_hp=10**19,
+            init_atk=1000,
+            init_def=1000,
+            events=[("hp", 10**19), ("monster", (1000, 2000, 500, 0, 0, False, 1, 0, 0))],
+        )
+        an1 = TowerAnalysis(t1)
+        self.assertFalse(tower_fits_rust_int_bounds(t1, an1))
+        sol1, _ = solve_tower(t1, width=32, seconds=1.0)
+        self.assertIsNotNone(sol1)
+        self.assertEqual(sol1.state.hp, 2 * 10**19 - 1000)
+
+        # H8-2: Inputs < i64::MAX whose cumulative sum/scale/gold exceeds i64::MAX fall back cleanly.
+        half = 6 * 10**18
+        big_dmg_mob = (200, 10**18 + 100, 0, 0, 0, False, 1, 0, 0)  # atk=100,def=100 => 1e18 loss
+        t2a = _make_linear(init_hp=half, events=[("hp", half), ("monster", big_dmg_mob)])
+        self.assertFalse(tower_fits_rust_int_bounds(t2a, TowerAnalysis(t2a)))
+        sol2a, _ = solve_tower(t2a, width=32, seconds=1.0)
+        self.assertIsNotNone(sol2a)
+        self.assertEqual(sol2a.state.hp, 11 * 10**18)
+
+        t2b = _make_linear(
+            init_hp=half,
+            events=[("scale", (2, 1, 1, 1, 1, 1, 1, 1)), ("monster", big_dmg_mob)],
+        )
+        self.assertFalse(tower_fits_rust_int_bounds(t2b, TowerAnalysis(t2b)))
+        sol2b, _ = solve_tower(t2b, width=32, seconds=1.0)
+        self.assertIsNotNone(sol2b)
+        self.assertEqual(sol2b.state.hp, 11 * 10**18)
+
+        sh2c = ShopIR(
+            0,
+            (0, 1, 0),
+            "BigShop",
+            "gold",
+            ("fixed", 0, 0),
+            -1,
+            (ShopOption("Atk+100", 8 * 10**18, attack=100),),
+            remote=True,
+        )
+        t2c = _make_linear(
+            init_hp=1000,
+            init_atk=10,
+            init_def=100,
+            init_gold=half,
+            events=[("gold", half), ("monster", (100, 100, 50, 0, 0, False, 1, 0, 0))],
+            shops=(sh2c,),
+        )
+        self.assertFalse(tower_fits_rust_int_bounds(t2c, TowerAnalysis(t2c)))
+        sol2c, _ = solve_tower(t2c, width=32, seconds=1.0)
+        self.assertIsNotNone(sol2c)
+        self.assertEqual(sol2c.state.hp, 1000)
+
+        # H8-3: ShopData::price i128->i64 overflow must not wrap negative and allow illegal buys.
+        sh3 = ShopIR(
+            0,
+            (0, 1, 0),
+            "SquareShop",
+            "gold",
+            ("square", 3 * 10**18, 0),
+            0,
+            (ShopOption("Atk+50", None, attack=50),),
+            remote=True,
+        )
+        t3 = _make_linear(
+            init_hp=100,
+            init_atk=10,
+            init_def=0,
+            init_gold=4 * 10**18,
+            events=[("monster", (50, 10, 50, 0, 0, False, 1, 0, 0))],
+            shops=(sh3,),
+        )
+        an3 = TowerAnalysis(t3)
+        b3 = RustTowerBridge.from_analysis(t3, an3)
+        st_after_1 = b3.resolve_shop(t3.initial, 0, 0, (0, 0, 0))
+        self.assertIsNotNone(st_after_1)
+        # Second purchase costs 1.2e19 > i64::MAX; must be rejected (None), not wrapped negative.
+        self.assertIsNone(b3.resolve_shop(st_after_1, 0, 0, (0, 0, 0)))
+        sol3, _ = solve_tower(t3, width=32, seconds=1.0)
+        self.assertIsNotNone(sol3)
+        # Only 1 legal purchase (atk 10->60, 4 hits * 10 = 40 dmg => 60 HP); illegal 2nd buy would give 100 HP.
+        self.assertEqual(sol3.state.hp, 60)
+
+        # H8-4: KeyArray i32 overflow (2^31 - 1 + 1 and init 2^31) falls back cleanly to Python.
+        t4a = _make_linear(init_keys=(2**31 - 1, 0, 0, 0), events=[("key", 0), ("door", 0)])
+        self.assertFalse(tower_fits_rust_int_bounds(t4a, TowerAnalysis(t4a)))
+        sol4a, _ = solve_tower(t4a, width=32, seconds=1.0)
+        self.assertIsNotNone(sol4a)
+        self.assertEqual(sol4a.state.hp, 1000)
+
+        t4b = _make_linear(init_keys=(2**31, 0, 0, 0), events=[("door", 0)])
+        self.assertFalse(tower_fits_rust_int_bounds(t4b, TowerAnalysis(t4b)))
+        sol4b, _ = solve_tower(t4b, width=32, seconds=1.0)
+        self.assertIsNotNone(sol4b)
+        self.assertEqual(sol4b.state.hp, 1000)
+
+        # H8-5: battle_loss_direct returns exact > i64::MAX loss; in-tower > i64::MAX loss does not crash.
+        enemy_huge = (2 * 10**18, 100, 0, 0, 0, False, 1, 0, 0)
+        py_loss = _make_linear().battle_loss(enemy_huge, 1, 0, 0)
+        rs_loss = battle_loss_direct(enemy_huge, 1, 0, 0, True, "hard")
+        self.assertEqual(rs_loss, py_loss)
+        self.assertGreater(rs_loss, (1 << 63) - 1)
+
+        enemy_wrap = (10**18, 100, 0, 0, 0, False, 1, 0, 0)
+        t5 = _make_linear(init_hp=100, init_atk=10, init_def=0, events=[("monster", enemy_wrap)])
+        an5 = TowerAnalysis(t5)
+        b5 = RustTowerBridge.from_analysis(t5, an5)
+        self.assertIsNone(b5.resolve(t5.initial, 0, (0, 0, 0)))
+        sol5, _ = solve_tower(t5, width=32, seconds=1.0)
+        self.assertIsNone(sol5)
+
+        # Positive control: standard towers still fit Rust bounds and use Rust acceleration.
+        t_ok = _make_linear(init_hp=1000, events=[("hp", 500), ("key", 0), ("door", 0)])
+        self.assertTrue(tower_fits_rust_int_bounds(t_ok, TowerAnalysis(t_ok)))
+
 
 if __name__ == "__main__":
     unittest.main()

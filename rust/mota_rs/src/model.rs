@@ -141,8 +141,8 @@ impl KeyArray {
     #[inline]
     pub fn add_at(&mut self, idx: usize, delta: i32) {
         match self {
-            KeyArray::Inline(arr) => arr[idx] += delta,
-            KeyArray::Heap(slice) => slice[idx] += delta,
+            KeyArray::Inline(arr) => arr[idx] = arr[idx].saturating_add(delta),
+            KeyArray::Heap(slice) => slice[idx] = slice[idx].saturating_add(delta),
         }
     }
 

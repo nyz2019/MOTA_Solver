@@ -1402,9 +1402,9 @@ mod py_bridge {
         use_ward: bool,
         difficulty_code: u8,
         hero_hp: i64,
-    ) -> Option<i64> {
+    ) -> Option<i128> {
         let ed = enemy_from_tuple(enemy);
-        combat::battle_loss_enemy(
+        combat::battle_loss_enemy_i128(
             &ed,
             attack,
             defense,
@@ -1529,6 +1529,27 @@ mod tests {
         assert_eq!(sh.price(0, &sc), 40);
         sc.inc(0, 1);
         assert_eq!(sh.price(0, &sc), 80);
+
+        // H8-3: Square shop pricing overflow must clamp to i64::MAX instead of wrapping negative.
+        let sh_big = ShopData {
+            currency: ShopCurrency::Gold,
+            pricing: ShopPricing::Square(3_000_000_000_000_000_000),
+            counter_id: 0,
+            remote: false,
+            options: Box::new([ShopOptionData {
+                cost: None,
+                hp: 100,
+                attack: 0,
+                defense: 0,
+                ward: 0,
+                keys: Box::new([]),
+            }]),
+        };
+        let mut sc_big = ShopCountArray::from_slice(&[0], 1);
+        assert_eq!(sh_big.price_i128(0, &sc_big), 3_000_000_000_000_000_000i128);
+        sc_big.inc(0, 1);
+        assert_eq!(sh_big.price_i128(0, &sc_big), 12_000_000_000_000_000_000i128);
+        assert_eq!(sh_big.price(0, &sc_big), i64::MAX);
     }
 
     #[test]

@@ -18,7 +18,7 @@ from .lightq_necropolis import Necropolis, load_entry
 from .lightq_sample import DATA, Node, verify_records
 from .paths import REPLAY_DIR
 from .rgss import load, string
-from .rust_core import HAS_RUST_CORE, RustTowerBridge
+from .rust_core import HAS_RUST_CORE, RustTowerBridge, tower_fits_rust_int_bounds
 
 
 def _tower_battle_loss(tower, enemy, attack, defense, ward, hero_hp=0, hatred=0):
@@ -7407,6 +7407,7 @@ def bucketed_beam_search(
 
     heur_spec = getattr(priority_fn, "_rust_heur_spec", None)
     s2_spatial = bool(getattr(tower, "uses_s2_spatial", False))
+    hp_bound_gt = getattr(accept_fn, "_rust_hp_bound_gt", None) if accept_fn is not None else None
     if (
         HAS_RUST_CORE
         and not s2_spatial
@@ -7415,6 +7416,12 @@ def bucketed_beam_search(
         and hasattr(tower, "parts")
         and hasattr(analysis, "_collect_skip_mask")
         and (accept_fn is None or hasattr(accept_fn, "_rust_hp_bound_gt"))
+        and tower_fits_rust_int_bounds(
+            tower,
+            analysis,
+            start_node=start_node,
+            hp_bound_gt=hp_bound_gt,
+        )
     ):
         bridge = getattr(analysis, "_rust_bridge", None)
         if bridge is None:
@@ -7426,7 +7433,6 @@ def bucketed_beam_search(
             else 0
         )
         root_in = start_node if start_node is not None else Node(tower.initial)
-        hp_bound_gt = getattr(accept_fn, "_rust_hp_bound_gt", None) if accept_fn is not None else None
         return bridge.bucketed_beam_search(
             width,
             door_mask,

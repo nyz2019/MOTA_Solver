@@ -9,6 +9,304 @@ _DIFF_MAP = {"hard": 0, "normal": 1, "easy": 2}
 _CURRENCY_MAP = {"gold": 0, "xp": 1, "lp": 2}
 _PRICING_MAP = {"fixed": 0, "linear": 1, "quadratic": 2, "square": 3}
 
+_I64_MIN = -(1 << 63)
+_I64_MAX = (1 << 63) - 1
+_I32_MIN = -(1 << 31)
+_I32_MAX = (1 << 31) - 1
+_U32_MAX = (1 << 32) - 1
+
+
+def _fits_i64(val) -> bool:
+    return _I64_MIN <= int(val) <= _I64_MAX
+
+
+def _fits_i32(val) -> bool:
+    return _I32_MIN <= int(val) <= _I32_MAX
+
+
+def _clamp_i64(val) -> int:
+    iv = int(val)
+    if iv > _I64_MAX:
+        return _I64_MAX
+    if iv < _I64_MIN:
+        return _I64_MIN
+    return iv
+
+
+def _state_fits_rust_int_bounds(state) -> bool:
+    if not (
+        _fits_i64(state.hp)
+        and _fits_i64(state.attack)
+        and _fits_i64(state.defense)
+        and _fits_i64(state.ward)
+        and _fits_i64(state.xp)
+        and _fits_i64(getattr(state, "gold", 0))
+        and _fits_i64(getattr(state, "lp", 0))
+    ):
+        return False
+    for k in state.keys:
+        if not _fits_i32(k):
+            return False
+    for c in getattr(state, "shop_counts", ()):
+        if not (0 <= int(c) <= _U32_MAX):
+            return False
+    for eq in getattr(state, "equips", ()):
+        if not (_fits_i64(eq[0]) and _fits_i64(eq[1]) and _fits_i64(eq[2])):
+            return False
+    return True
+
+
+def _enemy_fits_i64(enemy) -> bool:
+    if len(enemy) >= 8:
+        hp, atk, df, xp, first, _magic, hits, solid_gap = enemy[:8]
+        gold = enemy[8] if len(enemy) > 8 else 0
+        extra = enemy[9] if len(enemy) > 9 else None
+    else:
+        hp, atk, df, xp, first, _magic, hits = enemy
+        solid_gap = 0
+        gold = 0
+        extra = None
+    if not (
+        _fits_i64(hp)
+        and _fits_i64(atk)
+        and _fits_i64(df)
+        and _fits_i64(xp)
+        and _fits_i64(first)
+        and _fits_i64(hits)
+        and _fits_i64(solid_gap)
+        and _fits_i64(gold)
+    ):
+        return False
+    if extra and len(extra) >= 5 and not _fits_i64(extra[4]):
+        return False
+    return True
+
+
+def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
+    init = tower.initial
+    if not _state_fits_rust_int_bounds(init):
+        return False
+
+    max_hp = max(0, int(init.hp))
+    max_atk = max(0, int(init.attack))
+    max_def = max(0, int(init.defense))
+    max_ward = max(0, int(init.ward))
+    max_xp = max(0, int(init.xp))
+    max_gold = max(0, int(getattr(init, "gold", 0)))
+    max_lp = max(0, int(getattr(init, "lp", 0)))
+    max_keys = [max(0, int(k)) for k in init.keys]
+    scale_factors = []
+
+    for e in tower.events:
+        k = e.kind
+        v = e.value
+        if k == "monster":
+            if not _enemy_fits_i64(v):
+                return False
+            ex_xp = int(v[3])
+            ex_gold = int(v[8]) if len(v) > 8 else 0
+            if ex_xp > 0:
+                max_xp += ex_xp
+            if ex_gold > 0:
+                max_gold += ex_gold
+        elif k == "stat":
+            pairs = (v,) if (type(v[0]) is int or isinstance(v[0], int)) else v
+            da = dd = dw = 0
+            for stat_id, gain in pairs:
+                ig = int(gain)
+                if not _fits_i64(ig):
+                    return False
+                if stat_id == 2:
+                    da += ig
+                elif stat_id == 3:
+                    dd += ig
+                elif stat_id == 5:
+                    dw += ig
+            if not (_fits_i64(da) and _fits_i64(dd) and _fits_i64(dw)):
+                return False
+            if da > 0:
+                max_atk += da
+            if dd > 0:
+                max_def += dd
+            if dw > 0:
+                max_ward += dw
+        elif k == "hp":
+            iv = int(v)
+            if not _fits_i64(iv):
+                return False
+            if iv > 0:
+                max_hp += iv
+        elif k == "gold":
+            iv = int(v)
+            if not _fits_i64(iv):
+                return False
+            if iv > 0:
+                max_gold += iv
+        elif k == "lp":
+            iv = int(v)
+            if not _fits_i64(iv):
+                return False
+            if iv > 0:
+                max_lp += iv
+        elif k == "toll":
+            if not _fits_i64(v):
+                return False
+        elif k == "key":
+            for c, q in _key_pairs(v):
+                ci, qi = int(c), int(q)
+                if not _fits_i32(qi):
+                    return False
+                if 0 <= ci < len(max_keys) and qi > 0:
+                    max_keys[ci] += qi
+        elif k == "equip":
+            _slot, ea, ed, ew = v
+            if not (_fits_i64(ea) and _fits_i64(ed) and _fits_i64(ew)):
+                return False
+            if ea > 0:
+                max_atk += int(ea)
+            if ed > 0:
+                max_def += int(ed)
+            if ew > 0:
+                max_ward += int(ew)
+        elif k == "scale":
+            if any(not _fits_i64(x) for x in v):
+                return False
+            scale_factors.append(tuple(int(x) for x in v))
+        elif k == "trade":
+            _cur_s, cost, dh, da, dd, dw, kd = v
+            if not (
+                _fits_i64(cost)
+                and _fits_i64(dh)
+                and _fits_i64(da)
+                and _fits_i64(dd)
+                and _fits_i64(dw)
+            ):
+                return False
+            if dh > 0:
+                max_hp += int(dh)
+            if da > 0:
+                max_atk += int(da)
+            if dd > 0:
+                max_def += int(dd)
+            if dw > 0:
+                max_ward += int(dw)
+            if kd:
+                for c, q in _key_pairs(kd):
+                    ci, qi = int(c), int(q)
+                    if not _fits_i32(qi):
+                        return False
+                    if 0 <= ci < len(max_keys) and qi > 0:
+                        max_keys[ci] += qi
+
+    for t, a, d, m in getattr(tower, "growth", ()):
+        if not (_fits_i64(t) and _fits_i64(a) and _fits_i64(d) and _fits_i64(m)):
+            return False
+        if a > 0:
+            max_atk += int(a)
+        if d > 0:
+            max_def += int(d)
+        if m > 0:
+            max_ward += int(m)
+
+    for _target_idx, muts in getattr(tower, "enemy_mutations", {}).items():
+        mut_max_xp = 0
+        mut_max_gold = 0
+        for _trig_bit, val in muts:
+            if not _enemy_fits_i64(val):
+                return False
+            mut_max_xp = max(mut_max_xp, int(val[3]))
+            mut_max_gold = max(mut_max_gold, int(val[8]) if len(val) > 8 else 0)
+        max_xp += mut_max_xp
+        max_gold += mut_max_gold
+
+    init_sc = tuple(getattr(init, "shop_counts", ()))
+    for sh in getattr(tower, "shops", ()):
+        p1 = int(sh.pricing[1]) if len(sh.pricing) > 1 else 0
+        p2 = int(sh.pricing[2]) if len(sh.pricing) > 2 else 0
+        if not (_fits_i64(p1) and _fits_i64(p2)):
+            return False
+        cur_budget = (
+            max_gold if sh.currency == "gold" else (max_xp if sh.currency == "xp" else max_lp)
+        )
+        for oi, opt in enumerate(sh.options):
+            if opt.cost is not None and not _fits_i64(opt.cost):
+                return False
+            if not (
+                _fits_i64(opt.hp)
+                and _fits_i64(opt.attack)
+                and _fits_i64(opt.defense)
+                and _fits_i64(opt.ward)
+            ):
+                return False
+            base_cost = sh.price(oi, init_sc)
+            max_buys = (cur_budget // base_cost) if (base_cost > 0 and cur_budget > 0) else 0
+            if max_buys > 0:
+                if opt.hp > 0:
+                    max_hp += max_buys * int(opt.hp)
+                if opt.attack > 0:
+                    max_atk += max_buys * int(opt.attack)
+                if opt.defense > 0:
+                    max_def += max_buys * int(opt.defense)
+                if opt.ward > 0:
+                    max_ward += max_buys * int(opt.ward)
+            for c, q in getattr(opt, "keys", ()):
+                ci, qi = int(c), int(q)
+                if not _fits_i32(qi):
+                    return False
+                if max_buys > 0 and 0 <= ci < len(max_keys) and qi > 0:
+                    max_keys[ci] += max_buys * qi
+
+    for hp_n, hp_d, atk_n, atk_d, def_n, def_d, ward_n, ward_d in scale_factors:
+        if hp_d > 0 and hp_n > hp_d:
+            max_hp = (max_hp * hp_n) // hp_d
+        if atk_d > 0 and atk_n > atk_d:
+            max_atk = (max_atk * atk_n) // atk_d
+        if def_d > 0 and def_n > def_d:
+            max_def = (max_def * def_n) // def_d
+        if ward_d > 0 and ward_n > ward_d:
+            max_ward = (max_ward * ward_n) // ward_d
+
+    if not (
+        max_hp <= _I64_MAX
+        and max_atk <= _I64_MAX
+        and max_def <= _I64_MAX
+        and max_ward <= _I64_MAX
+        and max_xp <= _I64_MAX
+        and max_gold <= _I64_MAX
+        and max_lp <= _I64_MAX
+    ):
+        return False
+    if any(mk > _I32_MAX for mk in max_keys):
+        return False
+
+    if analysis is not None:
+        fs = getattr(analysis, "final_stats", (0, 0, 0))
+        if any(not _fits_i64(x) for x in fs):
+            return False
+        for rc in getattr(analysis, "rank_caps", {}).values():
+            if any(not _fits_i64(x) for x in rc):
+                return False
+    return True
+
+
+def tower_fits_rust_int_bounds(tower, analysis=None, start_node=None, hp_bound_gt=None) -> bool:
+    """Return True iff tower, analysis, and dynamic root safely fit Rust i64/i32 bounds."""
+    if analysis is not None:
+        cached = getattr(analysis, "_rust_int_bounds_ok", None)
+        if cached is None:
+            cached = _tower_static_fits_rust_int_bounds(tower, analysis)
+            analysis._rust_int_bounds_ok = cached
+        if not cached:
+            return False
+    else:
+        if not _tower_static_fits_rust_int_bounds(tower, None):
+            return False
+    if start_node is not None and not _state_fits_rust_int_bounds(start_node.state):
+        return False
+    if hp_bound_gt is not None and not _fits_i64(hp_bound_gt):
+        return False
+    return True
+
 
 def _try_import_rust():
     if os.environ.get("MOTA_DISABLE_RUST") in ("1", "true", "TRUE"):
@@ -373,7 +671,7 @@ class RustTowerBridge:
             int(tower.initial.defense),
             int(tower.initial.ward),
             tuple(int(x) for x in getattr(analysis, "final_stats", (0, 0, 0))),
-            int(getattr(analysis, "boss_final_loss", 0)),
+            _clamp_i64(getattr(analysis, "boss_final_loss", 0)),
             bool(getattr(analysis, "monotone_growth", True)),
         )
 
@@ -495,7 +793,7 @@ class RustTowerBridge:
         for i, e in enumerate(tower.events):
             if e.kind == "monster" and (active_loss_mask & (1 << i)):
                 l_val = tower.battle_loss(e.value, fa, fd, fw)
-                loss_vals.append(int(l_val) if l_val is not None else 10**9)
+                loss_vals.append(_clamp_i64(l_val) if l_val is not None else 10**9)
             else:
                 loss_vals.append(0)
         key_val_lists = [
@@ -521,7 +819,7 @@ class RustTowerBridge:
         monster_types_spec = []
         for mt, rl_dict in zip(getattr(analysis, "monster_types", ()), mt_rank_loss):
             rl = [
-                int(rl_dict[r])
+                _clamp_i64(rl_dict[r])
                 for r in range(tower.initial.rank, len(growth) + 1)
                 if r in rl_dict
             ]
@@ -529,7 +827,7 @@ class RustTowerBridge:
                 encode_enemy_tuple(mt.value),
                 int_to_le_bytes(mt.mask, event_bytes),
                 int(mt.mask.bit_count()),
-                int(mt.final_loss),
+                _clamp_i64(mt.final_loss),
                 rl,
                 bool(mand_m & mt.mask),
             ))
