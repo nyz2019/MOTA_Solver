@@ -906,7 +906,7 @@ class TowerAnalysis:
             self._pincer_group_checks = ()
         if not sym:
             # Directed steps share full fill cached by (done_mask, start_group).
-            self._cached_directed_reach = self.init_reach
+            self._cached_directed_reach = lru_cache(maxsize=16384)(self.init_reach)
         if not sym and self.uses_s2_spatial:
             ever_rc = [self._fill_from_blocked(0, g)[1] for g in range(len(self._edges))]
             ev_dests = getattr(tower, "event_dests", None) or {}
