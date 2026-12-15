@@ -1899,6 +1899,78 @@ class AuditH4Rmxp7630Tests(unittest.TestCase):
         pg2 = self._page([], cond=self._cond(self_switch_valid=False), graphic_name="", tile_id=0)
         self.assertIsNone(rx._active_initial_page([pg1, pg2]))
 
+    def test_h4_variants_compound_script_post404_traps_and_gated_lazy_init(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        init_info = {"item_names": {}, "ce11_mode": None}
+        # V1: compound script 111 gate must be rejected
+        cmds_v1 = [
+            _cmd(102, ["Secret VIP ATK"], 2),
+            _cmd(402, 0, "Secret VIP ATK"),
+            _cmd(111, 12, "$game_switches[88] && $game_party.gold >= 20", indent=1),
+            _cmd(125, 1, 0, 20, indent=2),
+            _cmd(317, 1, 2, 0, 0, 50, indent=2),
+            _cmd(412, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([self._page(cmds_v1)], {}, init_info, self._counter(), 101, (1, 1, 1), "CompoundGate")
+        )
+
+        # V2a & V2b: post-404 shared dangerous script and lose-item traps must be rejected
+        for post_trap in (
+            _cmd(355, "$game_actors[1].hp = 1"),
+            _cmd(126, 1, 1, 0, 1),
+            _cmd(315, 1, 1, 0, 50),
+            _cmd(121, 88, 88, 0),
+        ):
+            cmds_v2 = [
+                _cmd(102, ["Buy ATK (10G)"], 2),
+                _cmd(402, 0, "Buy ATK (10G)"),
+                _cmd(317, 1, 2, 0, 0, 5, indent=1),
+                _cmd(404),
+                _cmd(125, 1, 0, 10),
+                post_trap,
+            ]
+            self.assertIsNone(
+                rx._parse_hand_gold_shop([self._page(cmds_v2)], {}, init_info, self._counter(), 102, (1, 2, 1), "Post404Trap"),
+                f"Post-404 trap {post_trap} must be rejected",
+            )
+
+        # V3: lazy init nested inside unrelated Switch[77]==ON dead branch must be rejected
+        cmds_v3 = [
+            _cmd(111, 0, 77, 0, indent=0),
+            _cmd(111, 1, 50, 0, 0, 0, indent=1),
+            _cmd(122, 50, 50, 0, 0, 20, indent=2),
+            _cmd(412, indent=1),
+            _cmd(412, indent=0),
+            _cmd(102, ["Buy ATK"], 2),
+            _cmd(402, 0, "Buy ATK"),
+            _cmd(125, 1, 1, 50, indent=1),
+            _cmd(122, 50, 50, 1, 0, 10, indent=1),
+            _cmd(317, 1, 2, 0, 0, 5, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([self._page(cmds_v3)], {}, init_info, self._counter(), 104, (1, 4, 1), "GatedLazyInit")
+        )
+
+        # Positive control: top-level unconditional lazy init still works
+        cmds_v3_ok = [
+            _cmd(111, 1, 50, 0, 0, 0, indent=0),
+            _cmd(122, 50, 50, 0, 0, 20, indent=1),
+            _cmd(412, indent=0),
+            _cmd(102, ["Buy ATK"], 2),
+            _cmd(402, 0, "Buy ATK"),
+            _cmd(125, 1, 1, 50, indent=1),
+            _cmd(122, 50, 50, 1, 0, 10, indent=1),
+            _cmd(317, 1, 2, 0, 0, 5, indent=1),
+            _cmd(404),
+        ]
+        res_ok = rx._parse_hand_gold_shop([self._page(cmds_v3_ok)], {}, init_info, self._counter(), 105, (1, 5, 1), "TopLazyInit")
+        self.assertIsNotNone(res_ok)
+        self.assertEqual(res_ok[0].pricing, ("linear", 20, 10))
+
 
 if __name__ == "__main__":
     unittest.main()

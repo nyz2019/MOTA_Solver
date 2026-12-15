@@ -1445,12 +1445,44 @@ def _is_gold_shop_111(cmd, gold_vars, lazy_init_vars):
         return True
     if p[0] == 12 and len(p) >= 2:
         expr = string(p[1]).strip()
-        return bool(GOLD_VAR_COND_RE.search(expr) or GOLD_CONST_COND_RE.search(expr))
+        while expr.startswith("(") and expr.endswith(")"):
+            depth = 0
+            balanced = True
+            for i_ch, ch in enumerate(expr):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0 and i_ch < len(expr) - 1:
+                        balanced = False
+                        break
+            if not balanced or depth != 0:
+                break
+            expr = expr[1:-1].strip()
+        return bool(GOLD_VAR_COND_RE.fullmatch(expr) or GOLD_CONST_COND_RE.fullmatch(expr))
     if p[0] == 1 and len(p) >= 5:
         if p[1] in gold_vars and p[4] == 1:
             return True
         if p[2] == 0 and p[3] == 0 and p[4] == 0 and int(p[1]) in lazy_init_vars:
             return True
+    return False
+
+
+def _has_forbidden_shop_scripts(cmds):
+    """Return True if any non-comment 355/655 script line is outside the benign gain whitelist."""
+    for block in _join_scripts(cmds):
+        for raw_line in block.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if m := ACTOR_GAIN_RE.fullmatch(line):
+                if int(m.group(2)) <= 0:
+                    return True
+            elif m := GAIN_ITEM_RE.fullmatch(line):
+                if int(m.group(2)) < 0:
+                    return True
+            else:
+                return True
     return False
 
 
@@ -1469,27 +1501,7 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
         return None
 
     cmds = [c for c in (getattr(active_pg, "list", ()) or ()) if c.code]
-    # Collect simple lazy initializations (`if V[k] == 0: V[k] = const`) before choices.
     lazy_init_vars = {}
-    for k_i in range(len(cmds) - 1):
-        c_cond = cmds[k_i]
-        if c_cond.code == 111 and len(c_cond.parameters) >= 5:
-            if c_cond.parameters[0] == 1 and c_cond.parameters[2] == 0 and c_cond.parameters[3] == 0 and c_cond.parameters[4] == 0:
-                vid = int(c_cond.parameters[1])
-                body_k = []
-                m_i = k_i + 1
-                while m_i < len(cmds) and cmds[m_i].indent > c_cond.indent:
-                    body_k.append(cmds[m_i])
-                    m_i += 1
-                if (
-                    len(body_k) == 1
-                    and body_k[0].code == 122
-                    and len(body_k[0].parameters) >= 5
-                    and body_k[0].parameters[:4] == [vid, vid, 0, 0]
-                    and int(body_k[0].parameters[4]) > 0
-                ):
-                    lazy_init_vars.setdefault(vid, int(body_k[0].parameters[4]))
-
     gold_vars = set()
     open_111 = []
     for idx, cmd in enumerate(cmds):
@@ -1499,6 +1511,41 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                 break
             open_111.pop()
         if cmd.code == 111:
+            # Collect top-level unconditional lazy initializations (`if V[k] == 0: V[k] = const`) before choices.
+            if (
+                not open_111
+                and len(cmd.parameters) >= 5
+                and cmd.parameters[0] == 1
+                and cmd.parameters[2] == 0
+                and cmd.parameters[3] == 0
+                and cmd.parameters[4] == 0
+            ):
+                vid = int(cmd.parameters[1])
+                body_k = []
+                has_else = False
+                m_i = idx + 1
+                while m_i < len(cmds):
+                    mc = cmds[m_i]
+                    if mc.indent < cmd.indent:
+                        break
+                    if mc.indent == cmd.indent:
+                        if mc.code == 411:
+                            has_else = True
+                            break
+                        if mc.code == 412:
+                            break
+                        break
+                    body_k.append(mc)
+                    m_i += 1
+                if (
+                    not has_else
+                    and len(body_k) == 1
+                    and body_k[0].code == 122
+                    and len(body_k[0].parameters) >= 5
+                    and body_k[0].parameters[:4] == [vid, vid, 0, 0]
+                    and int(body_k[0].parameters[4]) > 0
+                ):
+                    lazy_init_vars.setdefault(vid, int(body_k[0].parameters[4]))
             open_111.append((cmd.indent, cmd))
             continue
         if (
@@ -1543,6 +1590,7 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
         shared_cost_var = None
         shared_step_vars = {}
         shared_bad = False
+        post_cmds = []
         if j < len(cmds) and cmds[j].code == 404 and cmds[j].indent == c_indent:
             k_post = j + 1
             while k_post < len(cmds):
@@ -1552,13 +1600,36 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                 if pc.indent == c_indent:
                     if pc.code in (102, 111, 115, 402, 403, 404, 411, 412):
                         break
+                    post_cmds.append(pc)
                     if pc.code in (123, 201, 301, 353, 354):
                         shared_bad = True
                         break
-                    if pc.code == 311 and len(pc.parameters) >= 2 and pc.parameters[1] != 0:
+                    if pc.code == 121 and not _standard_switch_command(pc):
                         shared_bad = True
                         break
-                    if pc.code == 317 and len(pc.parameters) >= 3 and pc.parameters[2] != 0:
+                    if pc.code == 315 and len(pc.parameters) >= 4 and pc.parameters[1] == 1:
+                        shared_bad = True
+                        break
+                    if pc.code in (126, 127, 128) and len(pc.parameters) >= 2 and pc.parameters[1] == 1:
+                        shared_bad = True
+                        break
+                    if pc.code == 311 and not (
+                        len(pc.parameters) >= 4
+                        and pc.parameters[0] in (0, 1)
+                        and pc.parameters[1] == 0
+                        and pc.parameters[2] == 0
+                        and int(pc.parameters[3]) > 0
+                    ):
+                        shared_bad = True
+                        break
+                    if pc.code == 317 and not (
+                        len(pc.parameters) >= 5
+                        and pc.parameters[0] in (0, 1)
+                        and pc.parameters[1] in (2, 3, 5)
+                        and pc.parameters[2] == 0
+                        and pc.parameters[3] == 0
+                        and int(pc.parameters[4]) > 0
+                    ):
                         shared_bad = True
                         break
                     if pc.code == 125 and len(pc.parameters) >= 3 and pc.parameters[0] == 1:
@@ -1571,6 +1642,8 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                         if v0 == v1 and op == 1 and src == 0:
                             shared_step_vars[v0] = shared_step_vars.get(v0, 0) + int(val)
                 k_post += 1
+        if not shared_bad and _has_forbidden_shop_scripts(post_cmds):
+            shared_bad = True
 
         parsed_branches = []
         has_mdef = False
