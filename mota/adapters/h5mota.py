@@ -180,6 +180,12 @@ _FORBIDDEN_UI_PLUGIN_IDENTS = frozenset({
     "status", "material", "openDoor", "removeBlock", "setBlock", "control",
     "showBlock", "hideBlock",
 })
+_MUTATING_UI_HOOK_IDENTS = frozenset({
+    "delete", "assign", "defineProperty", "defineProperties", "setPrototypeOf",
+    "__defineGetter__", "__defineSetter__",
+    "push", "pop", "shift", "unshift", "splice", "reverse", "fill", "copyWithin",
+    "set", "clear", "add",
+})
 _REGEX_PREFIX_CHARS = frozenset("=([,:;!&|?{+-*~^%")
 _REGEX_PREFIX_WORDS = frozenset({"return", "typeof", "void", "in", "of", "case", "throw"})
 
@@ -285,10 +291,15 @@ def _is_pure_ui_hook_body(stripped_code, allowed_core_props, *, allow_mutation=T
     # Reject bare `core` references (e.g. `var c = core;`) not immediately followed by property access.
     if re.search(r"\bcore\b(?!\s*\.)", stripped_code):
         return False
-    if not allow_mutation and re.search(r"(?<![=!<>])=(?!=)|\+\+|--", stripped_code):
+    if not allow_mutation and re.search(
+        r"(?<![=!<>])=(?!=)|\+\+|--|\]\s*\)*\s*\(|\b(?:Object|Array|Map|Set|WeakMap|WeakSet)\s*\[",
+        stripped_code,
+    ):
         return False
     for ident in re.findall(r"[A-Za-z_$][\w$]*", stripped_code):
         if ident in _FORBIDDEN_UI_PLUGIN_IDENTS:
+            return False
+        if not allow_mutation and ident in _MUTATING_UI_HOOK_IDENTS:
             return False
     for match in re.finditer(r"\bcore\s*\.\s*([A-Za-z_$][\w$]*)", stripped_code):
         if match.group(1) not in allowed_core_props:
@@ -1122,13 +1133,10 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=Fal
         )
         if 9 in special else 0.0
     )
-    fixed_raw = enemy.get("fixedDamage")
-    if fixed_raw is None:
-        fixed_raw = enemy.get("damage", 0)
-    fixed_damage = _number(fixed_raw, f"{where} fixedDamage") if 22 in special else 0
-    vamp_raw = enemy.get("vampire")
-    if vamp_raw is None and (legacy_v28 or legacy_v26):
-        vamp_raw = enemy.get("value")
+    fixed_raw = enemy.get("damage")
+    fixed_raw = 0 if fixed_raw is None else fixed_raw
+    fixed_damage = _number(fixed_raw, f"{where} damage") if 22 in special else 0
+    vamp_raw = enemy.get("value") if (legacy_v28 or legacy_v26) else enemy.get("vampire")
     vamp_ratio = _ratio(vamp_raw, f"{where} vampire") if 11 in special else 0.0
     vamp_add = bool(enemy.get("add")) if (11 in special and vamp_ratio) else False
     exp_raw = enemy.get("exp")
@@ -1582,9 +1590,126 @@ class _Project:
         if not actions:
             return
         ui_only_types = _UI_ACTIONS | {"setVolume", "waitAsync"}
-        intro_skip_re = re.compile(
-            r"core\s*\.\s*(?:addItem|hideBlock|setBlock)\s*\([^;{}()]*\)\s*;?"
+        gameplay_start_flags = frozenset({
+            "poison", "weak", "curse", "skill", "skillName", "enemyOnPoint",
+            "__extraTurn__", "hatred", "开启暴击",
+        })
+        add_item_re = re.compile(
+            r"^core\s*\.\s*addItem\s*\(\s*(['\"])([^'\"]+)\1(?:\s*,\s*(-?\d+))?\s*\)$"
         )
+        hide_block_re = re.compile(
+            r"^core\s*\.\s*hideBlock\s*\(\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(['\"])([^'\"]+)\3)?\s*\)$"
+        )
+        set_block_re = re.compile(
+            r"^core\s*\.\s*setBlock\s*\(\s*(['\"])([^'\"]+)\1\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(['\"])([^'\"]+)\5)?\s*\)$"
+        )
+        default_fid = self.first.get("floorId")
+        hero_loc = (self.first.get("hero") or {}).get("loc") or {}
+        init_hx = hero_loc.get("x")
+        init_hy = hero_loc.get("y")
+
+        def _parse_add_item_stmts(js_body):
+            items = {}
+            stmts = [s.strip() for s in re.split(r"[;\r\n]+", js_body) if s.strip()]
+            if not stmts:
+                return None
+            for stmt in stmts:
+                m = add_item_re.match(stmt)
+                if not m:
+                    return None
+                item_id = m.group(2)
+                cnt = int(m.group(3)) if m.group(3) is not None else 1
+                items[item_id] = items.get(item_id, 0) + cnt
+            return items
+
+        def _is_equivalent_intro_skip(js_body):
+            stmts = [s.strip() for s in re.split(r"[;\r\n]+", js_body) if s.strip()]
+            if not stmts:
+                return False
+            skip_items = {}
+            skip_hides = []
+            skip_sets = []
+            for stmt in stmts:
+                m = add_item_re.match(stmt)
+                if m:
+                    item_id = m.group(2)
+                    cnt = int(m.group(3)) if m.group(3) is not None else 1
+                    skip_items[item_id] = skip_items.get(item_id, 0) + cnt
+                    continue
+                m = hide_block_re.match(stmt)
+                if m:
+                    hfid = m.group(4) or default_fid
+                    skip_hides.append((hfid, int(m.group(1)), int(m.group(2))))
+                    continue
+                m = set_block_re.match(stmt)
+                if m:
+                    sfid = m.group(6) or default_fid
+                    skip_sets.append((sfid, int(m.group(3)), int(m.group(4)), m.group(2)))
+                    continue
+                return False
+            if len(skip_hides) != 1:
+                return False
+            hfid, hx, hy = skip_hides[0]
+            if (
+                hfid != default_fid
+                or not isinstance(init_hx, int)
+                or not isinstance(init_hy, int)
+                or abs(hx - init_hx) + abs(hy - init_hy) > 1
+            ):
+                return False
+            fl = self.floors.get(hfid)
+            if not isinstance(fl, dict):
+                return False
+            ev_raw = (fl.get("events") or {}).get(f"{hx},{hy}")
+            if not ev_raw:
+                return False
+            ev_acts = _actions(ev_raw, where, self.common)
+            ev_items = {}
+            ev_sets = []
+            ev_hides_self = False
+            for ea in ev_acts:
+                ek = ea.get("type")
+                if ek in ui_only_types:
+                    continue
+                if ek == "hide":
+                    loc = ea.get("loc")
+                    if loc is None or loc == [hx, hy] or loc == [[hx, hy]]:
+                        ev_hides_self = True
+                        continue
+                    return False
+                if ek == "setBlock":
+                    num = ea.get("number")
+                    loc = ea.get("loc")
+                    sfid = ea.get("floorId") or hfid
+                    if isinstance(num, str) and isinstance(loc, list):
+                        pts = loc if (loc and isinstance(loc[0], list)) else [loc]
+                        for pt in pts:
+                            if not (isinstance(pt, list) and len(pt) == 2 and all(isinstance(v, int) for v in pt)):
+                                return False
+                            ev_sets.append((sfid, pt[0], pt[1], num))
+                        continue
+                    return False
+                if ek == "function" and isinstance(ea.get("function"), str):
+                    ebody = re.sub(
+                        r"^\s*function\s*\(\s*\)\s*\{([\s\S]*)\}\s*$",
+                        r"\1",
+                        _code(ea["function"]),
+                    ).strip()
+                    parsed_items = _parse_add_item_stmts(ebody)
+                    if parsed_items is None:
+                        return False
+                    for iid, cnt in parsed_items.items():
+                        ev_items[iid] = ev_items.get(iid, 0) + cnt
+                    continue
+                if ek in ("setValue", "addValue"):
+                    ename = ea.get("name")
+                    eop = "+=" if ek == "addValue" else ea.get("operator")
+                    if isinstance(ename, str) and ename.startswith("item:") and eop == "+=":
+                        val = _number(ea.get("value"), where)
+                        ev_items[ename[5:]] = ev_items.get(ename[5:], 0) + val
+                        continue
+                return False
+            return ev_hides_self and skip_items == ev_items and sorted(skip_sets) == sorted(ev_sets)
 
         def _walk(acts):
             for act in acts:
@@ -1603,19 +1728,27 @@ class _Project:
                                 self._validate_fly_item(where)
                                 self.has_fly = True
                         continue
-                    if isinstance(name, str) and name.startswith("flag:") and op in (None, "="):
+                    if isinstance(name, str) and name.startswith("flag:") and op in (None, "=", "+="):
+                        flag_key = name[5:]
                         v_str = str(act.get("value")).strip().lower()
                         if v_str in ("true", "false") or v_str.isdecimal():
-                            if name[5:] == "开启暴击" and v_str == "true":
-                                _reject("rng", where, "critical hit RNG enabled")
-                            continue
+                            if flag_key in gameplay_start_flags and v_str not in ("false", "0"):
+                                _reject(
+                                    "rng" if flag_key == "开启暴击" else "nonstandard_gimmick",
+                                    where,
+                                    f"startText sets gameplay flag {flag_key}={v_str}",
+                                )
+                            if op in (None, "="):
+                                continue
                 elif k == "confirm":
-                    _walk(_actions(act.get("yes"), where, self.common))
+                    yes_acts = _actions(act.get("yes"), where, self.common)
+                    _walk(yes_acts)
+                    yes_is_pure_ui = all(ya.get("type") in ui_only_types for ya in yes_acts)
                     no_acts = _actions(act.get("no"), where, self.common)
                     for na in no_acts:
-                        if na.get("type") == "function" and isinstance(na.get("function"), str):
+                        if yes_is_pure_ui and na.get("type") == "function" and isinstance(na.get("function"), str):
                             body = re.sub(r"^\s*function\s*\(\s*\)\s*\{([\s\S]*)\}\s*$", r"\1", _code(na["function"])).strip()
-                            if body and not intro_skip_re.sub("", body).strip():
+                            if body and _is_equivalent_intro_skip(body):
                                 continue
                         _walk([na])
                     continue
@@ -2762,11 +2895,7 @@ class _Project:
         self.init_hatred = _number(self.hero_flags.get("hatred", 0), "data.js hero.flags.hatred")
         if self.hatred_step < 0 or self.init_hatred < 0:
             _reject("unsupported_value", "data.js", "negative hatred value")
-        self.hatred_halve = (
-            bool(self.flags.get("hatredDecrease"))
-            if (self.is_legacy_v26 or "hatredDecrease" in self.flags)
-            else True
-        )
+        self.hatred_halve = bool(self.flags.get("hatredDecrease")) if self.is_legacy_v26 else True
 
         if (
             (self.cell_hazards or self.pincer_cells or self.snipe_enemies)

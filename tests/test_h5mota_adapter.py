@@ -2375,6 +2375,97 @@ class H5motaAdapterTests(unittest.TestCase):
             with self.assertRaises(UnsupportedTowerError):
                 load_h5mota(root)
 
+    def test_h6_ui_hook_mutations_version_combat_and_start_text_hardening(self):
+        from mota.adapters.h5mota import _enemy, _is_pure_ui_hook_body
+
+        # H6-1: allow_mutation=False must reject Object.assign/delete/defineProperty/array mutators/computed calls
+        for payload in (
+            "{ Object.assign(a, {hp: 1}); return 0; }",
+            "{ delete a.hp; return 0; }",
+            "{ Object.defineProperty(a, 'hp', {value: 1}); return 0; }",
+            "{ a.special.push(2); return 0; }",
+            "{ a.special.splice(0, 1); return 0; }",
+            "{ Object['assign'](a, {hp: 1}); return 0; }",
+            "{ (0, Object['assign'])(a, {hp: 1}); return 0; }",
+        ):
+            self.assertFalse(_is_pure_ui_hook_body(payload, frozenset(), allow_mutation=False), payload)
+        # Positive control: pure comparator still accepted
+        self.assertTrue(_is_pure_ui_hook_body("{ return a.damage - b.damage; }", frozenset(), allow_mutation=False))
+
+        # H6-1 E2E: init plugin mutating enemy via Object.assign inside _getCurrentEnemys_sort must be rejected
+        self.write(
+            "plugins.js",
+            "var plugins_fixture = {\n"
+            "  init: function () {\n"
+            "    core.enemys._getCurrentEnemys_sort = function (a, b) {\n"
+            "      Object.assign(a, {hp: 1});\n"
+            "      return 0;\n"
+            "    };\n"
+            "  }\n"
+            "};\n",
+        )
+        with self.assertRaises(UnsupportedTowerError):
+            load_h5mota(self.root)
+        self.write("plugins.js", "var plugins_fixture = {};\n")
+
+        # H6-2: v2.8+ unconditionally halves hatred on special 17 even if flags.hatredDecrease is false
+        self.edit(
+            "data.js",
+            "values: {redGem: 1, redPotion: 4,},",
+            "values: {redGem: 1, redPotion: 4,}, flags: {hatredDecrease: false},",
+        )
+        tower_v210 = load_h5mota(self.root)
+        self.assertTrue(tower_v210.hatred_halve)
+        self.edit(
+            "data.js",
+            "values: {redGem: 1, redPotion: 4,}, flags: {hatredDecrease: false},",
+            "values: {redGem: 1, redPotion: 4,},",
+        )
+
+        # H6-3: special 22 reads enemy.damage only, never enemy.fixedDamage
+        e_a = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [22], "fixedDamage": 0, "damage": 50}, "test", {})
+        self.assertEqual(e_a[9][4], 50)
+        e_b = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [22], "fixedDamage": 50}, "test", {})
+        self.assertEqual(e_b[9][4] if len(e_b) > 9 and len(e_b[9]) >= 5 else 0, 0)
+
+        # H6-4: legacy v2.6 / v2.8 special 11 reads enemy.value only, never enemy.vampire
+        e_v28 = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [11], "vampire": 0.5, "value": 0.2}, "test", {}, legacy_v28=True)
+        e_v26 = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [11], "vampire": 0.5, "value": 0.2}, "test", {}, legacy_v26=True)
+        e_v29 = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [11], "vampire": 0.5, "value": 0.2}, "test", {})
+        self.assertAlmostEqual(e_v28[9][5], 0.2)
+        self.assertAlmostEqual(e_v26[9][5], 0.2)
+        self.assertAlmostEqual(e_v29[9][5], 0.5)
+
+        # H6-5: startText gameplay flags must not be silently swallowed
+        orig_data = (self.root / "project" / "data.js").read_text(encoding="utf-8")
+        for flag_name, flag_val in (
+            ("flag:hatred", "500"),
+            ("flag:skill", "1"),
+            ("flag:poison", "true"),
+            ("flag:__extraTurn__", "10"),
+        ):
+            self.write(
+                "data.js",
+                orig_data.replace(
+                    "startText: ['Math.random() appears in dialogue only'],",
+                    f"startText: [{{type: 'setValue', name: '{flag_name}', value: '{flag_val}'}}],",
+                ),
+            )
+            with self.assertRaises(UnsupportedTowerError, msg=f"{flag_name}={flag_val}"):
+                load_h5mota(self.root)
+
+        # H6-6: startText confirm.no arbitrary core.addItem/hideBlock must be rejected
+        self.write(
+            "data.js",
+            orig_data.replace(
+                "startText: ['Math.random() appears in dialogue only'],",
+                "startText: [{type: 'confirm', text: 'Skip?', yes: [], no: [{type: 'function', function: \"function(){ core.addItem('yellowKey', 99); core.hideBlock(1, 0); }\"}]}],",
+            ),
+        )
+        with self.assertRaises(UnsupportedTowerError):
+            load_h5mota(self.root)
+        self.write("data.js", orig_data)
+
 
 
 
