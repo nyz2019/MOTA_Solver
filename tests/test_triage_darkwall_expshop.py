@@ -1723,5 +1723,182 @@ class CorpusTriageTests(unittest.TestCase):
         self.assertEqual(audit_nf["ignored_shops"], 1)
 
 
+class AuditH4Rmxp7630Tests(unittest.TestCase):
+    """Formal regression tests converted from H4 audit findings on mota.adapters.rmxp_7630."""
+
+    @staticmethod
+    def _cond(**overrides):
+        base = dict(
+            switch1_valid=False,
+            switch1_id=1,
+            switch2_valid=False,
+            switch2_id=1,
+            variable_valid=False,
+            variable_id=1,
+            variable_value=0,
+            self_switch_valid=False,
+            self_switch_ch="A",
+        )
+        base.update(overrides)
+        return SimpleNamespace(**base)
+
+    @classmethod
+    def _page(cls, cmds, cond=None, graphic_name="npc", tile_id=0, through=False, trigger=0):
+        return SimpleNamespace(
+            list=list(cmds),
+            condition=cond or cls._cond(),
+            graphic=SimpleNamespace(character_name=graphic_name, tile_id=tile_id),
+            through=through,
+            trigger=trigger,
+        )
+
+    @staticmethod
+    def _counter():
+        seen = {}
+
+        def _get(key, init_val=0):
+            if key not in seen:
+                seen[key] = len(seen)
+            return seen[key]
+
+        return _get
+
+    def test_h4_1_hand_gold_shop_rejects_trap_side_effects(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        init_info = {"item_names": {}, "ce11_mode": None}
+        for trap_cmd in (
+            _cmd(311, 0, 1, 0, 99999, indent=1),               # HP decrease
+            _cmd(317, 1, 2, 1, 0, 5, indent=1),                # ATK decrease
+            _cmd(353, indent=1),                               # Game Over
+            _cmd(354, indent=1),                               # Return to Title
+            _cmd(123, "A", 0, indent=1),                       # Self-switch erase
+            _cmd(355, "$game_actors[1].hp = 1", indent=1),     # Dangerous script
+        ):
+            cmds = [
+                _cmd(102, ["Trap"], 2),
+                _cmd(402, 0, "Trap"),
+                _cmd(125, 1, 0, 10, indent=1),
+                _cmd(317, 1, 2, 0, 0, 1, indent=1),
+                trap_cmd,
+                _cmd(404),
+            ]
+            res = rx._parse_hand_gold_shop(
+                [self._page(cmds)], {}, init_info, self._counter(), 1, (1, 1, 1), "TrapShop"
+            )
+            self.assertIsNone(res, f"Trap command {trap_cmd} must be rejected")
+
+    def test_h4_2_hand_gold_shop_rejects_gated_page_and_non_gold_guard(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        init_info = {"item_names": {}, "ce11_mode": None}
+        shop_cmds = [
+            _cmd(102, ["Buy ATK"], 2),
+            _cmd(402, 0, "Buy ATK"),
+            _cmd(111, 7, 20, 0, indent=1),
+            _cmd(125, 1, 0, 20, indent=2),
+            _cmd(317, 1, 2, 0, 0, 5, indent=2),
+            _cmd(412, indent=1),
+            _cmd(404),
+        ]
+        pg1 = self._page([_cmd(101, "Locked!")])
+        pg2 = self._page(shop_cmds, cond=self._cond(switch1_valid=True, switch1_id=99, self_switch_valid=True, self_switch_ch="B"))
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([pg1, pg2], {}, init_info, self._counter(), 2, (1, 2, 1), "LockedShop")
+        )
+
+        sw_guarded = [
+            _cmd(102, ["Secret Deal"], 2),
+            _cmd(402, 0, "Secret Deal"),
+            _cmd(111, 0, 88, 0, indent=1),
+            _cmd(125, 1, 0, 10, indent=2),
+            _cmd(317, 1, 2, 0, 0, 50, indent=2),
+            _cmd(411, indent=1),
+            _cmd(101, "Locked!", indent=2),
+            _cmd(412, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([self._page(sw_guarded)], {}, init_info, self._counter(), 3, (1, 3, 1), "SecretDeal")
+        )
+
+    def test_h4_3_hand_gold_shop_rejects_uninitialized_escalating_var(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        init_info = {"item_names": {}, "ce11_mode": None}
+        cmds = [
+            _cmd(102, ["Escalating"], 2),
+            _cmd(402, 0, "Escalating"),
+            _cmd(125, 1, 1, 50, indent=1),
+            _cmd(122, 50, 50, 1, 0, 10, indent=1),
+            _cmd(317, 1, 2, 0, 0, 5, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([self._page(cmds)], {}, init_info, self._counter(), 4, (1, 4, 1), "UninitVarShop")
+        )
+        # Positive control: explicit vars_init[50] = 25 parses cleanly as linear(25, 10)
+        res_ok = rx._parse_hand_gold_shop([self._page(cmds)], {50: 25}, init_info, self._counter(), 4, (1, 4, 1), "InitVarShop")
+        self.assertIsNotNone(res_ok)
+        self.assertEqual(res_ok[0].pricing, ("linear", 25, 10))
+
+    def test_h4_4_exp_shop_rejects_wrong_actor_and_post_guard_exp_copy(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        cmds_wrong_actor = [
+            _cmd(102, ["Boost Ally 2"], 2),
+            _cmd(402, 0, "Boost Ally 2"),
+            _cmd(111, 12, "$game_actors[1].exp >= 10", indent=1),
+            _cmd(355, "$game_actors[1].exp -= 10", indent=2),
+            _cmd(355, "$game_actors[2].str += 999", indent=2),
+            _cmd(412, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(rx._parse_exp_shop([self._page(cmds_wrong_actor)], True, {0, 1}, 5, (1, 5, 1), "WrongActor"))
+
+        cmds_post_copy = [
+            _cmd(102, ["Gate Var Trap"], 2),
+            _cmd(402, 0, "Gate Var Trap"),
+            _cmd(111, 1, 7, 0, 10, 1, indent=1),
+            _cmd(122, 7, 7, 0, 4, 1, 1, indent=2),
+            _cmd(315, 1, 1, 0, 10, indent=2),
+            _cmd(317, 1, 2, 0, 0, 5, indent=2),
+            _cmd(412, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(rx._parse_exp_shop([self._page(cmds_post_copy)], True, {0, 1}, 6, (1, 6, 1), "PostCopy"))
+
+        # Positive control: copy before guard parses cleanly
+        cmds_pre_copy = [
+            _cmd(102, ["Valid Exp"], 2),
+            _cmd(402, 0, "Valid Exp"),
+            _cmd(122, 7, 7, 0, 4, 1, 1, indent=1),
+            _cmd(111, 1, 7, 0, 10, 1, indent=1),
+            _cmd(315, 1, 1, 0, 10, indent=2),
+            _cmd(317, 1, 2, 0, 0, 5, indent=2),
+            _cmd(412, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNotNone(rx._parse_exp_shop([self._page(cmds_pre_copy)], True, {0, 1}, 6, (1, 6, 1), "PreCopy"))
+
+    def test_h4_5_ce4_free_dark_wall_rejects_dead_branch_ce4(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        pg1 = self._page([
+            _cmd(111, 0, 9, 0, indent=0),
+            _cmd(117, 4, indent=1),
+            _cmd(412, indent=0),
+        ])
+        pg2 = self._page([], cond=self._cond(self_switch_valid=True, self_switch_ch="A"), graphic_name="", tile_id=0)
+        self.assertFalse(rx._is_ce4_free_dark_wall([pg1, pg2], "DarkWall", [], True, True, frozenset(), {5: 0}))
+
+    def test_h4_6_active_initial_page_rejects_unconditional_blank_shadow(self):
+        from mota.adapters import rmxp_7630 as rx
+
+        pg1 = self._page([_cmd(123, "A", 0)])
+        pg2 = self._page([], cond=self._cond(self_switch_valid=False), graphic_name="", tile_id=0)
+        self.assertIsNone(rx._active_initial_page([pg1, pg2]))
+
+
 if __name__ == "__main__":
     unittest.main()

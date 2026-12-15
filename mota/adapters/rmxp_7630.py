@@ -38,23 +38,21 @@ BOSS_NAME_KEYWORDS = ("魔王", "魔神", "BOSS", "Boss", "boss", "终极")
 PASSIVE_ITEM_IDS = frozenset({4, 5, 12})
 PASSIVE_ITEM_KEYWORDS = ("手册", "传送", "罗盘", "笔记", "记事", "图鉴", "情报", "放大镜")
 
+_HERO_ACTOR_RE = r"\$game_actors\[\s*(?:1|\$game_variables\[1\]\s*\+\s*1)\s*\]"
 ACTOR_STAT_RE = re.compile(
     r"\$game_actors\[(?:[^\[\]]+|\[[^\]]+\])+\]\.(hp|str|dex|int)\s*=\s*(\d+)"
 )
-ACTOR_GAIN_RE = re.compile(
-    r"\$game_actors\[(?:[^\[\]]+|\[[^\]]+\])+\]\.(hp|str|dex|int)\s*\+=\s*(\d+)"
-)
+ACTOR_GAIN_RE = re.compile(_HERO_ACTOR_RE + r"\.(hp|str|dex|int)\s*\+=\s*(\d+)")
 ENEMY_OVERRIDE_RE = re.compile(r"\$data_enemies\[(\d+)\]\.(maxhp|atk|pdef|exp|gold|eva)\s*=\s*(\d+)")
 VAR_ASSIGN_RE = re.compile(r"\$game_variables\[(\d+)\]\s*=\s*(-?\d+(?:\.\d+)?)")
 SW_ASSIGN_RE = re.compile(r"\$game_switches\[(\d+)\]\s*=\s*(true|false)")
 GAIN_ITEM_RE = re.compile(r"\$game_party\.gain_item\(\s*(\d+)\s*,\s*(-?\d+)\s*\)")
 GAIN_GOLD_RE = re.compile(r"\$game_party\.gain_gold\(\s*(-?\d+)\s*\)")
 GOLD_VAR_COND_RE = re.compile(r"\$game_party\.gold\s*>=\s*\$game_variables\[(\d+)\]")
+GOLD_CONST_COND_RE = re.compile(r"\$game_party\.gold\s*>=\s*(\d+)")
 RUBY_WHEN_RE = re.compile(r"when\s+(\d+)(?:\s*(\.\.\.|\.\.)\s*(\d+))?")
 RUBY_V49_RE = re.compile(r"\$game_variables\[49\]\s*=\s*(\d+)")
 
-
-_HERO_ACTOR_RE = r"\$game_actors\[\s*(?:1|\$game_variables\[1\]\s*\+\s*1)\s*\]"
 EXP_MIN_RE = re.compile(_HERO_ACTOR_RE + r"\.exp\s*>=\s*(\d+)")
 EXP_COST_RE = re.compile(_HERO_ACTOR_RE + r"\.exp\s*-=\s*(\d+)")
 ACTOR_LEVEL_GAIN_RE = re.compile(_HERO_ACTOR_RE + r"\.level\s*\+=\s*(\d+)")
@@ -722,7 +720,7 @@ def _blank_final_page(pages):
 
 def _active_initial_page(pages):
     """Return the unconditionally active RMXP initial page before a blank final page, else None."""
-    if not _blank_final_page(pages) or _has_page_gate(pages[-1]):
+    if not _blank_final_page(pages) or _has_page_gate(pages[-1]) or not pages[-1].condition.self_switch_valid:
         return None
     for page in reversed(pages[:-1]):
         if _has_page_gate(page):
@@ -823,7 +821,7 @@ def _interaction_paths(cmds, *, allow_loop=False):
                 yield conditions + later_guards, later_label if later_label is not None else choice, body + later_body
 
 
-def _payment_guard(guards, currency, exp_vars=()):
+def _payment_guard(guards, currency, exp_vars=(), *, exp_var_pos=None, cmd_pos=None):
     cost = None
     for command, taken in guards:
         params = command.parameters
@@ -839,12 +837,20 @@ def _payment_guard(guards, currency, exp_vars=()):
                 cost = int(match[1])
         elif (
             currency == "xp"
-            and exp_vars
+            and (exp_vars or exp_var_pos)
             and len(params) >= 5
             and params[0] == 1
-            and params[1] in exp_vars
             and params[2] == 0
             and params[4] == 1
+            and (
+                (
+                    exp_var_pos is not None
+                    and cmd_pos is not None
+                    and params[1] in exp_var_pos
+                    and exp_var_pos[params[1]] < cmd_pos.get(id(command), -1)
+                )
+                or (exp_var_pos is None and params[1] in exp_vars)
+            )
         ):
             cost = params[3]
         if type(cost) is not int or cost < 1:
@@ -981,9 +987,13 @@ def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
     ):
         return None
     cmds = [c for c in pages[0].list if c.code]
+    cmd_pos = {id(c): idx for idx, c in enumerate(cmds)}
     options = []
     for guards, label, branch in _interaction_paths(cmds, allow_loop=True):
-        exp_vars = {c.parameters[0] for c in branch if _is_actor_exp_var_copy(c, actor_selectors)}
+        exp_var_pos = {}
+        for c in branch:
+            if _is_actor_exp_var_copy(c, actor_selectors):
+                exp_var_pos.setdefault(c.parameters[0], cmd_pos[id(c)])
         changes = [
             c for c in branch
             if not _presentation_command(c)
@@ -992,7 +1002,7 @@ def _parse_exp_shop(pages, flat_levels, actor_selectors, eid, pos, ename):
         ]
         if not changes:
             continue
-        cost = _payment_guard(guards, "xp", exp_vars=exp_vars)
+        cost = _payment_guard(guards, "xp", exp_var_pos=exp_var_pos, cmd_pos=cmd_pos)
         if cost is None or any(c.code in (115, 353, 354) for c in branch):
             return None
         charges = []
@@ -1145,17 +1155,26 @@ def _is_ce4_free_dark_wall(
     if not (last_cond.self_switch_valid and string(last_cond.self_switch_ch) == "A"):
         return False
     cmds = [c for c in active.list if c.code]
+    active_paths = [
+        branch
+        for guards, _, branch in _interaction_paths(cmds)
+        if not any(taken for _, taken in guards)
+    ]
+    if not active_paths or not all(
+        any(c.code == 117 and c.parameters == [4] for c in branch)
+        for branch in active_paths
+    ):
+        return False
     active_v5_vals = [
         c.parameters[4]
-        for c in cmds
+        for branch in active_paths
+        for c in branch
         if c.code == 122 and len(c.parameters) >= 5 and c.parameters[:4] == [5, 5, 0, 0]
     ]
     if not active_v5_vals:
         if not (ce4_resets_v5_zero or int(vars_init.get(5, 0)) == 0):
             return False
     elif any(v != 0 for v in active_v5_vals):
-        return False
-    if not any(c.code == 117 and c.parameters == [4] for c in cmds):
         return False
     for c in cmds:
         if (
@@ -1417,113 +1436,195 @@ def _is_explicit_ending(pages, ename, is_monster):
     return False
 
 
+def _is_gold_shop_111(cmd, gold_vars, lazy_init_vars):
+    """Return True iff a 111 conditional branch is a benign gold check or lazy-init check."""
+    p = cmd.parameters
+    if not p:
+        return False
+    if p[0] == 7 and len(p) >= 3 and p[2] == 0:
+        return True
+    if p[0] == 12 and len(p) >= 2:
+        expr = string(p[1]).strip()
+        return bool(GOLD_VAR_COND_RE.search(expr) or GOLD_CONST_COND_RE.search(expr))
+    if p[0] == 1 and len(p) >= 5:
+        if p[1] in gold_vars and p[4] == 1:
+            return True
+        if p[2] == 0 and p[3] == 0 and p[4] == 0 and int(p[1]) in lazy_init_vars:
+            return True
+    return False
+
+
 def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, ename, ce4_key_map=None):
     """Parse hand-written RMXP 102+125 gold shop (fixed or linear escalating)."""
     item_names = init_info["item_names"]
     kmap = ce4_key_map or {}
-    for pg in pages:
-        cmds = [c for c in (getattr(pg, "list", ()) or ()) if c.code]
-        # Collect simple lazy initializations (`if V[k] == 0: V[k] = const`) before choices.
-        lazy_init_vars = {}
-        for k_i in range(len(cmds) - 1):
-            c_cond = cmds[k_i]
-            if c_cond.code == 111 and len(c_cond.parameters) >= 5:
-                if c_cond.parameters[0] == 1 and c_cond.parameters[2] == 0 and c_cond.parameters[3] == 0 and c_cond.parameters[4] == 0:
-                    vid = int(c_cond.parameters[1])
-                    body_k = []
-                    m_i = k_i + 1
-                    while m_i < len(cmds) and cmds[m_i].indent > c_cond.indent:
-                        body_k.append(cmds[m_i])
-                        m_i += 1
-                    if (
-                        len(body_k) == 1
-                        and body_k[0].code == 122
-                        and len(body_k[0].parameters) >= 5
-                        and body_k[0].parameters[:4] == [vid, vid, 0, 0]
-                        and int(body_k[0].parameters[4]) > 0
-                    ):
-                        lazy_init_vars.setdefault(vid, int(body_k[0].parameters[4]))
+    # In RMXP, the highest-index page with no unsatisfied conditions is active at game start.
+    active_pg = None
+    for pg in reversed(pages):
+        cond = getattr(pg, "condition", None)
+        if cond is None or (not _has_page_gate(pg) and not cond.self_switch_valid):
+            active_pg = pg
+            break
+    if active_pg is None:
+        return None
 
-        for idx, cmd in enumerate(cmds):
-            if cmd.code != 102 or not cmd.parameters:
-                continue
-            raw_labels = cmd.parameters[0] or ()
-            labels = [string(x) if isinstance(x, bytes) else str(x) for x in raw_labels]
-            c_indent = cmd.indent
+    cmds = [c for c in (getattr(active_pg, "list", ()) or ()) if c.code]
+    # Collect simple lazy initializations (`if V[k] == 0: V[k] = const`) before choices.
+    lazy_init_vars = {}
+    for k_i in range(len(cmds) - 1):
+        c_cond = cmds[k_i]
+        if c_cond.code == 111 and len(c_cond.parameters) >= 5:
+            if c_cond.parameters[0] == 1 and c_cond.parameters[2] == 0 and c_cond.parameters[3] == 0 and c_cond.parameters[4] == 0:
+                vid = int(c_cond.parameters[1])
+                body_k = []
+                m_i = k_i + 1
+                while m_i < len(cmds) and cmds[m_i].indent > c_cond.indent:
+                    body_k.append(cmds[m_i])
+                    m_i += 1
+                if (
+                    len(body_k) == 1
+                    and body_k[0].code == 122
+                    and len(body_k[0].parameters) >= 5
+                    and body_k[0].parameters[:4] == [vid, vid, 0, 0]
+                    and int(body_k[0].parameters[4]) > 0
+                ):
+                    lazy_init_vars.setdefault(vid, int(body_k[0].parameters[4]))
 
-            # Collect 402 branch blocks belonging to this 102 choice
-            branches = {}
-            cur_b = None
-            j = idx + 1
-            while j < len(cmds):
-                c = cmds[j]
-                if c.indent == c_indent and c.code in (402, 403, 404):
-                    if c.code == 402 and c.parameters:
-                        cur_b = int(c.parameters[0])
-                        branches[cur_b] = []
-                    elif c.code == 403:
-                        cur_b = None
-                    elif c.code == 404:
+    gold_vars = set()
+    open_111 = []
+    for idx, cmd in enumerate(cmds):
+        while open_111 and cmd.indent <= open_111[-1][0]:
+            if cmd.indent == open_111[-1][0] and cmd.code in (411, 412):
+                open_111.pop()
+                break
+            open_111.pop()
+        if cmd.code == 111:
+            open_111.append((cmd.indent, cmd))
+            continue
+        if (
+            cmd.code == 122
+            and len(cmd.parameters) >= 5
+            and cmd.parameters[0] == cmd.parameters[1]
+            and cmd.parameters[2:5] == [0, 7, 2]
+        ):
+            gold_vars.add(int(cmd.parameters[0]))
+            continue
+        if cmd.code != 102 or not cmd.parameters:
+            continue
+        if any(not _is_gold_shop_111(g_cmd, gold_vars, lazy_init_vars) for _, g_cmd in open_111):
+            continue
+        raw_labels = cmd.parameters[0] or ()
+        labels = [string(x) if isinstance(x, bytes) else str(x) for x in raw_labels]
+        c_indent = cmd.indent
+
+        # Collect 402 branch blocks belonging to this 102 choice
+        branches = {}
+        cur_b = None
+        j = idx + 1
+        while j < len(cmds):
+            c = cmds[j]
+            if c.indent == c_indent and c.code in (402, 403, 404):
+                if c.code == 402 and c.parameters:
+                    cur_b = int(c.parameters[0])
+                    branches[cur_b] = []
+                elif c.code == 403:
+                    cur_b = None
+                elif c.code == 404:
+                    break
+            elif cur_b is not None and c.indent > c_indent:
+                branches[cur_b].append(c)
+            j += 1
+
+        if not branches:
+            continue
+
+        # Collect shared post-choice gold deduction & linear price increment after 404.
+        shared_cost_const = 0
+        shared_cost_var = None
+        shared_step_vars = {}
+        shared_bad = False
+        if j < len(cmds) and cmds[j].code == 404 and cmds[j].indent == c_indent:
+            k_post = j + 1
+            while k_post < len(cmds):
+                pc = cmds[k_post]
+                if pc.indent < c_indent:
+                    break
+                if pc.indent == c_indent:
+                    if pc.code in (102, 111, 115, 402, 403, 404, 411, 412):
                         break
-                elif cur_b is not None and c.indent > c_indent:
-                    branches[cur_b].append(c)
-                j += 1
-
-            if not branches:
-                continue
-
-            # Collect shared post-choice gold deduction & linear price increment after 404.
-            shared_cost_const = 0
-            shared_cost_var = None
-            shared_step_vars = {}
-            if j < len(cmds) and cmds[j].code == 404 and cmds[j].indent == c_indent:
-                k_post = j + 1
-                while k_post < len(cmds):
-                    pc = cmds[k_post]
-                    if pc.indent < c_indent:
+                    if pc.code in (123, 201, 301, 353, 354):
+                        shared_bad = True
                         break
-                    if pc.indent == c_indent:
-                        if pc.code in (102, 111, 115, 402, 403, 404, 411, 412):
-                            break
-                        if pc.code == 125 and len(pc.parameters) >= 3 and pc.parameters[0] == 1:
-                            if pc.parameters[1] == 0:
-                                shared_cost_const += int(pc.parameters[2])
-                            elif pc.parameters[1] == 1:
-                                shared_cost_var = int(pc.parameters[2])
-                        elif pc.code == 122 and len(pc.parameters) >= 5:
-                            v0, v1, op, src, val = pc.parameters[:5]
-                            if v0 == v1 and op == 1 and src == 0:
-                                shared_step_vars[v0] = shared_step_vars.get(v0, 0) + int(val)
-                    k_post += 1
-
-            parsed_branches = []
-            has_mdef = False
-            for b_idx, b_raw in sorted(branches.items()):
-                b_cmds = _strip_inner_else(b_raw)
-                cost_const = 0
-                cost_var = None
-                step_vars = {}
-                d_hp = 0
-                d_atk = 0
-                d_def = 0
-                d_ward = 0
-                key_gains = {}
-                bad_exp_cost = False
-                exits_early = any(bc.code == 115 for bc in b_cmds)
-
-                for bc in b_cmds:
-                    if bc.code == 315 and len(bc.parameters) >= 4 and bc.parameters[1] == 1:
-                        bad_exp_cost = True
-                    elif bc.code == 125 and len(bc.parameters) >= 3 and bc.parameters[0] == 1:
-                        if bc.parameters[1] == 0:
-                            cost_const += int(bc.parameters[2])
-                        elif bc.parameters[1] == 1:
-                            cost_var = int(bc.parameters[2])
-                    elif bc.code == 122 and len(bc.parameters) >= 5:
-                        v0, v1, op, src, val = bc.parameters[:5]
+                    if pc.code == 311 and len(pc.parameters) >= 2 and pc.parameters[1] != 0:
+                        shared_bad = True
+                        break
+                    if pc.code == 317 and len(pc.parameters) >= 3 and pc.parameters[2] != 0:
+                        shared_bad = True
+                        break
+                    if pc.code == 125 and len(pc.parameters) >= 3 and pc.parameters[0] == 1:
+                        if pc.parameters[1] == 0:
+                            shared_cost_const += int(pc.parameters[2])
+                        elif pc.parameters[1] == 1:
+                            shared_cost_var = int(pc.parameters[2])
+                    elif pc.code == 122 and len(pc.parameters) >= 5:
+                        v0, v1, op, src, val = pc.parameters[:5]
                         if v0 == v1 and op == 1 and src == 0:
-                            step_vars[v0] = step_vars.get(v0, 0) + int(val)
-                    elif bc.code == 317 and len(bc.parameters) >= 5 and bc.parameters[2] == 0 and bc.parameters[3] == 0:
+                            shared_step_vars[v0] = shared_step_vars.get(v0, 0) + int(val)
+                k_post += 1
+
+        parsed_branches = []
+        has_mdef = False
+        for b_idx, b_raw in sorted(branches.items()):
+            b_cmds = _strip_inner_else(b_raw)
+            branch_gold_vars = set(gold_vars)
+            cost_const = 0
+            cost_var = None
+            step_vars = {}
+            d_hp = 0
+            d_atk = 0
+            d_def = 0
+            d_ward = 0
+            key_gains = {}
+            bad_branch = False
+            exits_early = any(bc.code == 115 for bc in b_cmds)
+
+            for bc in b_cmds:
+                if bc.code in (123, 201, 301, 353, 354):
+                    bad_branch = True
+                    break
+                if bc.code == 121 and not _standard_switch_command(bc):
+                    bad_branch = True
+                    break
+                if bc.code == 111:
+                    if not _is_gold_shop_111(bc, branch_gold_vars, lazy_init_vars):
+                        bad_branch = True
+                        break
+                elif bc.code == 315 and len(bc.parameters) >= 4 and bc.parameters[1] == 1:
+                    bad_branch = True
+                    break
+                elif bc.code in (126, 127, 128) and len(bc.parameters) >= 2 and bc.parameters[1] == 1:
+                    bad_branch = True
+                    break
+                elif bc.code == 125 and len(bc.parameters) >= 3 and bc.parameters[0] == 1:
+                    if bc.parameters[1] == 0:
+                        cost_const += int(bc.parameters[2])
+                    elif bc.parameters[1] == 1:
+                        cost_var = int(bc.parameters[2])
+                elif bc.code == 122 and len(bc.parameters) >= 5:
+                    v0, v1, op, src, val = bc.parameters[:5]
+                    if v0 == v1 and op == 0 and src == 7 and val == 2:
+                        branch_gold_vars.add(int(v0))
+                    elif v0 == v1 and op == 1 and src == 0:
+                        step_vars[v0] = step_vars.get(v0, 0) + int(val)
+                elif bc.code == 317:
+                    if (
+                        len(bc.parameters) >= 5
+                        and bc.parameters[0] in (0, 1)
+                        and bc.parameters[1] in (2, 3, 5)
+                        and bc.parameters[2] == 0
+                        and bc.parameters[3] == 0
+                        and int(bc.parameters[4]) > 0
+                    ):
                         sc, gain = int(bc.parameters[1]), int(bc.parameters[4])
                         if sc == 2:
                             d_atk += gain
@@ -1531,15 +1632,32 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                             d_def += gain
                         elif sc == 5:
                             d_ward += gain
-                    elif bc.code == 311 and len(bc.parameters) >= 4 and bc.parameters[1] == 0 and bc.parameters[2] == 0:
+                    else:
+                        bad_branch = True
+                        break
+                elif bc.code == 311:
+                    if (
+                        len(bc.parameters) >= 4
+                        and bc.parameters[0] in (0, 1)
+                        and bc.parameters[1] == 0
+                        and bc.parameters[2] == 0
+                        and int(bc.parameters[3]) > 0
+                    ):
                         d_hp += int(bc.parameters[3])
+                    else:
+                        bad_branch = True
+                        break
 
-                if not exits_early and cost_const == 0 and cost_var is None and (shared_cost_const > 0 or shared_cost_var is not None):
-                    cost_const = shared_cost_const
-                    cost_var = shared_cost_var
-                    for sv_k, sv_v in shared_step_vars.items():
-                        step_vars[sv_k] = step_vars.get(sv_k, 0) + sv_v
+            if not exits_early and shared_bad:
+                bad_branch = True
 
+            if not bad_branch and not exits_early and cost_const == 0 and cost_var is None and (shared_cost_const > 0 or shared_cost_var is not None):
+                cost_const = shared_cost_const
+                cost_var = shared_cost_var
+                for sv_k, sv_v in shared_step_vars.items():
+                    step_vars[sv_k] = step_vars.get(sv_k, 0) + sv_v
+
+            if not bad_branch:
                 for kind, iid, qty in _item_grants(b_cmds, init_info["ce11_mode"]):
                     if kind == "item":
                         c_i = _item_key_color(iid, item_names, kmap)
@@ -1547,54 +1665,72 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                             key_gains[c_i] = key_gains.get(c_i, 0) + qty
 
                 for block in _join_scripts(b_cmds):
-                    for m in ACTOR_GAIN_RE.finditer(block):
-                        stat_nm, amt = m.group(1), int(m.group(2))
-                        if stat_nm == "hp":
-                            d_hp += amt
-                        elif stat_nm == "str":
-                            d_atk += amt
-                        elif stat_nm == "dex":
-                            d_def += amt
-                        elif stat_nm == "int":
-                            d_ward += amt
+                    for raw_line in block.splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith("#"):
+                            continue
+                        if m := ACTOR_GAIN_RE.fullmatch(line):
+                            stat_nm, amt = m.group(1), int(m.group(2))
+                            if amt <= 0:
+                                bad_branch = True
+                                break
+                            if stat_nm == "hp":
+                                d_hp += amt
+                            elif stat_nm == "str":
+                                d_atk += amt
+                            elif stat_nm == "dex":
+                                d_def += amt
+                            elif stat_nm == "int":
+                                d_ward += amt
+                        elif m := GAIN_ITEM_RE.fullmatch(line):
+                            if int(m.group(2)) < 0:
+                                bad_branch = True
+                                break
+                        else:
+                            bad_branch = True
+                            break
+                    if bad_branch:
+                        break
 
-                if bad_exp_cost:
-                    continue
-                if d_ward > 0:
-                    has_mdef = True
-                has_reward = (d_hp > 0 or d_atk > 0 or d_def > 0 or d_ward > 0 or bool(key_gains))
-                has_cost = (cost_const > 0) or (cost_var is not None)
-                if not (has_reward and has_cost):
-                    continue
-
-                label = labels[b_idx] if b_idx < len(labels) else f"选项{b_idx + 1}"
-                step = step_vars.get(cost_var, 0) if cost_var is not None else 0
-                keys_tup = tuple((c_i, q) for c_i, q in sorted(key_gains.items()) if q > 0)
-                parsed_branches.append((label, cost_const, cost_var, step, d_hp, d_atk, d_def, d_ward, keys_tup))
-
-            if not parsed_branches:
+            if bad_branch:
+                continue
+            if d_ward > 0:
+                has_mdef = True
+            has_reward = (d_hp > 0 or d_atk > 0 or d_def > 0 or d_ward > 0 or bool(key_gains))
+            has_cost = (cost_const > 0) or (cost_var is not None)
+            if not (has_reward and has_cost):
                 continue
 
-            esc_vars = {(cv, st) for _, cc, cv, st, *_ in parsed_branches if cc == 0 and cv is not None and st > 0}
-            if len(esc_vars) == 1 and all(cc == 0 and cv is not None and st > 0 for _, cc, cv, st, *_ in parsed_branches):
-                var_id, step = next(iter(esc_vars))
-                raw_init = int(vars_init.get(var_id, 0))
-                base = max(raw_init if raw_init > 0 else lazy_init_vars.get(var_id, 20), 1)
-                cid = get_counter(("var", var_id), 0)
-                opts = tuple(
-                    ShopOption(lbl, None, hp=hp, attack=atk, defense=dfn, ward=wrd, keys=kt)
-                    for lbl, _, _, _, hp, atk, dfn, wrd, kt in parsed_branches
-                )
-                return ShopIR(eid, pos, ename or "商店", "gold", ("linear", base, step), cid, opts), has_mdef
+            label = labels[b_idx] if b_idx < len(labels) else f"选项{b_idx + 1}"
+            step = step_vars.get(cost_var, 0) if cost_var is not None else 0
+            keys_tup = tuple((c_i, q) for c_i, q in sorted(key_gains.items()) if q > 0)
+            parsed_branches.append((label, cost_const, cost_var, step, d_hp, d_atk, d_def, d_ward, keys_tup))
 
-            # Fixed prices (resolve any non-escalating variable cost from vars_init)
-            fixed_opts = []
-            for lbl, cc, cv, _, hp, atk, dfn, wrd, kt in parsed_branches:
-                eff_cost = cc if cv is None else cc + int(vars_init.get(cv, 0))
-                if eff_cost > 0:
-                    fixed_opts.append(ShopOption(lbl, eff_cost, hp=hp, attack=atk, defense=dfn, ward=wrd, keys=kt))
-            if fixed_opts:
-                return ShopIR(eid, pos, ename or "商店", "gold", ("fixed",), -1, tuple(fixed_opts)), has_mdef
+        if not parsed_branches:
+            continue
+
+        esc_vars = {(cv, st) for _, cc, cv, st, *_ in parsed_branches if cc == 0 and cv is not None and st > 0}
+        if len(esc_vars) == 1 and all(cc == 0 and cv is not None and st > 0 for _, cc, cv, st, *_ in parsed_branches):
+            var_id, step = next(iter(esc_vars))
+            raw_init = int(vars_init.get(var_id, 0))
+            base = raw_init if raw_init > 0 else lazy_init_vars.get(var_id, 0)
+            if base <= 0:
+                continue
+            cid = get_counter(("var", var_id), 0)
+            opts = tuple(
+                ShopOption(lbl, None, hp=hp, attack=atk, defense=dfn, ward=wrd, keys=kt)
+                for lbl, _, _, _, hp, atk, dfn, wrd, kt in parsed_branches
+            )
+            return ShopIR(eid, pos, ename or "商店", "gold", ("linear", base, step), cid, opts), has_mdef
+
+        # Fixed prices (resolve any non-escalating variable cost from vars_init)
+        fixed_opts = []
+        for lbl, cc, cv, _, hp, atk, dfn, wrd, kt in parsed_branches:
+            eff_cost = cc if cv is None else cc + int(vars_init.get(cv, 0))
+            if eff_cost > 0:
+                fixed_opts.append(ShopOption(lbl, eff_cost, hp=hp, attack=atk, defense=dfn, ward=wrd, keys=kt))
+        if fixed_opts:
+            return ShopIR(eid, pos, ename or "商店", "gold", ("fixed",), -1, tuple(fixed_opts)), has_mdef
     return None
 
 
