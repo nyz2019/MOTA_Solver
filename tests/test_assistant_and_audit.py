@@ -422,5 +422,112 @@ class DesignerAuditTests(unittest.TestCase):
             live_tower.verify_records(forged_live, require_economy=True)
 
 
+class AuditH7ToolchainSyncTests(unittest.TestCase):
+    """Formal regression tests for H7 toolchain sync bugs (audit / assistant / visualizer)."""
+
+    def test_h7_1_audit_trade_key_supply(self):
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "trade", ("gold", 10, 0, 0, 0, 0, ((0, 1),)), "KeyMerchant", "KeyMerchant"),
+            EventIR(2, (1, 2, 0), "door", 0, "黄门", "黄门"),
+            EventIR(3, (1, 3, 0), "goal", None, "Exit", "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=20)
+        tower = StaticTowerIR("H7_TradeKey", cells, {}, events, init, (1, 3, 0), (1, 3, 0), metadata={"init_gold": 20})
+        rep = audit_tower(tower, seconds=2.0, width=64)
+        codes = [f["code"] for f in rep["findings"]]
+        self.assertNotIn("zero_key_supply", codes)
+
+    def test_h7_2_assistant_hatred_propagated(self):
+        cells = {(1, 0, 0), (1, 1, 0)}
+        hat_enemy = (100, 20, 0, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.0, 0, 1))
+        events = [EventIR(1, (1, 1, 0), "monster", hat_enemy, "HatredMob", "HatredMob")]
+        init = IRState((1, 0, 0), 1000, 50, 10, 0, 0, 0, (0, 0, 0, 0), 0, hatred=500)
+        tower = StaticTowerIR(
+            "H7_Hatred", cells, {}, events, init, (1, 1, 0), (1, 1, 0),
+            hatred_step=10, hatred_halve=True, init_hatred=500,
+        )
+        expected = tower.battle_loss(hat_enemy, init.attack, init.defense, init.ward, hero_hp=init.hp, hatred=init.hatred)
+        radar = compute_breakpoint_radar(tower, init)
+        self.assertEqual(len(radar), 1)
+        self.assertEqual(radar[0]["current_loss"], expected)
+
+    def test_h7_3_assistant_warnings_count_bomb_and_wand(self):
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0)}
+        unbreakable = (500, 500, 999, 0, 0, False, 1, 0, 0)
+        events = [
+            EventIR(1, (1, 1, 0), "monster", unbreakable, "IronBoss", "IronBoss"),
+            EventIR(2, (1, 2, 0), "goal", None, "Exit", "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, bombs=1)
+        tower = StaticTowerIR("H7_BombLive", cells, {}, events, init, (1, 2, 0), (1, 2, 0), bombable_events=[0])
+        adv = advise_live_state(tower, init, seconds=2.0, width=64)
+        self.assertEqual(adv["status"], "solved")
+        self.assertNotIn("no_safe_action", [w["code"] for w in adv["warnings"]])
+
+    def test_h7_4_assistant_respects_moved_snipe_pos(self):
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 1, 1)}
+        snipe_mob = (100, 20, 0, 0, 0, False, 1, 0, 0)
+        side_mob = (100, 20, 0, 0, 0, False, 1, 0, 0)
+        events = [
+            EventIR(1, (1, 1, 0), "monster", snipe_mob, "SnipeMob", "SnipeMob"),
+            EventIR(2, (1, 1, 1), "monster", side_mob, "SideMob", "SideMob"),
+        ]
+        init = IRState((1, 0, 0), 500, 50, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR("H7_SnipeRadar", cells, {}, events, init, (1, 1, 1), (1, 1, 1), snipe_enemies=[(0, 10, False)])
+        pushed_state = IRState((1, 0, 0), 500, 50, 10, 0, 0, 0, (0, 0, 0, 0), 0, snipe_pos=((1, 2, 0),))
+        radar_ids = {r["event_index"] for r in compute_breakpoint_radar(tower, pushed_state)}
+        self.assertIn(1, radar_ids)
+
+    def test_h7_5_companion_http_preserves_s2_fields(self):
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0)}
+        unbreakable = (500, 500, 999, 0, 0, False, 1, 0, 0)
+        events = [
+            EventIR(1, (1, 1, 0), "monster", unbreakable, "IronBoss", "IronBoss"),
+            EventIR(2, (1, 2, 0), "goal", None, "Exit", "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, bombs=0)
+        tower = StaticTowerIR("H7_HttpBombs", cells, {}, events, init, (1, 2, 0), (1, 2, 0), bombable_events=[0])
+        server = make_companion_server(tower, host="127.0.0.1", port=0, seconds=1.5, width=64)
+        port = server.server_address[1]
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            req = Request(
+                f"http://127.0.0.1:{port}/api/advise",
+                data=json.dumps({"bombs": 1}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            self.assertEqual(data.get("status"), "solved")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_h7_6_visualizer_stat_and_js_combat_formula(self):
+        from mota.visualizer import _describe_event_value, _infer_icon_hint, render_route_html
+
+        blue_gem = EventIR(1, (1, 1, 0), "stat", (3, 5), "BlueOrb", "BlueOrb")
+        multi_stat = EventIR(2, (1, 2, 0), "stat", ((2, 3), (3, 4), (5, 5)), "TriOrb", "TriOrb")
+        self.assertEqual(_describe_event_value(blue_gem, ("黄", "蓝", "红", "绿")), "防+5")
+        self.assertEqual(_infer_icon_hint("stat", "BlueOrb", (3, 5)), "gem-blue")
+        self.assertEqual(_describe_event_value(multi_stat, ("黄", "蓝", "红", "绿")), "攻+3 / 防+4 / 魔防+5")
+        self.assertEqual(_infer_icon_hint("stat", "TriOrb", ((2, 3), (3, 4), (5, 5))), "gem-all")
+
+        cells = {(1, 0, 0), (1, 1, 0)}
+        mob = (100, 10, 0, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 100, 0.2, 0))
+        events = [EventIR(1, (1, 1, 0), "monster", mob, "VampFixed", "VampFixed")]
+        init = IRState((1, 0, 0), 500, 100, 10, 100, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR("H7_Vis", cells, {}, events, init, (1, 1, 0), (1, 1, 0))
+        html_out = render_route_html(tower, [])
+        self.assertIn("const counterTurns = (counterMode === 3) ? heroTurns : (enemyTurns + 1);", html_out)
+        self.assertIn("const extraDmg = breakDmg + purgeDmg + vampDmg + (counterFlat ? counterTurns * counterFlat : 0);", html_out)
+        self.assertIn("let loss = Math.max(0, enemyTurns * perHit * hits + extraDmg - effWard) + fixedDmg + (hasHatred ? (hatred || 0) : 0);", html_out)
+        self.assertIn('if (difficulty === "normal")', html_out)
+        self.assertIn("if (selfDestruct && heroHp > 0 && loss < heroHp)", html_out)
+
+
 if __name__ == "__main__":
     unittest.main()

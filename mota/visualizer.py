@@ -92,17 +92,29 @@ def _describe_event_value(ev, key_names):
         return f"属性点 +{int(val)}"
     if kind == "toll" and isinstance(val, (int, float)):
         return f"过路费 -{int(val)} 金币"
-    if kind == "stat" and isinstance(val, (tuple, list)) and len(val) >= 3:
-        parts = []
-        if val[0]:
-            parts.append(f"攻+{val[0]}")
-        if val[1]:
-            parts.append(f"防+{val[1]}")
-        if val[2]:
-            parts.append(f"魔防+{val[2]}")
-        if len(val) >= 4 and val[3]:
-            parts.append(f"HP+{val[3]}")
-        return " / ".join(parts) or "属性提升"
+    if kind == "stat" and isinstance(val, (tuple, list)) and val:
+        stat_labels = {2: "攻", 3: "防", 5: "魔防"}
+        if isinstance(val[0], (tuple, list)) or (len(val) == 2 and isinstance(val[0], int) and val[0] in stat_labels):
+            pairs = val if isinstance(val[0], (tuple, list)) else (val,)
+            parts = []
+            for item in pairs:
+                if isinstance(item, (tuple, list)) and len(item) >= 2 and isinstance(item[0], int):
+                    sid, gain = item[0], item[1]
+                    if gain:
+                        lbl = stat_labels.get(sid, f"属性{sid}")
+                        parts.append(f"{lbl}{'+' if gain > 0 else ''}{gain}")
+            return " / ".join(parts) or "属性提升"
+        if len(val) >= 3:
+            parts = []
+            if val[0]:
+                parts.append(f"攻+{val[0]}")
+            if val[1]:
+                parts.append(f"防+{val[1]}")
+            if val[2]:
+                parts.append(f"魔防+{val[2]}")
+            if len(val) >= 4 and val[3]:
+                parts.append(f"HP+{val[3]}")
+            return " / ".join(parts) or "属性提升"
     if kind == "equip" and isinstance(val, (tuple, list)) and len(val) >= 4:
         parts = [f"槽位#{val[0]}"]
         if val[1]:
@@ -183,16 +195,34 @@ def _infer_icon_hint(kind, name, value=None):
             return "sword"
         if "盾" in nm or "甲" in nm or "铠" in nm:
             return "shield"
-        if isinstance(value, (tuple, list)) and len(value) >= 3:
-            nonzero = sum(1 for x in value[:3] if x)
-            if nonzero >= 2:
-                return "gem-all"
-            if value[0] > 0:
-                return "gem-red"
-            if value[1] > 0:
-                return "gem-blue"
-            if value[2] > 0:
-                return "gem-green"
+        if isinstance(value, (tuple, list)) and value:
+            if isinstance(value[0], (tuple, list)) or (
+                len(value) == 2 and isinstance(value[0], int) and value[0] in (2, 3, 5)
+            ):
+                pairs = value if isinstance(value[0], (tuple, list)) else (value,)
+                gains = {2: 0, 3: 0, 5: 0}
+                for item in pairs:
+                    if isinstance(item, (tuple, list)) and len(item) >= 2 and item[0] in gains:
+                        gains[item[0]] += item[1]
+                nonzero = sum(1 for g in gains.values() if g)
+                if nonzero >= 2:
+                    return "gem-all"
+                if gains[2] > 0:
+                    return "gem-red"
+                if gains[3] > 0:
+                    return "gem-blue"
+                if gains[5] > 0:
+                    return "gem-green"
+            elif len(value) >= 3:
+                nonzero = sum(1 for x in value[:3] if x)
+                if nonzero >= 2:
+                    return "gem-all"
+                if value[0] > 0:
+                    return "gem-red"
+                if value[1] > 0:
+                    return "gem-blue"
+                if value[2] > 0:
+                    return "gem-green"
         if "蓝" in nm or "防" in nm:
             return "gem-blue"
         if "绿" in nm or "魔" in nm:
@@ -1000,6 +1030,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "ward": int(init.ward),
             "gold": int(getattr(init, "gold", 0)),
             "xp": int(init.xp),
+            "hatred": int(getattr(init, "hatred", 0)),
             "keys": [int(k) for k in init.keys],
             "walk": [[init_pos[0], init_pos[1], init_pos[2]]],
         }
@@ -1032,6 +1063,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "ward": int(first.get("魔防", 0)),
             "gold": int(first.get("金币", 0)),
             "xp": int(first.get("EXP", 0)),
+            "hatred": int(first.get("仇恨", 0)),
             "keys": [int(k) for k in first.get("钥匙", (0, 0, 0, 0))],
             "walk": [[start_pos[0], start_pos[1], start_pos[2]]],
         }
@@ -1040,7 +1072,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "step": 0, "floor": 0, "x": 0, "y": 0, "ev_floor": 0, "ev_x": 0, "ev_y": 0,
             "dir": "down", "kind": "start", "label": "起点", "narration": "起点",
             "option": "", "cost": 0, "currency": "", "hp_delta": 0,
-            "hp": 0, "atk": 0, "def": 0, "ward": 0, "gold": 0, "xp": 0,
+            "hp": 0, "atk": 0, "def": 0, "ward": 0, "gold": 0, "xp": 0, "hatred": 0,
             "keys": [0, 0, 0, 0], "walk": [],
         }
 
@@ -1125,6 +1157,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "ward": ward,
             "gold": gold,
             "xp": xp,
+            "hatred": int(rec.get("仇恨", 0)),
             "keys": keys,
             "walk": walk,
         }
@@ -1884,7 +1917,7 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
   }});
 
   // Exact browser mirror of StaticTowerIR.battle_loss
-  function battleLoss(enemy, atk, def, ward, heroHp) {{
+  function battleLoss(enemy, atk, def, ward, heroHp, hatred = 0) {{
     if (!enemy || enemy.length < 7) return null;
     const hp = enemy[0], eAtk = enemy[1], eDef = enemy[2];
     const first = Boolean(enemy[4]), magic = enemy[5], hits = Math.max(1, enemy[6] || 1);
@@ -1900,13 +1933,17 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
       effWard = effWard + Math.floor(effWard / 2);
     }}
     let defEff = (magic === 1 || magic === true) ? 0 : (def - Math.trunc(def * Number(magic || 0)));
-    let breakDmg = 0, counterFlat = 0, counterAtk = 0, purgeDmg = 0, fixedDmg = 0, vampDmg = 0, vampAdd = false;
+    let breakDmg = 0, counterFlat = 0, counterAtk = 0, purgeDmg = 0, fixedDmg = 0, vampDmg = 0;
+    let counterMode = 0, vampAdd = false, hasHatred = false, selfDestruct = false;
     if (extra.length > 0) {{
-      const breakArmor = extra[0] || 0, counterRatio = extra[1] || 0, counterMode = extra[2] || 0;
+      const breakArmor = extra[0] || 0, counterRatio = extra[1] || 0;
+      counterMode = extra[2] || 0;
       const purgeRatio = extra[3] || 0;
       fixedDmg = extra[4] || 0;
       const vampRatio = extra[5] || 0;
       vampAdd = Boolean(extra[6]);
+      hasHatred = Boolean(extra[7]);
+      selfDestruct = Boolean(extra[8]);
       if (vampRatio && heroHp > 0) vampDmg = Math.trunc(heroHp * vampRatio);
       if (breakArmor) breakDmg = Math.trunc(def * breakArmor);
       if (counterRatio && counterMode === 2) counterAtk = Math.trunc(atk * counterRatio);
@@ -1917,9 +1954,18 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
     const heroTurns = Math.floor((effHp + strike - 1) / strike);
     const enemyTurns = heroTurns - 1 + (first ? 1 : 0);
     const perHit = Math.max(0, eAtk + counterAtk - defEff);
-    const counterTurns = (extra[2] === 3) ? heroTurns : enemyTurns;
-    const raw = enemyTurns * perHit * hits + counterTurns * counterFlat + breakDmg + purgeDmg + fixedDmg;
-    return Math.max(0, raw - effWard) + vampDmg;
+    const counterTurns = (counterMode === 3) ? heroTurns : (enemyTurns + 1);
+    const extraDmg = breakDmg + purgeDmg + vampDmg + (counterFlat ? counterTurns * counterFlat : 0);
+    let loss = Math.max(0, enemyTurns * perHit * hits + extraDmg - effWard) + fixedDmg + (hasHatred ? (hatred || 0) : 0);
+    if (difficulty === "normal") {{
+      loss = Math.trunc(loss * 0.96);
+    }} else if (difficulty === "easy") {{
+      loss = Math.trunc(loss * 0.90);
+    }}
+    if (selfDestruct && heroHp > 0 && loss < heroHp) {{
+      loss = heroHp - 1;
+    }}
+    return loss;
   }}
 
   function enemyTraits(enemy) {{
@@ -1936,6 +1982,8 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
     if (ex[3]) t.push("净化");
     if (ex[4]) t.push("固伤" + ex[4]);
     if (ex[5]) t.push((ex[6] ? "吸血+" : "吸血") + Math.round(ex[5] * 100) + "%");
+    if (ex[7]) t.push("仇恨");
+    if (ex[8]) t.push("自爆");
     return t;
   }}
 
@@ -2116,12 +2164,12 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
         const key = (resolved.name || ev.name) + "|" + en.join(",");
         if (seen.has(key)) continue;
         seen.add(key);
-        const baseLoss = battleLoss(en, s.atk, s.def, s.ward, s.hp);
+        const baseLoss = battleLoss(en, s.atk, s.def, s.ward, s.hp, s.hatred || 0);
         let bestSave = 0;
         let breaksDef = false;
         let bestTip = "";
         for (const d of deltas) {{
-          const atkLoss = battleLoss(en, s.atk + d, s.def, s.ward, s.hp);
+          const atkLoss = battleLoss(en, s.atk + d, s.def, s.ward, s.hp, s.hatred || 0);
           if (atkLoss !== null) {{
             if (baseLoss === null) {{
               if (!breaksDef) {{
@@ -2137,7 +2185,7 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
               }}
             }}
           }}
-          const defLoss = battleLoss(en, s.atk, s.def + d, s.ward, s.hp);
+          const defLoss = battleLoss(en, s.atk, s.def + d, s.ward, s.hp, s.hatred || 0);
           if (defLoss !== null && baseLoss !== null && defLoss < baseLoss) {{
             const saved = baseLoss - defLoss;
             if (saved > bestSave) {{
@@ -2282,8 +2330,8 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
           const planTxt = ev.cleared_step ? ("本路线将在第 #" + ev.cleared_step + " 步处理") : "本路线未触发/保留到终局";
           if (ev.kind === "monster" && resolved.enemy) {{
             const en = resolved.enemy;
-            const loss = battleLoss(en, s.atk, s.def, s.ward, s.hp);
-            const nextLoss = battleLoss(en, s.atk + 1, s.def, s.ward, s.hp);
+            const loss = battleLoss(en, s.atk, s.def, s.ward, s.hp, s.hatred || 0);
+            const nextLoss = battleLoss(en, s.atk + 1, s.def, s.ward, s.hp, s.hatred || 0);
             const traits = enemyTraits(en);
 
             if (showDamage) {{

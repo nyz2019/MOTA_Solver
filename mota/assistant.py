@@ -92,23 +92,71 @@ def with_live_state(tower: StaticTowerIR, live_state) -> StaticTowerIR:
     )
 
 
+def _live_contacts_and_cells(tower: StaticTowerIR, state, *, need_cells=True):
+    """Return (contacts_map, reachable_cells) respecting dynamic snipe/pincer/hazard state."""
+    if getattr(tower, "uses_snipe_state", False) or getattr(tower, "uses_pincer_state", False):
+        contacts = tower.state_contacts(state)
+        if not need_cells:
+            return contacts, set()
+        if getattr(tower, "uses_snipe_state", False):
+            done = state.done
+            snipe0 = getattr(state, "snipe_pos", ())
+            live_snipes = {
+                s_p
+                for slot, s_p in enumerate(snipe0)
+                if s_p is not None and not (done & (1 << tower.snipe_indices[slot]))
+            }
+            gate_closed = (done & tower.sentries) != tower.sentries
+            cells = {state.at}
+            stack = [state.at]
+            while stack:
+                cur = stack.pop()
+                for target, _dir in tower.neighbors.get(cur, ()):
+                    if target in live_snipes:
+                        continue
+                    ns_idx = tower.non_snipe_event_at.get(target)
+                    if ns_idx is not None and not (done & (1 << ns_idx)):
+                        continue
+                    if target not in tower.cells or (gate_closed and target == tower.gate_at):
+                        continue
+                    creq = tower.cell_prereqs.get(target)
+                    if creq and (done & creq) != creq:
+                        continue
+                    landing = tower.portals.get(target, target)
+                    if landing in tower.cells and landing not in cells:
+                        cells.add(landing)
+                        stack.append(landing)
+            return contacts, cells
+        _, cells = tower.reach(state.done, state.at)
+        return contacts, cells
+    raw_contacts, cells = tower.reach(state.done, state.at)
+    cur_snipe = getattr(state, "snipe_pos", ())
+    contacts = {idx: (orig, 0, cur_snipe) for idx, (orig, _direction) in raw_contacts.items()}
+    return contacts, cells
+
+
 def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3, 5), top_n=8):
     """Rank reachable monsters by HP saved from small ATK/DEF increments (临界点雷达)."""
-    contacts, _ = tower.reach(state.done, state.at)
+    contacts, _ = _live_contacts_and_cells(tower, state, need_cells=False)
+    hatred = getattr(state, "hatred", 0)
     entries = []
     for idx in contacts:
         ev = tower.events[idx]
         if ev.kind != "monster":
             continue
         eff_enemy = tower.effective_enemy(idx, state.done)
-        base_loss = tower.battle_loss(eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp)
+        base_loss = tower.battle_loss(
+            eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp, hatred=hatred,
+        )
         atk_gains = {}
         def_gains = {}
         best_save = 0
         best_tip = None
 
         for d in deltas:
-            new_atk_loss = tower.battle_loss(eff_enemy, state.attack + d, state.defense, state.ward, hero_hp=state.hp)
+            new_atk_loss = tower.battle_loss(
+                eff_enemy, state.attack + d, state.defense, state.ward, hero_hp=state.hp, hatred=hatred,
+            )
             if new_atk_loss is not None:
                 if base_loss is None:
                     atk_gains[f"+{d}atk"] = "breaks_defense"
@@ -122,7 +170,9 @@ def compute_breakpoint_radar(tower: StaticTowerIR, state, *, deltas=(1, 2, 3, 5)
                         best_save = saved
                         best_tip = f"+{d}攻省{saved}血"
 
-            new_def_loss = tower.battle_loss(eff_enemy, state.attack, state.defense + d, state.ward, hero_hp=state.hp)
+            new_def_loss = tower.battle_loss(
+                eff_enemy, state.attack, state.defense + d, state.ward, hero_hp=state.hp, hatred=hatred,
+            )
             if new_def_loss is not None and base_loss is not None and new_def_loss < base_loss:
                 saved = base_loss - new_def_loss
                 def_gains[f"+{d}def"] = saved
@@ -150,7 +200,8 @@ def compute_shop_what_if(tower: StaticTowerIR, state):
     """Evaluate marginal value of each reachable shop option against currently reachable monsters."""
     if not tower.shops:
         return []
-    contacts, cells = tower.reach(state.done, state.at)
+    contacts, cells = _live_contacts_and_cells(tower, state)
+    hatred = getattr(state, "hatred", 0)
     reachable_monsters = [
         (idx, tower.effective_enemy(idx, state.done))
         for idx in contacts
@@ -176,13 +227,16 @@ def compute_shop_what_if(tower: StaticTowerIR, state):
             if opt.attack or opt.defense or opt.ward:
                 after_hp = max(1, state.hp + opt.hp)
                 for _m_idx, eff_enemy in reachable_monsters:
-                    before = tower.battle_loss(eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp)
+                    before = tower.battle_loss(
+                        eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp, hatred=hatred,
+                    )
                     after = tower.battle_loss(
                         eff_enemy,
                         state.attack + opt.attack,
                         state.defense + opt.defense,
                         state.ward + opt.ward,
                         hero_hp=after_hp,
+                        hatred=hatred,
                     )
                     if before is None and after is not None:
                         broken_count += 1
@@ -210,25 +264,42 @@ def compute_shop_what_if(tower: StaticTowerIR, state):
 
 def compute_live_warnings(tower: StaticTowerIR, state):
     """Detect immediate tactical warnings (unbreakable blockers, scarce keys, no safe move)."""
-    contacts, cells = tower.reach(state.done, state.at)
+    contacts, cells = _live_contacts_and_cells(tower, state)
+    hatred = getattr(state, "hatred", 0)
+    bombs = getattr(state, "bombs", 0)
+    bombable_mask = getattr(tower, "bombable_mask", 0)
+    battle_choices = getattr(tower, "battle_choices", {})
     warnings = []
     safe_moves = 0
     unbreakable = []
     locked_doors = []
 
-    for idx, (origin, _direction) in contacts.items():
+    for idx, (origin, walk_loss, new_snipe) in contacts.items():
         ev = tower.events[idx]
-        nxt = tower.resolve(state, idx, origin)
+        c_idx = 0 if idx in battle_choices else None
+        nxt = tower.resolve(state, idx, origin, walk_loss=walk_loss, choice_idx=c_idx, snipe_pos=new_snipe)
         if nxt is not None:
             safe_moves += 1
         else:
             if ev.kind == "monster":
+                if (
+                    bombs > 0
+                    and (bombable_mask & (1 << idx))
+                    and tower.resolve_bomb(state, idx, origin, walk_loss=walk_loss, snipe_pos=new_snipe) is not None
+                ):
+                    safe_moves += 1
                 eff_enemy = tower.effective_enemy(idx, state.done)
-                loss = tower.battle_loss(eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp)
+                loss = tower.battle_loss(
+                    eff_enemy, state.attack, state.defense, state.ward, hero_hp=state.hp, hatred=hatred,
+                )
                 if loss is None:
                     unbreakable.append(ev.display_name or ev.name)
             elif ev.kind == "door":
                 locked_doors.append(ev.name)
+
+    if getattr(state, "wands", 0) > 0 and getattr(tower, "wand_heal", 0) > 0:
+        if tower.resolve_wand(state, 1) is not None:
+            safe_moves += 1
 
     if tower.shops:
         for s_idx, shop in enumerate(tower.shops):
@@ -349,11 +420,21 @@ def make_companion_server(tower: StaticTowerIR, *, host="127.0.0.1", port=8765, 
                 overrides = {}
                 if "at" in body:
                     overrides["at"] = tuple(body["at"])
-                for field in ("hp", "attack", "defense", "ward", "xp", "rank", "done", "gold"):
+                for field in (
+                    "hp", "attack", "defense", "ward", "xp", "rank", "done", "gold",
+                    "lp", "bombs", "wands", "hatred",
+                ):
                     if field in body and hasattr(tower.initial, field):
                         overrides[field] = int(body[field])
                 if "keys" in body:
                     overrides["keys"] = tuple(int(k) for k in body["keys"])
+                if "shop_counts" in body and hasattr(tower.initial, "shop_counts"):
+                    overrides["shop_counts"] = tuple(int(c) for c in body["shop_counts"])
+                if "snipe_pos" in body and hasattr(tower.initial, "snipe_pos"):
+                    overrides["snipe_pos"] = tuple(
+                        (None if p is None else tuple(int(c) for c in p))
+                        for p in body["snipe_pos"]
+                    )
                 live = replace(tower.initial, **overrides) if overrides else tower.initial
                 budget = float(body.get("seconds", seconds))
                 result = advise_live_state(tower, live, seconds=budget, width=width)

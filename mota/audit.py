@@ -35,10 +35,21 @@ def audit_tower(tower: StaticTowerIR, *, seconds=5.0, width=200):
                         c_idx, cnt = item[0], int(item[1])
                         if 0 <= c_idx < len(key_supply) and cnt > 0:
                             key_supply[c_idx] += cnt
-        elif ev.kind == "trade" and isinstance(ev.value, (tuple, list)) and len(ev.value) >= 3:
-            reward = ev.value[2]
-            if isinstance(reward, dict) and reward.get("keys"):
-                for c_idx, dk in enumerate(reward["keys"]):
+        elif ev.kind == "trade" and isinstance(ev.value, (tuple, list)):
+            if len(ev.value) >= 7 and ev.value[6]:
+                kd = ev.value[6]
+                pairs = (
+                    (kd,)
+                    if (isinstance(kd, (tuple, list)) and len(kd) == 2 and isinstance(kd[0], int))
+                    else kd
+                )
+                for item in pairs:
+                    if isinstance(item, (tuple, list)) and len(item) >= 2 and isinstance(item[0], int):
+                        c_idx, dk = item[0], int(item[1])
+                        if 0 <= c_idx < len(key_supply) and dk > 0:
+                            key_supply[c_idx] += dk
+            elif len(ev.value) >= 3 and isinstance(ev.value[2], dict) and ev.value[2].get("keys"):
+                for c_idx, dk in enumerate(ev.value[2]["keys"]):
                     if c_idx < len(key_supply) and dk > 0:
                         key_supply[c_idx] += int(dk)
         elif ev.kind == "door" and isinstance(ev.value, int) and 0 <= ev.value < len(door_demand):
