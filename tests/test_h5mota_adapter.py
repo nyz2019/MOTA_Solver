@@ -2422,11 +2422,24 @@ class H5motaAdapterTests(unittest.TestCase):
             "values: {redGem: 1, redPotion: 4,},",
         )
 
-        # H6-3: special 22 reads enemy.damage only, never enemy.fixedDamage
+        # H6-3: special 22 reads enemy.damage by default, or enemy.fixedDamage when functions.js specifies it
         e_a = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [22], "fixedDamage": 0, "damage": 50}, "test", {})
         self.assertEqual(e_a[9][4], 50)
         e_b = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [22], "fixedDamage": 50}, "test", {})
         self.assertEqual(e_b[9][4] if len(e_b) > 9 and len(e_b[9]) >= 5 else 0, 0)
+        e_c = _enemy(
+            {"hp": 100, "atk": 10, "def": 0, "special": [22], "fixedDamage": 100},
+            "test", {}, special22_field="fixedDamage",
+        )
+        self.assertEqual(e_c[9][4], 100)
+        corpus_24 = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "24" / "dist"
+        if corpus_24.is_dir():
+            t24 = load_h5mota(corpus_24)
+            brown = [e for e in t24.events if e.kind == "monster" and e.name == "麻衣法师"]
+            red = [e for e in t24.events if e.kind == "monster" and e.name == "红衣法师"]
+            self.assertTrue(brown and red)
+            self.assertEqual(brown[0].value[9][4], 100)
+            self.assertEqual(red[0].value[9][4], 300)
 
         # H6-4: legacy v2.6 / v2.8 special 11 reads enemy.value only, never enemy.vampire
         e_v28 = _enemy({"hp": 100, "atk": 10, "def": 0, "special": [11], "vampire": 0.5, "value": 0.2}, "test", {}, legacy_v28=True)

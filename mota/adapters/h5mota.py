@@ -1090,7 +1090,11 @@ def _parse_enemy_override_value(field, raw, where):
     _reject("dynamic_event", where, f"unsupported enemy override field {field!r}")
 
 
-def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=False, allow_add_point=False):
+def _enemy(
+    enemy, where, flags, values=None, *,
+    legacy_v28=False, legacy_v26=False, allow_add_point=False,
+    special22_field="damage",
+):
     special = enemy.get("special", 0)
     special = special if isinstance(special, list) else [special]
     if any(
@@ -1133,9 +1137,9 @@ def _enemy(enemy, where, flags, values=None, *, legacy_v28=False, legacy_v26=Fal
         )
         if 9 in special else 0.0
     )
-    fixed_raw = enemy.get("damage")
+    fixed_raw = enemy.get(special22_field)
     fixed_raw = 0 if fixed_raw is None else fixed_raw
-    fixed_damage = _number(fixed_raw, f"{where} damage") if 22 in special else 0
+    fixed_damage = _number(fixed_raw, f"{where} {special22_field}") if 22 in special else 0
     vamp_raw = enemy.get("value") if (legacy_v28 or legacy_v26) else enemy.get("vampire")
     vamp_ratio = _ratio(vamp_raw, f"{where} vampire") if 11 in special else 0.0
     vamp_add = bool(enemy.get("add")) if (11 in special and vamp_ratio) else False
@@ -1373,6 +1377,7 @@ class _Project:
         self.has_fly = False
         self.level_choices = []
         self.functions_sha256 = None
+        self.special22_field = "damage"
 
     def scan(self, *, keep_post_win=False):
         self.keep_post_win = bool(keep_post_win)
@@ -1384,6 +1389,12 @@ class _Project:
             except (OSError, UnicodeError) as exc:
                 _reject("parse_error", "functions.js", str(exc))
             self.functions_sha256 = functions_digest(func_src)
+            s22_match = re.search(
+                r"hasSpecial\s*\([^)]*\b22\b[^)]*\)[^{]*\{([^}]*)\}",
+                func_src,
+            )
+            if s22_match and re.search(r"\benemy\s*\.\s*fixedDamage\b", s22_match.group(1)):
+                self.special22_field = "fixedDamage"
             self.read("functions")
         data = self.read("data")
         main = _object(data.get("main", {}), "data.js main")
@@ -2433,6 +2444,7 @@ class _Project:
                     legacy_v28=legacy_v28,
                     legacy_v26=legacy_v26,
                     allow_add_point=bool(self.unit_point_choices),
+                    special22_field=self.special22_field,
                 ),
                 enemy.get("name") or tile_id,
             )
@@ -3638,6 +3650,7 @@ class _Project:
                     new_tup = _enemy(
                         cur, where, self.flags, self.values,
                         legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                        special22_field=self.special22_field,
                     )
                     self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
         for trig_pos, target_pos, eid in sorted(self.targeted_enemy_replacements):
@@ -3648,6 +3661,7 @@ class _Project:
             new_tup = _enemy(
                 enemy_obj, f"replacement {eid}", self.flags, self.values,
                 legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                special22_field=self.special22_field,
             )
             self.enemy_mutations.setdefault(target_pos, []).append((trig_pos, new_tup))
         self.enemy_mutations = {k: tuple(v) for k, v in self.enemy_mutations.items()}
