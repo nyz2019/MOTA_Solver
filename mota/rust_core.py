@@ -149,8 +149,11 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
             if iv > 0:
                 max_lp += iv
         elif k == "toll":
-            if not _fits_i64(v):
+            iv = int(v)
+            if not _fits_i64(iv):
                 return False
+            if iv < 0:
+                max_gold += -iv
         elif k == "key":
             for c, q in _key_pairs(v):
                 ci, qi = int(c), int(q)
@@ -182,6 +185,14 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
                 and _fits_i64(dw)
             ):
                 return False
+            icost = int(cost)
+            if icost < 0:
+                if _cur_s == "gold":
+                    max_gold += -icost
+                elif _cur_s == "xp":
+                    max_xp += -icost
+                elif _cur_s == "lp":
+                    max_lp += -icost
             if dh > 0:
                 max_hp += int(dh)
             if da > 0:
@@ -220,14 +231,14 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
         max_gold += mut_max_gold
 
     init_sc = tuple(getattr(init, "shop_counts", ()))
-    for sh in getattr(tower, "shops", ()):
+    shops = getattr(tower, "shops", ())
+    # Pass 1: validate shop literals and account for negative-cost currency inflows (e.g. key-sell shops).
+    for sh in shops:
+        pkind = sh.pricing[0]
         p1 = int(sh.pricing[1]) if len(sh.pricing) > 1 else 0
         p2 = int(sh.pricing[2]) if len(sh.pricing) > 2 else 0
         if not (_fits_i64(p1) and _fits_i64(p2)):
             return False
-        cur_budget = (
-            max_gold if sh.currency == "gold" else (max_xp if sh.currency == "xp" else max_lp)
-        )
         for oi, opt in enumerate(sh.options):
             if opt.cost is not None and not _fits_i64(opt.cost):
                 return False
@@ -238,8 +249,66 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
                 and _fits_i64(opt.ward)
             ):
                 return False
+            for _c, q in getattr(opt, "keys", ()):
+                if not _fits_i32(q):
+                    return False
             base_cost = sh.price(oi, init_sc)
-            max_buys = (cur_budget // base_cost) if (base_cost > 0 and cur_budget > 0) else 0
+            if base_cost < 0:
+                if opt.cost is None and pkind in ("linear", "quadratic") and p2 > 0:
+                    neg_buys = ((-base_cost) // p2) + 1
+                else:
+                    neg_keys = [(int(c), -int(q)) for c, q in getattr(opt, "keys", ()) if int(q) < 0]
+                    if neg_keys:
+                        neg_buys = min(
+                            (max_keys[c] // need) if 0 <= c < len(max_keys) else 0
+                            for c, need in neg_keys
+                        )
+                    elif opt.hp < 0:
+                        neg_buys = max_hp // (-int(opt.hp))
+                    else:
+                        return False
+                inflow = neg_buys * (-base_cost)
+                if sh.currency == "gold":
+                    max_gold += inflow
+                elif sh.currency == "xp":
+                    max_xp += inflow
+                else:
+                    max_lp += inflow
+
+    # Pass 2: bound stat and key gains across all shop options using updated currency budgets.
+    for sh in shops:
+        pkind = sh.pricing[0]
+        p2 = int(sh.pricing[2]) if len(sh.pricing) > 2 else 0
+        cur_budget = (
+            max_gold if sh.currency == "gold" else (max_xp if sh.currency == "xp" else max_lp)
+        )
+        for oi, opt in enumerate(sh.options):
+            base_cost = sh.price(oi, init_sc)
+            if base_cost > 0:
+                max_buys = (cur_budget // base_cost) if cur_budget > 0 else 0
+            elif opt.cost is None and pkind in ("linear", "quadratic") and p2 > 0:
+                free_buys = ((-base_cost) // p2) + 1
+                max_buys = free_buys + ((cur_budget // p2) if cur_budget > 0 else 0)
+            else:
+                neg_keys = [(int(c), -int(q)) for c, q in getattr(opt, "keys", ()) if int(q) < 0]
+                if neg_keys:
+                    max_buys = min(
+                        (max_keys[c] // need) if 0 <= c < len(max_keys) else 0
+                        for c, need in neg_keys
+                    )
+                elif opt.hp < 0:
+                    max_buys = max_hp // (-int(opt.hp))
+                else:
+                    has_pos_gain = (
+                        opt.hp > 0
+                        or opt.attack > 0
+                        or opt.defense > 0
+                        or opt.ward > 0
+                        or any(int(q) > 0 for _, q in getattr(opt, "keys", ()))
+                    )
+                    if has_pos_gain:
+                        return False
+                    max_buys = 0
             if max_buys > 0:
                 if opt.hp > 0:
                     max_hp += max_buys * int(opt.hp)
@@ -249,12 +318,10 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
                     max_def += max_buys * int(opt.defense)
                 if opt.ward > 0:
                     max_ward += max_buys * int(opt.ward)
-            for c, q in getattr(opt, "keys", ()):
-                ci, qi = int(c), int(q)
-                if not _fits_i32(qi):
-                    return False
-                if max_buys > 0 and 0 <= ci < len(max_keys) and qi > 0:
-                    max_keys[ci] += max_buys * qi
+                for c, q in getattr(opt, "keys", ()):
+                    ci, qi = int(c), int(q)
+                    if 0 <= ci < len(max_keys) and qi > 0:
+                        max_keys[ci] += max_buys * qi
 
     for hp_n, hp_d, atk_n, atk_d, def_n, def_d, ward_n, ward_d in scale_factors:
         if hp_d > 0 and hp_n > hp_d:

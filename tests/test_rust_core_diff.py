@@ -1896,6 +1896,51 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         t_ok = _make_linear(init_hp=1000, events=[("hp", 500), ("key", 0), ("door", 0)])
         self.assertTrue(tower_fits_rust_int_bounds(t_ok, TowerAnalysis(t_ok)))
 
+        # V1: Zero/free-base-cost escalating shops (linear(0,10) & quadratic(0,10)) must not bypass bounds.
+        boss_v1 = (2, 5 * 10**18, 0, 0, 0, False, 2, 0, 0)
+        for pricing in (("linear", 0, 10), ("quadratic", 0, 10)):
+            sh_v1 = ShopIR(
+                0,
+                (0, 1, 0),
+                "FreeFirstShop",
+                "gold",
+                pricing,
+                0,
+                (ShopOption("HP+6e18", None, hp=6 * 10**18),),
+                remote=False,
+            )
+            t_v1 = _make_linear(
+                init_hp=5 * 10**18,
+                init_atk=1,
+                init_def=0,
+                init_gold=10,
+                events=[("monster", boss_v1)],
+                shops=(sh_v1,),
+            )
+            self.assertFalse(tower_fits_rust_int_bounds(t_v1, TowerAnalysis(t_v1)))
+            sol_v1, _ = solve_tower(t_v1, width=32, seconds=1.0)
+            self.assertIsNotNone(sol_v1)
+            self.assertEqual(sol_v1.state.hp, 7 * 10**18)
+
+        # V2: Negative-cost trade (selling key for 6e18 gold) & negative toll must count toward currency bounds.
+        t_v2 = _make_linear(
+            init_hp=1000,
+            init_atk=10,
+            init_def=0,
+            init_gold=6 * 10**18,
+            init_keys=(1, 0, 0, 0),
+            events=[
+                ("trade", ("gold", -6 * 10**18, 0, 0, 0, 0, ((0, -1),))),
+                ("toll", 5 * 10**18),
+                ("toll", 5 * 10**18),
+                ("monster", (1, 1, 0, 0, 0, False, 1, 0, 0)),
+            ],
+        )
+        self.assertFalse(tower_fits_rust_int_bounds(t_v2, TowerAnalysis(t_v2)))
+        sol_v2, _ = solve_tower(t_v2, width=32, seconds=1.0)
+        self.assertIsNotNone(sol_v2)
+        self.assertEqual(sol_v2.state.hp, 1000)
+
 
 if __name__ == "__main__":
     unittest.main()
