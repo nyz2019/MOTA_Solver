@@ -1716,6 +1716,14 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
             continue;
         }
 
+        let is_nondec = |pg: (u8, i32, u8, i64, i64)| -> bool {
+            match pg.2 {
+                0 | 255 => true,
+                1 | 2 => pg.4 >= 0,
+                3 => pg.3 >= 0,
+                _ => false,
+            }
+        };
         let mut max_steps: usize = 24;
         if core.is_symmetric && is_fixed_opt && price_group.1 < 0 && cost > 0 {
             for &(si2, oi2, cost2, _, g2, r2) in &stat_cands {
@@ -1741,6 +1749,66 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
                         {
                             max_steps = k - 1;
                             break;
+                        }
+                    }
+                }
+            }
+        } else if core.is_symmetric && price_group.1 >= 0 && cost > 0 && is_nondec(price_group) {
+            let sh_cur = &core.shops[si];
+            let base_cnt = s.shop_counts.get(price_group.1 as usize) as i64;
+            let mut cum_costs: [i128; 25] = [0; 25];
+            let mut acc: i128 = 0;
+            for k in 1..=max_steps {
+                let n = base_cnt + (k as i64 - 1);
+                let step_c = match sh_cur.pricing {
+                    crate::model::ShopPricing::Fixed => cost,
+                    crate::model::ShopPricing::Linear(a, b) => a + b * n,
+                    crate::model::ShopPricing::Quadratic(a, b) => a + b * n * (n + 1) / 2,
+                    crate::model::ShopPricing::Square(a) => a * (n + 1) * (n + 1),
+                };
+                if step_c <= 0 {
+                    acc = i128::MAX / 4;
+                } else {
+                    acc = acc.saturating_add(step_c as i128);
+                }
+                cum_costs[k] = acc;
+            }
+            for &(si2, oi2, cost2, _, g2, r2) in &stat_cands {
+                if (si2, oi2) != (si, oi)
+                    && g2.0 == price_group.0
+                    && g2.1 != price_group.1
+                    && is_nondec(g2)
+                    && cost2 > 0
+                {
+                    let c2 = cost2 as i128;
+                    if c2 <= cost as i128
+                        && r2.0 >= rewards.0
+                        && r2.1 >= rewards.1
+                        && r2.2 >= rewards.2
+                        && r2.3 >= rewards.3
+                        && (c2 < cost as i128 || r2 != rewards)
+                    {
+                        max_steps = 1;
+                        break;
+                    }
+                    if c2 > cost as i128 {
+                        for k in 2..=max_steps {
+                            let ki = k as i128;
+                            let cc = cum_costs[k];
+                            if c2 <= cc
+                                && (r2.0 as i128) >= ki * (rewards.0 as i128)
+                                && (r2.1 as i128) >= ki * (rewards.1 as i128)
+                                && (r2.2 as i128) >= ki * (rewards.2 as i128)
+                                && (r2.3 as i128) >= ki * (rewards.3 as i128)
+                                && (c2 < cc
+                                    || (r2.0 as i128) > ki * (rewards.0 as i128)
+                                    || (r2.1 as i128) > ki * (rewards.1 as i128)
+                                    || (r2.2 as i128) > ki * (rewards.2 as i128)
+                                    || (r2.3 as i128) > ki * (rewards.3 as i128))
+                            {
+                                max_steps = k - 1;
+                                break;
+                            }
                         }
                     }
                 }

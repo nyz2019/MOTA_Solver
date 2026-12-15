@@ -2765,9 +2765,9 @@ def _shop_exchange_priority(
                         continue
                     val = (
                         getattr(option, "hp", 0)
-                        + getattr(option, "attack", 0) * atk_unit
-                        + getattr(option, "defense", 0) * def_unit
-                        + getattr(option, "ward", 0) * ward_unit
+                        + getattr(option, "attack", 0) * (atk_mult * atk_unit)
+                        + getattr(option, "defense", 0) * (def_mult * def_unit)
+                        + getattr(option, "ward", 0) * (0.5 * ward_unit)
                     )
                     best_implied = max(best_implied, val / price)
             if best_implied > 0:
@@ -4815,6 +4815,53 @@ def _has_expensive_key_shop(analysis):
     )
 
 
+def _find_higher_tier_shop_milestones(analysis):
+    """Return initially-unreachable higher-tier independent-counter stat shops [(shop_idx, vis_mask)]."""
+    shops = getattr(analysis, "shops", ())
+    vis_masks = getattr(analysis, "shop_vis_mask", ())
+    tower = getattr(analysis, "tower", None)
+    if len(shops) < 2 or len(vis_masks) != len(shops) or tower is None:
+        return []
+    init = tower.initial
+    vis0, _, _ = analysis.init_reach(init.done, init.at)
+    counts = getattr(init, "shop_counts", ())
+    by_cur = {}
+    for si, sh in enumerate(shops):
+        cid = getattr(sh, "counter_id", -1)
+        if cid < 0 or getattr(sh, "remote", False):
+            continue
+        vis_m = vis_masks[si]
+        if not vis_m:
+            continue
+        max_gain = 0
+        for oi, opt in enumerate(getattr(sh, "options", ())):
+            if sh.price(oi, counts) <= 0:
+                continue
+            if getattr(opt, "keys", ()):
+                continue
+            gain = (
+                max(0, getattr(opt, "attack", 0))
+                + max(0, getattr(opt, "defense", 0))
+                + max(0, getattr(opt, "ward", 0))
+            )
+            if gain > max_gain:
+                max_gain = gain
+        if max_gain > 0:
+            cur = getattr(sh, "currency", "gold")
+            by_cur.setdefault(cur, []).append((si, cid, max_gain, vis_m))
+    milestones = []
+    for cur, entries in by_cur.items():
+        distinct_cids = {cid for _, cid, _, _ in entries}
+        if len(distinct_cids) < 2:
+            continue
+        min_gain = min(g for _, _, g, _ in entries)
+        for si, cid, gain, vis_m in entries:
+            if gain > min_gain and (vis_m & vis0) == 0:
+                milestones.append((gain, si, vis_m))
+    milestones.sort(key=lambda item: (-item[0], item[1]))
+    return [(si, vis_m) for _, si, vis_m in milestones]
+
+
 def _retain_currency_pareto(entries, candidate, use_xp, use_lp=False):
     if not entries:
         return [candidate]
@@ -4976,6 +5023,16 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                     diagnostics.shop_options_pruned += 1
                 continue
 
+            def _is_nondec_pricing(pg):
+                pr = pg[2]
+                if not pr or pr[0] == "fixed":
+                    return True
+                if pr[0] in ("linear", "quadratic"):
+                    return pr[2] >= 0
+                if pr[0] == "square":
+                    return pr[1] >= 0
+                return False
+
             max_steps = 24
             if analysis.is_symmetric and is_fixed_opt and price_group[1] < 0 and cost > 0:
                 for si2, oi2, cost2, _, group2, rewards2 in stat_cands:
@@ -5004,6 +5061,63 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                             ):
                                 max_steps = k - 1
                                 break
+            elif analysis.is_symmetric and price_group[1] >= 0 and cost > 0 and _is_nondec_pricing(price_group):
+                sh_cur = analysis.shops[si]
+                base_cnt = s.shop_counts[price_group[1]] if price_group[1] < len(s.shop_counts) else 0
+                cum_costs = [0] * (max_steps + 1)
+                acc = 0
+                pr_cur = sh_cur.pricing
+                for k in range(1, max_steps + 1):
+                    n_k = base_cnt + (k - 1)
+                    if not pr_cur or pr_cur[0] == "fixed":
+                        step_c = cost
+                    elif pr_cur[0] == "linear":
+                        step_c = pr_cur[1] + pr_cur[2] * n_k
+                    elif pr_cur[0] == "quadratic":
+                        step_c = pr_cur[1] + pr_cur[2] * n_k * (n_k + 1) // 2
+                    elif pr_cur[0] == "square":
+                        step_c = pr_cur[1] * (n_k + 1) * (n_k + 1)
+                    else:
+                        step_c = cost
+                    acc = (1 << 60) if step_c <= 0 else (acc + step_c)
+                    cum_costs[k] = acc
+                for si2, oi2, cost2, _, group2, rewards2 in stat_cands:
+                    if (
+                        (si2, oi2) != (si, oi)
+                        and group2[0] == price_group[0]
+                        and group2[1] != price_group[1]
+                        and _is_nondec_pricing(group2)
+                        and cost2 > 0
+                    ):
+                        if (
+                            cost2 <= cost
+                            and rewards2[0] >= rewards[0]
+                            and rewards2[1] >= rewards[1]
+                            and rewards2[2] >= rewards[2]
+                            and rewards2[3] >= rewards[3]
+                            and (cost2 < cost or rewards2 != rewards)
+                        ):
+                            max_steps = 1
+                            break
+                        if cost2 > cost:
+                            for k in range(2, max_steps + 1):
+                                cc = cum_costs[k]
+                                if (
+                                    cost2 <= cc
+                                    and rewards2[0] >= k * rewards[0]
+                                    and rewards2[1] >= k * rewards[1]
+                                    and rewards2[2] >= k * rewards[2]
+                                    and rewards2[3] >= k * rewards[3]
+                                    and (
+                                        cost2 < cc
+                                        or rewards2[0] > k * rewards[0]
+                                        or rewards2[1] > k * rewards[1]
+                                        or rewards2[2] > k * rewards[2]
+                                        or rewards2[3] > k * rewards[3]
+                                    )
+                                ):
+                                    max_steps = k - 1
+                                    break
             steps = []
             cur = node
             for _ in range(max_steps):
@@ -9467,10 +9581,97 @@ def solve_tower(
                         ("rust_wide_ex_bal_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), min(base_bal_w + 100, 700) if len(tower.events) >= 500 else 1200, True, 1, 0.35, 0.50),
                     )
             r3_anchors = []
+            hi_shop_milestones = _find_higher_tier_shop_milestones(analysis)
+            ms_ran = False
+            if hi_shop_milestones and (wide_end - perf_counter()) >= 2.5 and best is None:
+                hi_si, hi_vis = hi_shop_milestones[0]
+                ms_start = perf_counter()
+                ms_dl = min(wide_end, ms_start + min(2.8, (wide_end - ms_start) * 0.42))
+                ms_heur = _shop_exchange_priority(analysis, 2.0, 1.0, 0.33)
+                ms_w = min(max(width, 140), 160)
+                rdiag = new_diagnostics()
+                ms_sol, ms_near, ms_exp = bucketed_beam_search(
+                    tower,
+                    analysis,
+                    ms_w,
+                    all_doors,
+                    ms_heur,
+                    deadline=ms_dl,
+                    enable_macros=True,
+                    lazy_hp=True,
+                    diagnostics=rdiag,
+                    allow_hp_buys=False,
+                    macro_cap_frac=0.35,
+                    diversity_mode=2,
+                    target_comp=hi_vis,
+                )
+                total_expanded += ms_exp
+                prog_mask = analysis.work_mask | analysis.gem_mask
+                log_run({
+                    "run": f"rust_ms_shop{hi_si}",
+                    "seconds": round(perf_counter() - ms_start, 2),
+                    "width": ms_w,
+                    "expanded": ms_exp,
+                    "exit_hp": ms_sol.state.hp if ms_sol is not None else None,
+                    "near_req": (ms_sol.state.done & prog_mask).bit_count() if ms_sol else ((ms_near.state.done & prog_mask).bit_count() if ms_near else 0),
+                    "near_hp": ms_sol.state.hp if ms_sol else (ms_near.state.hp if ms_near else None),
+                }, rdiag)
+                if ms_sol is not None:
+                    ms_ran = True
+                    ms_cont_end = wide_end
+                    ms_cont_runs = (
+                        ("rust_ms_hd_atk", _shop_exchange_priority(analysis, 2.2, 0.8, 0.33, horizon_decay=True), min(max(width * 2, 420), 450) if len(tower.events) >= 500 else 800, True, 2, 0.35, 0.62),
+                        ("rust_ms_hd_bal", _shop_exchange_priority(analysis, 1.8, 1.2, 0.33, horizon_decay=True), min(max(width * 2, 360), 400) if len(tower.events) >= 500 else 800, True, 2, 0.35, 0.38),
+                    )
+                    mc_start = perf_counter()
+                    mc_total = max(ms_cont_end - mc_start, 0.0)
+                    mc_spent = 0.0
+                    for mlabel, mheur, mw, m_hp, m_dm, m_mcap, mfrac in ms_cont_runs:
+                        now = perf_counter()
+                        if now >= ms_cont_end or best is not None:
+                            break
+                        mc_spent += mc_total * mfrac
+                        mdl = min(ms_cont_end, mc_start + mc_spent)
+                        rdiag = new_diagnostics()
+                        sol, near, expanded = bucketed_beam_search(
+                            tower,
+                            analysis,
+                            mw,
+                            all_doors,
+                            mheur,
+                            start_node=ms_sol,
+                            deadline=mdl,
+                            enable_macros=True,
+                            lazy_hp=True,
+                            diagnostics=rdiag,
+                            allow_hp_buys=m_hp,
+                            macro_cap_frac=m_mcap,
+                            diversity_mode=m_dm,
+                        )
+                        total_expanded += expanded
+                        if sol is not None and (best is None or sol.state.hp > best.state.hp):
+                            best = sol
+                            best_heur = mheur
+                        best_near, best_near_key, best_near_heur = _update_near(
+                            tower, analysis, near, best_near, best_near_key, mheur, best_near_heur, req_complete_nears
+                        )
+                        if near is not None and near not in r3_anchors:
+                            r3_anchors.append(near)
+                        log_run({
+                            "run": mlabel,
+                            "seconds": round(perf_counter() - now, 2),
+                            "width": mw,
+                            "expanded": expanded,
+                            "exit_hp": sol.state.hp if sol is not None else None,
+                            "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+                            "near_hp": near.state.hp if near else None,
+                        }, rdiag)
+                        if best is not None:
+                            break
             w_start = perf_counter()
             w_total = max(wide_end - w_start, 0.0)
             w_spent = 0.0
-            for rlabel, rheur, rw, r_hp_buy, r_dmode, r_mcap, rfrac in r3_wide_runs:
+            for rlabel, rheur, rw, r_hp_buy, r_dmode, r_mcap, rfrac in (() if ms_ran else r3_wide_runs):
                 now = perf_counter()
                 if now >= wide_end or best is not None:
                     break
@@ -9517,11 +9718,12 @@ def solve_tower(
             if best is None and perf_counter() < fallback_end:
                 prog_mask_r3 = analysis.work_mask | analysis.gem_mask
                 cp_anchors = list(_select_r3_anchors(r3_anchors, best_near, prog_mask_r3, limit=2))
-                cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5)
-                cp_def_heur = _shop_exchange_priority(analysis, 1.1, 2.0, 0.5)
-                cp_bal_heur = _shop_exchange_priority(analysis, 1.45, 1.45, 1.0)
-                cp_cash_heur = _shop_exchange_priority(analysis, 1.25, 1.0, 0.5, gold_mult=1.35)
-                cp_cash_nohp_heur = _shop_exchange_priority(analysis, 1.15, 0.9, 0.5, gold_mult=1.45)
+                cp_hd = bool(hi_shop_milestones)
+                cp_heur = _shop_exchange_priority(analysis, 1.8, 1.2, 0.5, horizon_decay=cp_hd)
+                cp_def_heur = _shop_exchange_priority(analysis, 1.1, 2.0, 0.5, horizon_decay=cp_hd)
+                cp_bal_heur = _shop_exchange_priority(analysis, 1.45, 1.45, 1.0, horizon_decay=cp_hd)
+                cp_cash_heur = _shop_exchange_priority(analysis, 1.25, 1.0, 0.5, gold_mult=1.35, horizon_decay=cp_hd)
+                cp_cash_nohp_heur = _shop_exchange_priority(analysis, 1.15, 0.9, 0.5, gold_mult=1.45, horizon_decay=cp_hd)
                 cp_dmode = 2 if len(analysis.shops) > 1 else 1
                 cp_w = min(max(width * 2, 550), 700) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
                 rescue_specs = [

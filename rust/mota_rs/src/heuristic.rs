@@ -385,9 +385,9 @@ impl ShopExchangeRuntime {
                             continue;
                         }
                         let val = opt.hp as f64
-                            + opt.attack as f64 * atk_unit
-                            + opt.defense as f64 * def_unit
-                            + opt.ward as f64 * ward_unit;
+                            + opt.attack as f64 * (atk_mult * atk_unit)
+                            + opt.defense as f64 * (def_mult * def_unit)
+                            + opt.ward as f64 * (0.5 * ward_unit);
                         best_implied = best_implied.max(val / price as f64);
                     }
                 }

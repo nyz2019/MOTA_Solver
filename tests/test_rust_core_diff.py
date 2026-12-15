@@ -1329,6 +1329,165 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         st, _, _ = tower.verify_records(recs, require_economy=True)
         self.assertEqual(st.hp, rs_sol.state.hp)
 
+    def test_cross_tier_linear_throttling_completeness_and_xp_implied_parity(self):
+        import mota.static_solver as ss
+
+        # 1) Adversarial shared-counter completeness: shop[0] (counter 0, 100g+0, +3 ATK) is
+        #    initially worse than shop[1] (counter 1, 99g+1000*m, +3 ATK), EXCEPT shop[1] also
+        #    shares counter 1 with a required +500 DEF option that costs 99g at m=0 but 1099g at m=1.
+        #    Completeness-preserving throttling caps shop[0] at k=1 (never k=0), so buying +3 ATK
+        #    at shop[0] and +500 DEF at shop[1] still solves the tower in both Python and Rust.
+        cells = {(1, x, 0) for x in range(5)} | {(1, 0, 1), (1, 1, 1)}
+        events = [
+            EventIR(1, (1, 3, 0), "monster", (100, 505, 10, 0, 0, False, 1, 0, 0), "WallBoss"),
+            EventIR(2, (1, 4, 0), "goal", 1, "Exit"),
+        ]
+        shops_adv = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "EarlyLinear",
+                "gold",
+                ("linear", 100, 1),
+                0,
+                (ShopOption("Atk+3", 100, attack=3),),
+                remote=False,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 1),
+                "SteepSharedLinear",
+                "gold",
+                ("linear", 99, 1000),
+                1,
+                (
+                    ShopOption("Atk+3", 99, attack=3),
+                    ShopOption("Def+500", 99, defense=500),
+                ),
+                remote=False,
+            ),
+        )
+        init_adv = IRState(
+            (1, 0, 0), 20, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=199, shop_counts=(0, 0)
+        )
+        tower_adv = StaticTowerIR(
+            "syn_adv_shared_counter",
+            cells,
+            {},
+            events,
+            init_adv,
+            (1, 4, 0),
+            (1, 4, 0),
+            shops=shops_adv,
+            objective="reach_goal",
+        )
+        an_adv = TowerAnalysis(tower_adv)
+        heur_adv = _shop_exchange_priority(an_adv, 1.6, 1.4, 0.33)
+        rs_sol, _, rs_exp = bucketed_beam_search(
+            tower_adv, an_adv, 40, an_adv.door_indices, heur_adv, enable_macros=True
+        )
+        old_flag = ss.HAS_RUST_CORE
+        try:
+            ss.HAS_RUST_CORE = False
+            py_sol, _, py_exp = bucketed_beam_search(
+                tower_adv, an_adv, 40, an_adv.door_indices, heur_adv, enable_macros=True
+            )
+        finally:
+            ss.HAS_RUST_CORE = old_flag
+        self.assertIsNotNone(rs_sol)
+        self.assertIsNotNone(py_sol)
+        self.assertStateBitExact(py_sol.state, rs_sol.state, "adv_shared_counter")
+        self.assertEqual(rs_exp, py_exp)
+        recs = tower_adv.unpack_route(rs_sol)
+        st, _, _ = tower_adv.verify_records(recs, require_economy=True)
+        self.assertEqual(st.hp, rs_sol.state.hp)
+        self.assertEqual(st.shop_counts, (1, 1))
+
+        # 2) Multi-tier bundle XP shops (no pure-HP option) + unreachable higher-tier linear shop:
+        #    verify best_implied weighted stat calibration parity and _find_higher_tier_shop_milestones.
+        cells2 = {(1, x, 0) for x in range(6)} | {(1, 0, 1), (1, 1, 1), (1, 3, 1), (1, 4, 1)}
+        events2 = [
+            EventIR(1, (1, 2, 0), "door", 0, "Gate"),
+            EventIR(2, (1, 4, 0), "monster", (50, 20, 10, 0, 0, False, 1, 0, 0), "Guard"),
+            EventIR(3, (1, 5, 0), "goal", 1, "Exit"),
+        ]
+        shops2 = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "GoldTier1",
+                "gold",
+                ("linear", 20, 1),
+                0,
+                (ShopOption("Atk+3", 20, attack=3), ShopOption("Def+3", 20, defense=3), ShopOption("HP+500", 20, hp=500)),
+                remote=False,
+            ),
+            ShopIR(
+                2,
+                (1, 3, 1),
+                "GoldTier2",
+                "gold",
+                ("linear", 50, 2),
+                1,
+                (ShopOption("Atk+6", 50, attack=6), ShopOption("Def+6", 50, defense=6), ShopOption("HP+800", 50, hp=800)),
+                remote=False,
+            ),
+            ShopIR(
+                3,
+                (1, 1, 1),
+                "XpTier1",
+                "xp",
+                ("fixed", 70, 0),
+                -1,
+                (ShopOption("Lv1", 70, hp=300, attack=3, defense=3),),
+                remote=False,
+            ),
+            ShopIR(
+                4,
+                (1, 4, 1),
+                "XpTier2",
+                "xp",
+                ("fixed", 190, 0),
+                -1,
+                (ShopOption("Lv3", 190, hp=1000, attack=10, defense=10),),
+                remote=False,
+            ),
+        )
+        init2 = IRState(
+            (1, 0, 0), 500, 30, 20, 0, 200, 0, (1, 0, 0, 0), 0, gold=200, shop_counts=(0, 0)
+        )
+        tower2 = StaticTowerIR(
+            "syn_xp_implied_and_milestones",
+            cells2,
+            {},
+            events2,
+            init2,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops2,
+            objective="reach_goal",
+        )
+        an2 = TowerAnalysis(tower2)
+        milestones = ss._find_higher_tier_shop_milestones(an2)
+        self.assertEqual([si for si, _ in milestones], [1])
+
+        bridge2 = RustTowerBridge.from_analysis(tower2, an2)
+        h_xp = _shop_exchange_priority(an2, 2.2, 0.8, 0.33, horizon_decay=True)
+        # Compare Python vs Rust heuristic evaluation on pre-buy vs inferior-XP-buy states
+        s_base = init2
+        s_inf_xp = IRState(
+            (1, 1, 0), 800, 33, 23, 0, 130, 0, (1, 0, 0, 0), 0, gold=200, shop_counts=(0, 0)
+        )
+        for lbl, st_chk in [("base", s_base), ("inf_xp", s_inf_xp)]:
+            self.assertAlmostEqual(
+                h_xp(Node(st_chk), None),
+                bridge2.eval_heuristic(st_chk, None, h_xp._rust_heur_spec),
+                places=5,
+                msg=f"xp_implied parity mismatch on {lbl}",
+            )
+        # Inferior XP shop buy should NOT gain score over holding XP for XpTier2
+        self.assertLess(h_xp(Node(s_inf_xp), None), h_xp(Node(s_base), None))
+
 
 if __name__ == "__main__":
     unittest.main()
