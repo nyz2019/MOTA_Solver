@@ -9551,9 +9551,10 @@ def solve_tower(
             wide_end = min(fallback_end, perf_counter() + max(0.0, rem_r3 - rescue_reserve))
             if getattr(analysis, "unbuyable_scarce_keys", ()):
                 base_ks_w = min(max(width * 2, 480), 600) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1600)
+                smooth_ks_w = 320 if len(tower.events) >= 500 else min(max(width * 4, 800), 1200)
                 r3_wide_runs = (
-                    ("rust_wide_ex_ks1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), base_ks_w, False, 0, None, 0.58),
-                    ("rust_wide_ex_ks1_d1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), min(base_ks_w, 500) if len(tower.events) >= 500 else 800, True, 1, 0.35, 0.42),
+                    ("rust_wide_smooth_ks_d2", _smooth_stat_priority(analysis, 1.5, 1.5, 0.85), smooth_ks_w, True, 2, None, 0.65),
+                    ("rust_wide_ex_ks1", _shop_exchange_priority(analysis, 1.6, 1.4, 1.0), base_ks_w, False, 0, None, 0.35),
                 )
             elif has_buyable_key_deficit:
                 base_kg_w = min(max(width, 320), 420)
@@ -9678,7 +9679,7 @@ def solve_tower(
                 w_spent += w_total * rfrac
                 rdeadline = min(wide_end, w_start + w_spent)
                 rdiag = new_diagnostics()
-                r3_macros = True if len(analysis.shops) > 1 else enable_macros
+                r3_macros = True if (len(analysis.shops) > 1 or rlabel == "rust_wide_smooth_ks_d2") else enable_macros
                 sol, near, expanded = bucketed_beam_search(
                     tower,
                     analysis,
@@ -9736,6 +9737,13 @@ def solve_tower(
                     (0.75, cp_bal_heur, False, 300.0, 0.25, 1, "75_nohp"),
                     (0.62, cp_bal_heur, True, 0.0, 0.35, cp_dmode, "62_roll_hp"),
                 ]
+                if getattr(analysis, "unbuyable_scarce_keys", ()):
+                    cp_smooth_atk = _smooth_stat_priority(analysis, 1.8, 1.2, 0.6)
+                    cp_smooth_atk2 = _smooth_stat_priority(analysis, 2.0, 1.0, 0.6)
+                    rescue_specs = [
+                        (0.70, cp_smooth_atk, True, 0.0, None, 2, "70_smooth_atk"),
+                        (0.65, cp_smooth_atk2, True, 0.0, None, 2, "65_smooth_atk"),
+                    ] + rescue_specs
                 if _has_expensive_key_shop(analysis):
                     cp_key_reserve_heur = _shop_exchange_priority(
                         analysis, 1.35, 1.35, key_cost_scale=1.5, gold_mult=1.65
@@ -9764,14 +9772,16 @@ def solve_tower(
                             while cp_idx > len(chain) // 3 and chain[cp_idx].state.hp < hp_floor:
                                 cp_idx -= 1
                         rem_fb = fallback_end - now
-                        slice_cap = 1.8 if r_suffix in ("78_cash", "85_cash_nohp") else 1.5
-                        cp_dl = min(fallback_end, now + min(slice_cap, max(0.3, rem_fb * 0.55)))
+                        is_smooth_rescue = r_suffix.endswith("_smooth_atk")
+                        slice_cap = 2.6 if is_smooth_rescue else (1.8 if r_suffix in ("78_cash", "85_cash_nohp") else 1.5)
+                        cp_dl = min(fallback_end, now + min(slice_cap, max(0.3, rem_fb * (0.68 if is_smooth_rescue else 0.55))))
                         rdiag = new_diagnostics()
-                        cp_macros = True if (r_gbonus == 0.0 and len(analysis.shops) > 1) else enable_macros
+                        cp_macros = True if (is_smooth_rescue or (r_gbonus == 0.0 and len(analysis.shops) > 1)) else enable_macros
+                        run_cp_w = min(cp_w, 400) if (is_smooth_rescue and len(tower.events) >= 500) else cp_w
                         sol, near, expanded = bucketed_beam_search(
                             tower,
                             analysis,
-                            cp_w,
+                            run_cp_w,
                             all_doors,
                             r_cp_heur,
                             start_node=chain[cp_idx],
@@ -9805,7 +9815,7 @@ def solve_tower(
                         log_run({
                             "run": f"rust_prefix_rescue_{r_suffix}",
                             "seconds": round(perf_counter() - now, 2),
-                            "width": cp_w,
+                            "width": run_cp_w,
                             "expanded": expanded,
                             "exit_hp": sol.state.hp if sol is not None else None,
                             "near_req": near_prog,

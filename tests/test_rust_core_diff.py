@@ -1488,6 +1488,75 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         # Inferior XP shop buy should NOT gain score over holding XP for XpTier2
         self.assertLess(h_xp(Node(s_inf_xp), None), h_xp(Node(s_base), None))
 
+    def test_unbuyable_scarce_keys_escalating_shop_smooth_stat_and_parity(self):
+        import mota.static_solver as ss
+        # Synthetic scarce-key tower: 2 yellow doors vs 1 yellow key (no key shop),
+        # escalating linear gold shop (+2 ATK / +2 DEF / +400 HP), decoy door vs boss gate.
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0),
+            (1, 1, 1), (1, 1, 2),
+            (1, 0, 1), (1, 0, 2),
+        }
+        events = [
+            EventIR(1, (1, 0, 1), "key", (0, 1), "YKey"),
+            EventIR(2, (1, 1, 1), "door", 0, "DecoyYDoor"),
+            EventIR(3, (1, 1, 2), "gold", 30, "DecoyGold"),
+            EventIR(4, (1, 2, 0), "door", 0, "MandYDoor"),
+            EventIR(5, (1, 3, 0), "monster", (120, 40, 26, 50, 0, False, 1, 0, 0), "Guard"),
+            EventIR(6, (1, 4, 0), "monster", (240, 56, 34, 0, 0, False, 1, 0, 0), "Boss"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 2),
+                "LinearShop",
+                "gold",
+                ("linear", 20, 1),
+                0,
+                (
+                    ShopOption("Atk+2", 20, attack=2),
+                    ShopOption("Def+2", 20, defense=2),
+                    ShopOption("HP+400", 20, hp=400),
+                ),
+                remote=False,
+            ),
+        )
+        init = IRState(
+            (1, 0, 0), 800, 24, 18, 0, 0, 0, (0, 0, 0, 0), 0, gold=600, shop_counts=(0,)
+        )
+        tower = StaticTowerIR(
+            "syn_unbuyable_scarce_linear_shop",
+            cells,
+            {},
+            events,
+            init,
+            (1, 4, 0),
+            (1, 4, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertEqual(an.unbuyable_scarce_keys, (0,))
+
+        bridge = RustTowerBridge.from_analysis(tower, an)
+        for tag, h in [
+            ("smooth_bal", ss._smooth_stat_priority(an, 1.5, 1.5, 0.85)),
+            ("smooth_atk", ss._smooth_stat_priority(an, 1.8, 1.2, 0.6)),
+        ]:
+            self.assertAlmostEqual(
+                h(Node(init), None),
+                bridge.eval_heuristic(init, None, h._rust_heur_spec),
+                places=5,
+                msg=f"{tag} parity mismatch on unbuyable_scarce_keys tower",
+            )
+
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertGreater(fin.hp, 0)
+        self.assertGreater(min_hp, 0)
+
 
 if __name__ == "__main__":
     unittest.main()
