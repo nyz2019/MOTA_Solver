@@ -362,8 +362,8 @@ impl<B: BitSet> TowerCore<B> {
         origin_cell: u32,
     ) -> Option<StateCore<B>> {
         let shop = &self.shops[shop_idx];
-        if let Some(ev) = shop.unlock_event {
-            if !state.done.test(ev) {
+        if let Some(ref req) = self.shop_unlock_mask[shop_idx] {
+            if req.intersects_not(&state.done) {
                 return None;
             }
         }

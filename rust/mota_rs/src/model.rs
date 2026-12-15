@@ -105,7 +105,6 @@ pub struct ShopData {
     pub pricing: ShopPricing,
     pub counter_id: i32,
     pub remote: bool,
-    pub unlock_event: Option<usize>,
     pub options: Box<[ShopOptionData]>,
 }
 
@@ -412,9 +411,11 @@ pub struct TowerCore<B: BitSet> {
     pub cell_to_group: Box<[i32]>,
     pub adj_origins: Box<[Box<[(usize, u32)]>]>,
     pub shop_vis_mask: Box<[B]>,
+    pub shop_unlock_mask: Box<[Option<B>]>,
     pub all_shop_vis_mask: B,
     pub shop_adj_origins: Box<[Box<[(usize, u32)]>]>,
     pub group_shops: Box<[Box<[u16]>]>,
+    pub group_ever_contacts: Option<Box<[B]>>,
 
     pub asym_src_mask: B,
     pub perm_src_mask: B,
@@ -575,10 +576,12 @@ impl<B: BitSet> TowerCore<B> {
 
     #[inline]
     pub fn is_shop_avail(&self, vis: &B, done: &B, shop_idx: usize) -> bool {
-        self.shops[shop_idx]
-            .unlock_event
-            .map_or(true, |ev| done.test(ev))
-            && vis.intersects(&self.shop_vis_mask[shop_idx])
+        if let Some(ref req) = self.shop_unlock_mask[shop_idx] {
+            if req.intersects_not(done) {
+                return false;
+            }
+        }
+        vis.intersects(&self.shop_vis_mask[shop_idx])
     }
 
     #[inline]

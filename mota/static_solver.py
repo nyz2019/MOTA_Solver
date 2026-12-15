@@ -640,15 +640,20 @@ class TowerAnalysis:
                 rfloors = getattr(sh, "remote_floors", None)
                 if sh.remote and rfloors is not None:
                     for g, group in enumerate(tower.groups):
-                        if group and group[0][0] in rfloors:
-                            shop_adj[sidx].append((1 << g, group[0]))
+                        match_cell = next((c for c in group if c[0] in rfloors), None)
+                        if match_cell is not None:
+                            shop_adj[sidx].append((1 << g, match_cell))
                             group_shop[g] |= 1 << sidx
             for sidx, u_mask in shop_unlock_mask.items():
                 if 0 <= sidx < len(self.shops) and u_mask:
-                    u_idx = u_mask.bit_length() - 1
-                    if 0 <= u_idx < len(self.adj_origins):
-                        for gbit, _ in self.adj_origins[u_idx]:
-                            group_shop[gbit.bit_length() - 1] |= 1 << sidx
+                    rem_u = u_mask
+                    while rem_u:
+                        lsb = rem_u & -rem_u
+                        u_idx = lsb.bit_length() - 1
+                        if 0 <= u_idx < len(self.adj_origins):
+                            for gbit, _ in self.adj_origins[u_idx]:
+                                group_shop[gbit.bit_length() - 1] |= 1 << sidx
+                        rem_u ^= lsb
             self.shop_unlock_tuple = tuple(shop_unlock_mask.get(sidx, 0) for sidx in range(len(self.shops)))
             self.group_shop_mask = tuple(group_shop)
             self.shop_adj_origins = tuple(tuple(opts) for opts in shop_adj)
@@ -2727,7 +2732,8 @@ def _shop_exchange_priority(
     }
     counts = getattr(analysis.tower.initial, "shop_counts", ())
     exchange_rates = {stat: [] for stat in ("attack", "defense", "ward")}
-    key_weights = [50.0, 50.0, 50.0, 50.0]
+    num_keys = len(getattr(getattr(getattr(analysis, "tower", None), "initial", None), "keys", ()))
+    key_weights = [50.0] * num_keys
     for shop in getattr(analysis, "shops", ()):
         hp_rate = hp_rates.get(shop.currency, 0.0)
         if hp_rate <= 0:
@@ -2743,7 +2749,7 @@ def _shop_exchange_priority(
                     rates.append(net_hp_cost / gain)
             if key_cost_scale > 0:
                 for kc, kg in getattr(option, "keys", ()):
-                    if 0 <= kc < 4 and kg > 0:
+                    if 0 <= kc < num_keys and kg > 0:
                         key_weights[kc] = max(key_weights[kc], key_cost_scale * hp_rate * price / kg)
 
     atk_unit = min(exchange_rates["attack"], default=10.0)
@@ -2786,7 +2792,7 @@ def _shop_exchange_priority(
                 if price <= 0:
                     continue
                 for kc, kg in opt_keys:
-                    if 0 <= kc < 4 and kg > 0:
+                    if 0 <= kc < num_keys and kg > 0:
                         unit = price / kg
                         cur_best = min_key_price.get(shop.currency)
                         if cur_best is None or unit < cur_best:
@@ -2810,10 +2816,11 @@ def _shop_exchange_priority(
             stat_anchor = max(atk_unit, def_unit)
             init_keys = analysis.tower.initial.keys
             for c in scarce_unbuyable:
-                dc = analysis.doors_by_color[c].bit_count()
-                ac = init_keys[c] + analysis.rem_keys(0, c)
-                scarcity = min(dc / max(ac, 1), 3.0)
-                key_weights[c] = max(key_weights[c], key_cost_scale * stat_anchor * scarcity)
+                if 0 <= c < num_keys:
+                    dc = analysis.doors_by_color[c].bit_count()
+                    ac = init_keys[c] + analysis.rem_keys(0, c)
+                    scarcity = min(dc / max(ac, 1), 3.0)
+                    key_weights[c] = max(key_weights[c], key_cost_scale * stat_anchor * scarcity)
 
     attack_weight = atk_mult * atk_unit
     defense_weight = def_mult * def_unit
@@ -2821,7 +2828,11 @@ def _shop_exchange_priority(
     gold_rate = hp_rates["gold"] * gold_mult
     xp_rate = hp_rates["xp"]
     lp_rate = hp_rates["lp"]
-    kw0, kw1, kw2, kw3 = key_weights
+    key_weights_t = tuple(key_weights)
+    if num_keys == 4:
+        kw0, kw1, kw2, kw3 = key_weights_t
+    else:
+        kw0 = kw1 = kw2 = kw3 = 50.0
 
     esc_hp = {}
     for sh in getattr(analysis, "shops", ()):
@@ -2829,7 +2840,12 @@ def _shop_exchange_priority(
         if hp_rates.get(cur, 0.0) <= 0:
             continue
         pricing = getattr(sh, "pricing", ())
-        if getattr(sh, "counter_id", -1) < 0 or len(pricing) < 3 or pricing[2] <= 0:
+        if getattr(sh, "counter_id", -1) < 0 or not pricing:
+            continue
+        if pricing[0] == "square":
+            if len(pricing) < 2 or pricing[1] <= 0:
+                continue
+        elif len(pricing) < 3 or pricing[2] <= 0:
             continue
         for oi, opt in enumerate(sh.options):
             if (
@@ -2863,9 +2879,10 @@ def _shop_exchange_priority(
         state = node.state
         keys = state.keys
         if key_cost_scale > 0:
-            key_score = keys[0] * kw0 + keys[1] * kw1 + keys[2] * kw2 + keys[3] * kw3
-            if has_extra_keys:
-                key_score += 50.0 * sum(keys[4:])
+            if num_keys == 4:
+                key_score = keys[0] * kw0 + keys[1] * kw1 + keys[2] * kw2 + keys[3] * kw3
+            else:
+                key_score = sum(k * w for k, w in zip(keys, key_weights_t))
         else:
             key_score = 50 * sum(keys)
         eff_atk_w = attack_weight
@@ -3057,8 +3074,18 @@ def _max_shop_attack(shops, currency, budget, counts):
             if opt.attack <= 0:
                 continue
             cost = shop.price(oi, counts)
-            escalates = opt.cost is None and shop.counter_id >= 0 and shop.pricing[2] != 0
-            if cost <= 0 or (escalates and shop.pricing[2] < 0):
+            pr = shop.pricing
+            if opt.cost is None and shop.counter_id >= 0 and pr:
+                if pr[0] == "square":
+                    pr_step = pr[1] if len(pr) > 1 else 0
+                elif len(pr) >= 3:
+                    pr_step = pr[2]
+                else:
+                    pr_step = 0
+            else:
+                pr_step = 0
+            escalates = pr_step != 0
+            if cost <= 0 or (escalates and pr_step < 0):
                 return math.inf
             if cost <= budget:
                 heappush(tiers, (-Fraction(opt.attack, cost), len(tiers), cost, 0,
@@ -5069,7 +5096,7 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 pr_cur = sh_cur.pricing
                 for k in range(1, max_steps + 1):
                     n_k = base_cnt + (k - 1)
-                    if not pr_cur or pr_cur[0] == "fixed":
+                    if is_fixed_opt or not pr_cur or pr_cur[0] == "fixed":
                         step_c = cost
                     elif pr_cur[0] == "linear":
                         step_c = pr_cur[1] + pr_cur[2] * n_k

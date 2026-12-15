@@ -58,7 +58,7 @@ mod py_bridge {
     );
 
     type PyShopOptTuple = (Option<i64>, i64, i64, i64, i64, Vec<(u16, i32)>);
-    type PyShopTuple = (u8, u8, i64, i64, i32, bool, Option<usize>, Vec<PyShopOptTuple>);
+    type PyShopTuple = (u8, u8, i64, i64, i32, bool, Option<Vec<u8>>, Vec<PyShopOptTuple>);
 
     type PyR2Scalars = (bool, bool, bool, bool, bool, bool, bool, bool, usize, u32, bool);
     type PyR2StatsA = (i64, i64, i64, (i64, i64, i64), i64, bool);
@@ -72,6 +72,7 @@ mod py_bridge {
         Vec<Vec<u8>>,
         Vec<Vec<(usize, u32)>>,
         Vec<u8>,
+        Vec<Vec<u8>>,
     );
     type PyR2EvMasksA = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>, Vec<u8>);
     type PyR2EvMasksB = (
@@ -274,6 +275,7 @@ mod py_bridge {
         prereq_pairs: &[(usize, Vec<u8>)],
         growth: Box<[(i64, i64, i64, i64)]>,
         shops: Box<[ShopData]>,
+        shop_unlock_bytes: &[Option<Vec<u8>>],
         required_bytes: &[u8],
         sentries_bytes: &[u8],
         edges_bytes: &[Vec<u8>],
@@ -395,12 +397,29 @@ mod py_bridge {
             .map(|b| B::from_le_bytes(b, words))
             .collect::<Vec<_>>()
             .into_boxed_slice();
+        let shop_unlock_mask = shop_unlock_bytes
+            .iter()
+            .map(|opt_b| opt_b.as_ref().map(|b| B::from_le_bytes(b, words)))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         let shop_adj_origins = r2_arrays
             .6
             .iter()
             .map(|v| v.clone().into_boxed_slice())
             .collect::<Vec<_>>()
             .into_boxed_slice();
+        let group_ever_contacts = if r2_arrays.8.is_empty() {
+            None
+        } else {
+            Some(
+                r2_arrays
+                    .8
+                    .iter()
+                    .map(|b| B::from_le_bytes(b, words))
+                    .collect::<Vec<_>>()
+                    .into_boxed_slice(),
+            )
+        };
 
         let doors_by_color = r2_cuts
             .0
@@ -621,9 +640,11 @@ mod py_bridge {
             cell_to_group,
             adj_origins,
             shop_vis_mask,
+            shop_unlock_mask,
             all_shop_vis_mask: B::from_le_bytes(&r2_arrays.7, words),
             shop_adj_origins,
             group_shops,
+            group_ever_contacts,
             asym_src_mask: B::from_le_bytes(asym_src_bytes, words),
             perm_src_mask: B::from_le_bytes(perm_src_bytes, words),
             asym_reqs,
@@ -857,9 +878,11 @@ mod py_bridge {
                 .collect::<Vec<_>>()
                 .into_boxed_slice();
 
+            let mut shop_unlock_bytes: Vec<Option<Vec<u8>>> = Vec::with_capacity(shop_specs.len());
             let shops: Box<[ShopData]> = shop_specs
                 .into_iter()
-                .map(|(currency, pricing_kind, p1, p2, counter_id, remote, unlock_event, opts)| {
+                .map(|(currency, pricing_kind, p1, p2, counter_id, remote, unlock_mask, opts)| {
+                    shop_unlock_bytes.push(unlock_mask);
                     let pricing = match pricing_kind {
                         1 => ShopPricing::Linear(p1, p2),
                         2 => ShopPricing::Quadratic(p1, p2),
@@ -883,7 +906,6 @@ mod py_bridge {
                         pricing,
                         counter_id,
                         remote,
-                        unlock_event,
                         options,
                     }
                 })
@@ -954,6 +976,7 @@ mod py_bridge {
                         &prereq_pairs,
                         growth_box,
                         shops,
+                        &shop_unlock_bytes,
                         &required_bytes,
                         &sentries_bytes,
                         &edges_bytes,

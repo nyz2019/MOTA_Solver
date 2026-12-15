@@ -1760,11 +1760,15 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
             let mut acc: i128 = 0;
             for k in 1..=max_steps {
                 let n = base_cnt + (k as i64 - 1);
-                let step_c = match sh_cur.pricing {
-                    crate::model::ShopPricing::Fixed => cost,
-                    crate::model::ShopPricing::Linear(a, b) => a + b * n,
-                    crate::model::ShopPricing::Quadratic(a, b) => a + b * n * (n + 1) / 2,
-                    crate::model::ShopPricing::Square(a) => a * (n + 1) * (n + 1),
+                let step_c = if is_fixed_opt {
+                    cost
+                } else {
+                    match sh_cur.pricing {
+                        crate::model::ShopPricing::Fixed => cost,
+                        crate::model::ShopPricing::Linear(a, b) => a + b * n,
+                        crate::model::ShopPricing::Quadratic(a, b) => a + b * n * (n + 1) / 2,
+                        crate::model::ShopPricing::Square(a) => a * (n + 1) * (n + 1),
+                    }
                 };
                 if step_c <= 0 {
                     acc = i128::MAX / 4;

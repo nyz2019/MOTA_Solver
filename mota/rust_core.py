@@ -286,7 +286,7 @@ class RustTowerBridge:
                 for o in sh.options
             ]
             u_mask = shop_unlock_mask.get(sidx, 0)
-            u_ev = int(u_mask.bit_length() - 1) if u_mask else None
+            u_mask_bytes = int_to_le_bytes(u_mask, event_bytes) if u_mask else None
             shop_specs.append((
                 _CURRENCY_MAP[sh.currency],
                 pkind,
@@ -294,7 +294,7 @@ class RustTowerBridge:
                 p2,
                 int(sh.counter_id),
                 bool(sh.remote and getattr(sh, "remote_floors", None) is None),
-                u_ev,
+                u_mask_bytes,
                 opts,
             ))
 
@@ -432,6 +432,12 @@ class RustTowerBridge:
             for opts in getattr(analysis, "shop_adj_origins", ())
         ]
         all_shop_vis_bytes = int_to_le_bytes(getattr(analysis, "_all_shop_vis_mask", 0), group_bytes)
+        ever_c = getattr(analysis, "group_ever_contacts", None)
+        group_ever_contacts_bytes = (
+            [int_to_le_bytes(m, event_bytes) for m in ever_c]
+            if ever_c is not None
+            else []
+        )
         r2_arrays = (
             [int(k) for k in tower.initial.keys],
             [int(c) for c in init_sc],
@@ -441,6 +447,7 @@ class RustTowerBridge:
             shop_vis_mask_bytes,
             shop_adj_origins,
             all_shop_vis_bytes,
+            group_ever_contacts_bytes,
         )
 
         r2_masks_a = (

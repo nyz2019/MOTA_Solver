@@ -1557,6 +1557,181 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertGreater(fin.hp, 0)
         self.assertGreater(min_hp, 0)
 
+    def test_h3_audit_shop_pricing_keys_remote_smooth_and_unlock_parity(self):
+        """Regression suite for H3 audit bugs (H3-1 through H3-7) across Python & Rust."""
+        import mota.static_solver as ss
+        from mota.static_solver import (
+            _shop_exchange_priority,
+            _smooth_stat_priority,
+            bucketed_beam_search,
+            validate_tower_health,
+        )
+
+        # H3-1: ('square', a) pricing in validate_tower_health and esc_items parity
+        cells1 = {(1, x, 0) for x in range(4)} | {(1, 0, 1)}
+        events1 = [
+            EventIR(1, (1, 2, 0), "monster", (50, 25, 15, 0, 0, False, 1, 0, 0), "Boss"),
+            EventIR(2, (1, 3, 0), "goal", 1, "Exit"),
+        ]
+        shops1 = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "SqShop",
+                "gold",
+                ("square", 10),
+                0,
+                (ShopOption("Atk+5", None, attack=5), ShopOption("HP+200", None, hp=200)),
+            ),
+        )
+        init1 = IRState((1, 0, 0), 300, 12, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0,))
+        t1 = StaticTowerIR("h3_1_sq", cells1, {}, events1, init1, (1, 2, 0), (1, 3, 0), shops=shops1)
+        ok1, reason1 = validate_tower_health(t1)
+        self.assertTrue(ok1, f"H3-1a failed: {reason1}")
+        an1 = TowerAnalysis(t1)
+        h1 = _shop_exchange_priority(an1, 1.5, 1.0, 0.5)
+        b1 = RustTowerBridge.from_analysis(t1, an1)
+        st_after = IRState((1, 0, 0), 300, 17, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=50, shop_counts=(2,))
+        st_initc = IRState((1, 0, 0), 300, 17, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=50, shop_counts=(0,))
+        self.assertLess(h1(Node(st_after), ()), h1(Node(st_initc), ()))
+        self.assertAlmostEqual(
+            h1(Node(st_after), ()), b1.eval_heuristic(st_after, (), h1._rust_heur_spec), places=6
+        )
+        self.assertAlmostEqual(
+            h1(Node(st_initc), ()), b1.eval_heuristic(st_initc, (), h1._rust_heur_spec), places=6
+        )
+
+        # H3-2: 3-key and 5-key towers in _shop_exchange_priority with Rust parity
+        cells2 = {(1, x, 0) for x in range(4)} | {(1, 0, 1)}
+        shops2 = (ShopIR(1, (1, 0, 1), "G", "gold", ("fixed", 10, 0), -1, (ShopOption("HP", 10, hp=100),)),)
+        events3k = [EventIR(1, (1, 1, 0), "door", 0, "YDoor"), EventIR(2, (1, 3, 0), "goal", 1, "Exit")]
+        init3k = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (1, 0, 0), 0, gold=20)
+        t3k = StaticTowerIR("h3_2_3k", cells2, {}, events3k, init3k, (1, 3, 0), (1, 3, 0), key_names=("Y", "B", "R"), shops=shops2)
+        an3k = TowerAnalysis(t3k)
+        h3k = _shop_exchange_priority(an3k, 1.5, 1.0, 1.2)
+        b3k = RustTowerBridge.from_analysis(t3k, an3k)
+        self.assertAlmostEqual(
+            h3k(Node(init3k), ()), b3k.eval_heuristic(init3k, (), h3k._rust_heur_spec), places=6
+        )
+
+        events5k = [EventIR(1, (1, 1, 0), "door", 4, "K5Door"), EventIR(2, (1, 3, 0), "goal", 1, "Exit")]
+        init5k = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0, 1), 0, gold=20)
+        t5k = StaticTowerIR("h3_2_5k", cells2, {}, events5k, init5k, (1, 3, 0), (1, 3, 0), key_names=("Y", "B", "R", "G", "P"), shops=shops2)
+        an5k = TowerAnalysis(t5k)
+        h5k = _shop_exchange_priority(an5k, 1.5, 1.0, 1.5)
+        b5k = RustTowerBridge.from_analysis(t5k, an5k)
+        self.assertAlmostEqual(
+            h5k(Node(init5k), ()), b5k.eval_heuristic(init5k, (), h5k._rust_heur_spec), places=6
+        )
+
+        # H3-4: Fixed-cost option inside high-counter shop (width=1 must not lock max_steps=1)
+        cells4 = {(1, x, 0) for x in range(5)} | {(1, 0, 1), (1, 1, 1)}
+        events4 = [
+            EventIR(1, (1, 2, 0), "monster", (10, 15, 17, 0, 0, False, 1, 0, 0), "MidGate"),
+            EventIR(2, (1, 4, 0), "monster", (10, 10, 0, 0, 0, False, 1, 0, 0), "Boss"),
+        ]
+        shops4 = (
+            ShopIR(1, (1, 0, 1), "CntFixedOpt", "gold", ("linear", 20, 100), 0, (ShopOption("A2Fix", 20, attack=2),)),
+            ShopIR(2, (1, 1, 1), "ExpShop", "gold", ("fixed", 80, 0), -1, (ShopOption("A6", 80, attack=6),)),
+        )
+        init4 = IRState((1, 0, 0), 50, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=80, shop_counts=(10,))
+        t4 = StaticTowerIR("h3_4_fixopt", cells4, {}, events4, init4, (1, 4, 0), (1, 4, 0), shops=shops4)
+        an4 = TowerAnalysis(t4)
+        heur4 = _shop_exchange_priority(an4)
+        rs4, _, _ = bucketed_beam_search(t4, an4, 1, an4.door_indices, heur4, enable_macros=False)
+        old_flag = ss.HAS_RUST_CORE
+        try:
+            ss.HAS_RUST_CORE = False
+            py4, _, _ = bucketed_beam_search(t4, an4, 1, an4.door_indices, heur4, enable_macros=False)
+        finally:
+            ss.HAS_RUST_CORE = old_flag
+        self.assertIsNotNone(rs4)
+        self.assertIsNotNone(py4)
+
+        # H3-5: Floor-restricted remote shop in stair-merged group
+        cells5 = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (2, 0, 0), (2, 1, 0)}
+        portals5 = {(1, 1, 0): (2, 0, 0), (2, 0, 0): (1, 1, 0)}
+        events5 = [EventIR(1, (1, 2, 0), "monster", (100, 30, 15, 0, 0, False, 1, 0, 0), "Boss")]
+        shops5 = (
+            ShopIR(
+                1,
+                (2, 9, 9),
+                "F2Remote",
+                "gold",
+                ("fixed", 20, 0),
+                -1,
+                (ShopOption("A10", 20, attack=10), ShopOption("HP200", 20, hp=200)),
+                remote=True,
+                remote_floors=frozenset({2}),
+            ),
+        )
+        init5 = IRState((1, 0, 0), 150, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=40)
+        t5 = StaticTowerIR("h3_5_rf", cells5, portals5, events5, init5, (1, 2, 0), (1, 2, 0), shops=shops5)
+        # Also verify merged cross-floor group explicitly picks the matching floor cell
+        t5.groups = [[(1, 0, 0), (1, 1, 0), (2, 0, 0), (2, 1, 0)], [(1, 2, 0)]]
+        t5.part = {c: 0 for c in t5.groups[0]}
+        t5.part[(1, 2, 0)] = 1
+        t5.edges = [2, 1]
+        t5.contacts = [{0: (1, 1, 0)}, {0: (1, 2, 0)}]
+        t5.shop_contacts = [{}, {}]
+        an5_merged = TowerAnalysis(t5)
+        self.assertNotEqual(an5_merged.shop_vis_mask[0], 0)
+        self.assertEqual(an5_merged.shop_adj_origins[0][0][1][0], 2)
+        t5_clean = StaticTowerIR("h3_5_rf_clean", cells5, portals5, events5, init5, (1, 2, 0), (1, 2, 0), shops=shops5)
+        rs5_sol, _ = solve_tower(t5_clean, seconds=2.0)
+        self.assertIsNotNone(rs5_sol)
+        t5_clean.verify_records(t5_clean.unpack_route(rs5_sol), require_economy=True)
+        try:
+            ss.HAS_RUST_CORE = False
+            py5_sol, _ = solve_tower(t5_clean, seconds=2.0)
+        finally:
+            ss.HAS_RUST_CORE = old_flag
+        self.assertIsNotNone(py5_sol)
+        t5_clean.verify_records(t5_clean.unpack_route(py5_sol), require_economy=True)
+
+        # H3-6: _smooth_stat_priority parity on high-purge boss + one-way portal
+        cells6 = {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (2, 0, 0), (2, 1, 0)}
+        portals6 = {(1, 1, 0): (2, 0, 0)}
+        boss6 = (200, 30, 10, 0, 0, False, 1, 0, 0, (0.0, 0.0, 0, 5.0, 0, 0.0, False, False, False))
+        events6 = [
+            EventIR(1, (1, 0, 1), "monster", (20, 12, 5, 0, 0, False, 1, 0, 0), "SideGuard"),
+            EventIR(2, (1, 0, 2), "hp", 500, "LeftBehindPot"),
+            EventIR(3, (2, 1, 0), "monster", boss6, "PurgeBoss"),
+        ]
+        init6 = IRState((1, 0, 0), 500, 20, 10, 10, 0, 0, (0, 0, 0, 0), 0)
+        t6 = StaticTowerIR("h3_6_smooth", cells6, portals6, events6, init6, (2, 1, 0), (2, 1, 0), objective="reach_goal")
+        an6 = TowerAnalysis(t6)
+        h6 = _smooth_stat_priority(an6, 1.0, 1.0, 1.0, 0.5)
+        b6 = RustTowerBridge.from_analysis(t6, an6)
+        st_f2 = IRState((2, 0, 0), 500, 20, 10, 15, 0, 0, (0, 0, 0, 0), 0)
+        self.assertAlmostEqual(
+            h6(Node(st_f2), ()), b6.eval_heuristic(st_f2, (), h6._rust_heur_spec), places=6
+        )
+
+        # H3-7: Multi-bit shop_unlock_mask full bitmask check in Rust
+        cells7 = {(1, x, 0) for x in range(5)} | {(1, 0, 1), (1, 1, 1), (1, 2, 1)}
+        events7 = [
+            EventIR(1, (1, 0, 1), "item", 1, "SwitchA"),
+            EventIR(2, (1, 1, 1), "item", 1, "SwitchB"),
+            EventIR(3, (1, 3, 0), "monster", (100, 30, 20, 0, 0, False, 1, 0, 0), "Boss"),
+            EventIR(4, (1, 4, 0), "goal", 1, "Exit"),
+        ]
+        shops7 = (ShopIR(1, (1, 2, 1), "DualLockShop", "gold", ("fixed", 10, 0), -1, (ShopOption("A15", 10, attack=15),)),)
+        init7 = IRState((1, 0, 0), 200, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=20)
+        t7 = StaticTowerIR("h3_7_lock", cells7, {}, events7, init7, (1, 3, 0), (1, 4, 0), shops=shops7, objective="reach_goal")
+        t7.shop_unlock_mask[0] = 0b11
+        an7 = TowerAnalysis(t7)
+        b7 = RustTowerBridge.from_analysis(t7, an7)
+        st_only_b = IRState((1, 0, 0), 200, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0b10, gold=20)
+        self.assertIsNone(t7.resolve_shop(st_only_b, 0, 0, (1, 2, 0)))
+        self.assertIsNone(b7.resolve_shop(st_only_b, 0, 0, (1, 2, 0)))
+        st_both = IRState((1, 0, 0), 200, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0b11, gold=20)
+        py_ok = t7.resolve_shop(st_both, 0, 0, (1, 2, 0))
+        rs_ok = b7.resolve_shop(st_both, 0, 0, (1, 2, 0))
+        self.assertIsNotNone(py_ok)
+        self.assertIsNotNone(rs_ok)
+        self.assertStateBitExact(py_ok, rs_ok, "h3_7_both_switches")
+
 
 if __name__ == "__main__":
     unittest.main()

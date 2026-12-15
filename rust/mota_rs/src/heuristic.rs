@@ -226,13 +226,17 @@ impl SmoothStatRuntime {
             aw += da;
             dw += dd;
             if use_ward {
-                ww += (l0 - eval_blend_loss(bval, ea, fd as f64, bw + 1.0, use_ward, easy, diff_scale)).max(0.0);
+                ww += l0 - eval_blend_loss(bval, ea, fd as f64, bw + 1.0, use_ward, easy, diff_scale);
             }
         }
 
         aw = aw * 0.30 * atk_mult;
         dw = dw * 0.30 * def_mult;
-        ww = ww * 0.30 * ward_mult;
+        ww = if ww < 0.0 {
+            ww * ward_mult
+        } else {
+            ww * 0.30 * ward_mult
+        };
         let avg_ad = 0.5 * (aw + dw);
         if avg_ad > 0.0 {
             aw = 0.5 * aw + 0.5 * avg_ad * atk_mult;
@@ -250,8 +254,15 @@ impl SmoothStatRuntime {
 
     #[inline]
     pub fn score<B: BitSet>(&self, core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
+        let mut rem_p = core.rem_potions(&state.done);
+        if let Some(ref ever_c) = core.group_ever_contacts {
+            let g = core.cell_to_group[state.at_cell as usize];
+            if g >= 0 && (g as usize) < ever_c.len() {
+                rem_p -= core.hp_sum.remaining_or(&state.done, &ever_c[g as usize]);
+            }
+        }
         let mut val = state.hp as f64
-            + core.rem_potions(&state.done) as f64
+            + rem_p as f64
             + self.aw * state.attack as f64
             + self.dw * state.defense as f64;
         if self.use_ward {
@@ -287,7 +298,7 @@ pub struct ShopExchangeRuntime {
     gold_rate: f64,
     xp_rate: f64,
     lp_rate: f64,
-    kw: [f64; 4],
+    kw: Box<[f64]>,
     key_cost_scale: f64,
     esc_items: Vec<EscGroup>,
     horizon_decay: bool,
@@ -317,7 +328,7 @@ impl ShopExchangeRuntime {
         let mut atk_rates = Vec::new();
         let mut def_rates = Vec::new();
         let mut ward_rates = Vec::new();
-        let mut kw = [50.0f64; 4];
+        let mut kw = vec![50.0f64; core.num_keys];
 
         for sh in core.shops.iter() {
             let hp_rate = hp_rates[sh.currency as usize];
@@ -342,7 +353,7 @@ impl ShopExchangeRuntime {
                 if key_cost_scale > 0.0 {
                     for &(kc, kg) in opt.keys.iter() {
                         let kcu = kc as usize;
-                        if kcu < 4 && kg > 0 {
+                        if kcu < core.num_keys && kg > 0 {
                             let cand = key_cost_scale * hp_rate * price as f64 / kg as f64;
                             if cand > kw[kcu] {
                                 kw[kcu] = cand;
@@ -397,7 +408,7 @@ impl ShopExchangeRuntime {
             }
         } else if key_cost_scale > 0.0 {
             let mut min_key_price = [None::<f64>; 3];
-            let mut min_color_price = [None::<(f64, usize)>; 4];
+            let mut min_color_price = vec![None::<(f64, usize)>; core.num_keys];
             for sh in core.shops.iter() {
                 let ci = sh.currency as usize;
                 for (oi, opt) in sh.options.iter().enumerate() {
@@ -410,7 +421,7 @@ impl ShopExchangeRuntime {
                     }
                     for &(kc, kg) in opt.keys.iter() {
                         let kcu = kc as usize;
-                        if kcu < 4 && kg > 0 {
+                        if kcu < core.num_keys && kg > 0 {
                             let unit = price as f64 / kg as f64;
                             if min_key_price[ci].map_or(true, |cur| unit < cur) {
                                 min_key_price[ci] = Some(unit);
@@ -428,7 +439,7 @@ impl ShopExchangeRuntime {
                         hp_rates[ci] = 30.0 / mp;
                     }
                 }
-                for kcu in 0..4 {
+                for kcu in 0..core.num_keys {
                     if let Some((unit, ci)) = min_color_price[kcu] {
                         kw[kcu] = key_cost_scale * hp_rates[ci] * unit;
                     }
@@ -446,7 +457,7 @@ impl ShopExchangeRuntime {
             if !core.unbuyable_scarce_keys.is_empty() {
                 let stat_anchor = atk_unit.max(def_unit);
                 for &c in core.unbuyable_scarce_keys.iter() {
-                    if c < 4 {
+                    if c < core.num_keys {
                         let dc = core.doors_by_color[c].count_ones() as f64;
                         let ac = (core.init_keys[c] as i64 + core.key_sums[c].total).max(1) as f64;
                         let scarcity = (dc / ac).min(3.0);
@@ -463,8 +474,8 @@ impl ShopExchangeRuntime {
                 continue;
             }
             let step = match sh.pricing {
-                ShopPricing::Linear(_, s) | ShopPricing::Quadratic(_, s) => s,
-                _ => 0,
+                ShopPricing::Linear(_, s) | ShopPricing::Quadratic(_, s) | ShopPricing::Square(s) => s,
+                ShopPricing::Fixed => 0,
             };
             if step <= 0 {
                 continue;
@@ -499,7 +510,7 @@ impl ShopExchangeRuntime {
             gold_rate: hp_rates[0] * gold_mult,
             xp_rate: hp_rates[1],
             lp_rate: hp_rates[2],
-            kw,
+            kw: kw.into_boxed_slice(),
             key_cost_scale,
             esc_items,
             horizon_decay,
@@ -510,12 +521,8 @@ impl ShopExchangeRuntime {
     pub fn score<B: BitSet>(&self, core: &TowerCore<B>, state: &StateCore<B>) -> f64 {
         let mut key_score = 0.0f64;
         if self.key_cost_scale > 0.0 {
-            for c in 0..core.num_keys.min(4) {
+            for c in 0..core.num_keys {
                 key_score += state.keys.get(c) as f64 * self.kw[c];
-            }
-            if core.num_keys > 4 {
-                let extra: i64 = (4..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
-                key_score += 50.0 * extra as f64;
             }
         } else {
             let sum_k: i64 = (0..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
