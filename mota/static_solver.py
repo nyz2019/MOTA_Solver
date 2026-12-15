@@ -110,7 +110,7 @@ def _collect_free_s2(
     high_purge_mask = getattr(analysis, "high_purge_mask", 0)
     ward_gem_mask = getattr(analysis, "ward_gem_mask", 0)
     defer_leaf = bool(
-        vamp_mask and leaf_hp_mask and (node.state.done & vamp_mask) != vamp_mask
+        defer_leaf_hp and vamp_mask and leaf_hp_mask and (node.state.done & vamp_mask) != vamp_mask
     )
     events = tower.events
     step_reach_fn = analysis.step_reach
@@ -145,7 +145,7 @@ def _collect_free_s2(
             rem &= allowed_mask
         if not rem:
             if has_hazards and node is not init_node:
-                vis, raw_contacts, blocked = analysis.init_reach(s.done, s.at)
+                vis, raw_contacts, blocked = analysis.init_reach(s.done, s.at, cur_snipe)
             return node, vis, raw_contacts, blocked
 
         taken = False
@@ -185,7 +185,7 @@ def _collect_free_s2(
         rem_non_item = rem & ~free_item_mask
         if not rem_non_item:
             if has_hazards and node is not init_node:
-                vis, raw_contacts, blocked = analysis.init_reach(s.done, s.at)
+                vis, raw_contacts, blocked = analysis.init_reach(s.done, s.at, cur_snipe)
             return node, vis, raw_contacts, blocked
         if zero_loss_fn is not None:
             cur_stats = (s.attack, s.defense, s.ward)
@@ -234,7 +234,9 @@ def _collect_free_s2(
                 break
         if not taken:
             if has_hazards and node is not init_node:
-                vis, raw_contacts, blocked = analysis.init_reach(node.state.done, node.state.at)
+                vis, raw_contacts, blocked = analysis.init_reach(
+                    node.state.done, node.state.at, getattr(node.state, "snipe_pos", ())
+                )
             return node, vis, raw_contacts, blocked
 
 
@@ -543,19 +545,17 @@ class TowerAnalysis:
             self.monster_mask | self._collect_skip_mask | self._free_item_mask
         )
         self.uses_s2_spatial = bool(getattr(tower, "uses_s2_spatial", False))
+        self.has_self_destruct = any(
+            e.kind == "monster"
+            and len(e.value) > 9
+            and bool(e.value[9])
+            and len(e.value[9]) >= 9
+            and bool(e.value[9][8])
+            for e in tower.events
+        )
         self.has_hp_punish = bool(
             self.uses_s2_spatial
-            and (
-                getattr(tower, "uses_pincer_state", False)
-                or any(
-                    e.kind == "monster"
-                    and len(e.value) > 9
-                    and bool(e.value[9])
-                    and len(e.value[9]) >= 9
-                    and bool(e.value[9][8])
-                    for e in tower.events
-                )
-            )
+            and (getattr(tower, "uses_pincer_state", False) or self.has_self_destruct)
         )
         if self.has_hp_punish:
             self._collect_skip_mask |= self.hp_mask
@@ -961,7 +961,7 @@ class TowerAnalysis:
                 and bool(e.value[9])
                 and (
                     (len(e.value[9]) >= 6 and bool(e.value[9][5]))
-                    or (self.uses_s2_spatial and len(e.value[9]) >= 9 and bool(e.value[9][8]))
+                    or (len(e.value[9]) >= 9 and bool(e.value[9][8]))
                 )
             ):
                 vampire_mask |= 1 << idx
@@ -1219,20 +1219,55 @@ class TowerAnalysis:
             raw_contacts |= g_contacts[grp]
         return visited, raw_contacts
 
-    def init_reach(self, done, start):
+    def init_reach(self, done, start, snipe_pos=()):
         """Full bitmask flood-fill returning (visited_groups, raw_contacts, blocked)."""
         start_grp = self._parts[start]
         if self.uses_s2_spatial:
+            uses_sn = bool(getattr(self.tower, "uses_snipe_state", False))
+            if uses_sn and not snipe_pos:
+                snipe_pos = getattr(self.tower, "init_snipe_pos", ())
             irc = self._init_reach_cache
-            ikey = (done, start_grp)
+            ikey = (done, start_grp, snipe_pos) if uses_sn else (done, start_grp)
             cached = irc.get(ikey)
             if cached is not None:
                 return cached
-            blocked = _remaining_or(self._block_all, self._block_tables, done)
-            for gbit, req in self._extra_blocked:
-                if (done & req) != req:
-                    blocked |= gbit
-            visited, raw_contacts = self._reach_by_blocked(blocked, start_grp)
+            if uses_sn and snipe_pos:
+                blocked = _remaining_or(self.tower._ns_block_all, self.tower._ns_block_tables, done)
+                for gbit, req in self.tower._ns_extra_blocked:
+                    if (done & req) != req:
+                        blocked |= gbit
+                for slot, s_p in enumerate(snipe_pos):
+                    if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
+                        blocked |= 1 << self._parts[s_p]
+                visited, _ = self._reach_by_blocked(blocked, start_grp)
+                raw_contacts = 0
+                ns_mask = ~self.tower.snipe_mask
+                tmp = visited
+                while tmp:
+                    b = tmp & -tmp
+                    tmp ^= b
+                    raw_contacts |= self._g_contacts[b.bit_length() - 1] & ns_mask
+                if visited & self.tower.snipe_floor_group_mask:
+                    for slot, s_p in enumerate(snipe_pos):
+                        s_idx = self.tower.snipe_indices[slot]
+                        if s_p is None or (done & (1 << s_idx)):
+                            continue
+                        sfn, sx, sy = s_p
+                        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                            orig = (sfn, sx + dx, sy + dy)
+                            if (
+                                orig in self._parts
+                                and (orig, s_p) not in self.tower.blocked_moves
+                                and (visited & (1 << self._parts[orig]))
+                            ):
+                                raw_contacts |= 1 << s_idx
+                                break
+            else:
+                blocked = _remaining_or(self._block_all, self._block_tables, done)
+                for gbit, req in self._extra_blocked:
+                    if (done & req) != req:
+                        blocked |= gbit
+                visited, raw_contacts = self._reach_by_blocked(blocked, start_grp)
             res = (visited, raw_contacts, blocked)
             if len(irc) >= 32768:
                 irc.clear()
@@ -1248,7 +1283,7 @@ class TowerAnalysis:
     def zero_hazard_reach(self, done, start, snipe_pos=()):
         """Fast cached (safe_visited_groups, safe_raw_contacts) avoiding active hazard/pincer/snipe cells."""
         if not (getattr(self.tower, "has_any_hazards", False) or getattr(self.tower, "cell_hazards", None)):
-            vis, rc, _ = self.init_reach(done, start)
+            vis, rc, _ = self.init_reach(done, start, snipe_pos)
             return vis, rc
         start_grp = self._parts[start]
         uses_sn = bool(getattr(self.tower, "uses_snipe_state", False))
@@ -1263,7 +1298,7 @@ class TowerAnalysis:
         cached = zcache.get(zkey)
         if cached is not None:
             return cached
-        if uses_sn and snipe_pos != init_sp:
+        if uses_sn and snipe_pos:
             blocked = _remaining_or(self.tower._ns_block_all, self.tower._ns_block_tables, done)
             for gbit, req in self.tower._ns_extra_blocked:
                 if (done & req) != req:
@@ -5481,7 +5516,9 @@ def _drink_zero_hazard_leaf_potions(
         node = Node(nxt, node, pi)
         drank = True
     if drank and has_hazards:
-        vis, raw_contacts, blocked = analysis.init_reach(node.state.done, node.state.at)
+        vis, raw_contacts, blocked = analysis.init_reach(
+            node.state.done, node.state.at, getattr(node.state, "snipe_pos", ()),
+        )
     return node, vis, raw_contacts, blocked, drank
 
 
@@ -5530,7 +5567,11 @@ def _expand_node_s2(
     paid_trade_mask = getattr(analysis, "paid_trade_mask", 0)
     can_spend_currency = has_shops or has_tolls or bool(paid_trade_mask & ~s.done)
     has_key_sell_shops = getattr(analysis, "has_key_sell_shops", False)
-    defer_opt = score_mode == "max_ad"
+    defer_opt = (
+        (score_mode == "max_ad")
+        or bool(getattr(analysis, "has_hp_punish", False))
+        or bool(getattr(analysis, "has_self_destruct", False))
+    )
     step_reach_fn = analysis.step_reach
     use_keys_feasible = (
         not is_full_clear
@@ -5594,12 +5635,14 @@ def _expand_node_s2(
         safe_vis_cache[ck] = res
         return res
 
+    uses_pincer = bool(getattr(tower, "uses_pincer_state", False))
+
     def _recontact(st, target_idx, fb_orig, fb_wl, fb_sn, prev_at=s.at, wide_snipe=False):
         if fb_sn == getattr(st, "snipe_pos", ()):
             sv_st = analysis.zero_hazard_reach(st.done, st.at, fb_sn)[0] if has_hazards else vis
             if fb_wl == 0 and (sv_st & (1 << tower.parts[fb_orig])):
                 return (fb_orig, 0, fb_sn)
-            if sv_st & (1 << tower.parts[prev_at]):
+            if (not (uses_pincer and st.hp != s.hp)) and (sv_st & (1 << tower.parts[prev_at])):
                 return (fb_orig, fb_wl, fb_sn)
         if uses_dyn_walk:
             if wide_snipe:
@@ -5737,7 +5780,7 @@ def _expand_node_s2(
                             if tower.has_entry_check_block(events[zb.bit_length() - 1].at, st_z.done, sp_z):
                                 loc_z ^= zb
                 else:
-                    _, z_rc, _ = analysis.init_reach(st_z.done, st_z.at)
+                    _, z_rc, _ = analysis.init_reach(st_z.done, st_z.at, getattr(st_z, "snipe_pos", ()))
                     loc_z = z_rc & rem_z
                 if not loc_z:
                     break
@@ -5787,7 +5830,7 @@ def _expand_node_s2(
                     1
                     if (
                         analysis.is_symmetric
-                        or bool(analysis.init_reach(cst.done | (1 << pi), events[pi].at)[0] & (1 << cst_grp))
+                        or bool(analysis.init_reach(cst.done | (1 << pi), events[pi].at, psn)[0] & (1 << cst_grp))
                     )
                     else 0,
                     1 if events[pi].value > pwl else 0,
@@ -5827,7 +5870,9 @@ def _expand_node_s2(
                 break
             c_node, rc_cur = best_step
         if c_node is not base_n:
-            c_vis, c_rc, c_blk = analysis.init_reach(c_node.state.done, c_node.state.at)
+            c_vis, c_rc, c_blk = analysis.init_reach(
+                c_node.state.done, c_node.state.at, getattr(c_node.state, "snipe_pos", ()),
+            )
         return c_node, c_vis, c_rc, c_blk, rc_cur
 
     def _drink_minimal_hazard_bank(base_n, base_v, base_rc, base_blk, survive_fn):
@@ -5865,7 +5910,7 @@ def _expand_node_s2(
                 if pnxt is None or pnxt.hp <= cst.hp:
                     continue
                 if not analysis.is_symmetric:
-                    fv1 = analysis.init_reach(pnxt.done, pnxt.at)[0]
+                    fv1 = analysis.init_reach(pnxt.done, pnxt.at, getattr(pnxt, "snipe_pos", ()))[0]
                     if not (fv1 & (1 << start_grp0)):
                         continue
                 cands_h.append((pwl, pnxt.hp - cst.hp, pi, pnxt))
@@ -5876,7 +5921,9 @@ def _expand_node_s2(
             c_node = Node(pnxt_pick, c_node, pi_pick)
             drank_any = True
         if drank_any:
-            base_v, base_rc, base_blk = analysis.init_reach(c_node.state.done, c_node.state.at)
+            base_v, base_rc, base_blk = analysis.init_reach(
+                c_node.state.done, c_node.state.at, getattr(c_node.state, "snipe_pos", ()),
+            )
         return c_node, base_v, base_rc, base_blk, drank_any
 
     def _heal_with_min_wands(base_n, min_needed_hp):
@@ -6556,8 +6603,8 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
         and bool(rem_gems_mask or has_shops)
         and allowed_event_mask is None
     )
-    defer_opt = (score_mode == "max_ad")
-    strict_no_hp = defer_opt and not allow_hp_buys
+    strict_no_hp = (score_mode == "max_ad") and not allow_hp_buys
+    defer_opt = (score_mode == "max_ad") or bool(getattr(analysis, "has_self_destruct", False))
     vamp_mask = getattr(analysis, "vampire_mask", 0)
     leaf_hp_mask = getattr(analysis, "leaf_hp_mask", 0)
     defer_leaf_hp = bool(defer_opt and vamp_mask and leaf_hp_mask and (s.done & vamp_mask) != vamp_mask)
@@ -7356,6 +7403,7 @@ def bucketed_beam_search(
     if (
         HAS_RUST_CORE
         and not s2_spatial
+        and not getattr(analysis, "has_self_destruct", False)
         and heur_spec is not None
         and hasattr(tower, "parts")
         and hasattr(analysis, "_collect_skip_mask")
@@ -7401,11 +7449,21 @@ def bucketed_beam_search(
             diagnostics.deadline_hit += 1
         return None, None, 0
 
+    _defer_leaf = (
+        (score_mode == "max_ad")
+        or bool(getattr(analysis, "has_hp_punish", False))
+        or bool(getattr(analysis, "has_self_destruct", False))
+    )
     root_in = start_node if start_node is not None else Node(tower.initial)
-    vis0, rc0, blk0 = analysis.init_reach(root_in.state.done, root_in.state.at)
+    _sp0 = getattr(root_in.state, "snipe_pos", ())
+    vis0, rc0, blk0 = (
+        analysis.init_reach(root_in.state.done, root_in.state.at, _sp0)
+        if _sp0
+        else analysis.init_reach(root_in.state.done, root_in.state.at)
+    )
     root, vis0, rc0, blk0 = collect_free(
         tower, analysis, root_in, vis0, rc0, blk0, allowed_event_mask,
-        defer_leaf_hp=(score_mode == "max_ad"),
+        defer_leaf_hp=_defer_leaf,
     )
     item_mask = getattr(analysis, "item_mask", 0)
     sig_mask = door_mask | extra_mask | item_mask
@@ -7754,10 +7812,15 @@ def bucketed_beam_search(
     seed_roots = [(root, vis0, rc0, blk0, spares0)]
     if start_nodes:
         for extra_sn in start_nodes:
-            ev0, erc0, eblk0 = analysis.init_reach(extra_sn.state.done, extra_sn.state.at)
+            _esp = getattr(extra_sn.state, "snipe_pos", ())
+            ev0, erc0, eblk0 = (
+                analysis.init_reach(extra_sn.state.done, extra_sn.state.at, _esp)
+                if _esp
+                else analysis.init_reach(extra_sn.state.done, extra_sn.state.at)
+            )
             eroot, ev0, erc0, eblk0 = collect_free(
                 tower, analysis, extra_sn, ev0, erc0, eblk0, allowed_event_mask,
-                defer_leaf_hp=(score_mode == "max_ad"),
+                defer_leaf_hp=_defer_leaf,
             )
             if use_keys_feasible:
                 if not keys_feasible_fn(eroot.state):
@@ -9567,6 +9630,7 @@ def solve_tower(
     if (
         best is None
         and HAS_RUST_CORE
+        and not getattr(analysis, "has_self_destruct", False)
         and total_expanded > 0
         and not analysis.is_full_clear
         and hasattr(tower, "parts")

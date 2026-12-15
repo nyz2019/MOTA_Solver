@@ -663,5 +663,203 @@ class SyntheticStaticSolverTests(unittest.TestCase):
         self.assertGreaterEqual(final.hp, 1)
 
 
+class AuditH5RegressionTests(unittest.TestCase):
+    @staticmethod
+    def _extra(
+        break_armor=0.0,
+        counter_ratio=0.0,
+        counter_mode=0,
+        purge_ratio=0.0,
+        fixed_dmg=0,
+        vamp_ratio=0.0,
+        vamp_add=False,
+        has_hatred=False,
+        self_destruct=False,
+    ):
+        return (
+            break_armor,
+            counter_ratio,
+            counter_mode,
+            purge_ratio,
+            fixed_dmg,
+            vamp_ratio,
+            vamp_add,
+            has_hatred,
+            self_destruct,
+        )
+
+    def test_h5_1_state_contacts_cross_floor_snipe_key(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+
+        cells = {
+            (1, 0, 2), (1, 0, 3), (1, 1, 2), (1, 2, 2), (1, 3, 2), (1, 2, 3),
+            (2, 0, 0), (2, 1, 0), (2, 2, 0),
+        }
+        portals = {(1, 0, 3): (2, 0, 0), (2, 2, 0): (1, 2, 3)}
+        blocked_moves = {((1, 1, 2), (1, 2, 2)), ((1, 2, 2), (1, 1, 2))}
+        events = [
+            EventIR(1, (1, 2, 2), "monster", (1000, 100, 100, 0, False, False, 1, 0, 0), "snipe_m"),
+            EventIR(2, (1, 2, 1), "stat", (2, 10), "target_gem"),
+        ]
+        init = IRState(
+            (1, 0, 2), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0,
+            snipe_pos=((1, 2, 2),),
+        )
+        ir = StaticTowerIR(
+            "h5_1_cross_floor_snipe",
+            cells,
+            portals,
+            events,
+            init,
+            (1, 2, 1),
+            (1, 2, 1),
+            objective="reach_goal",
+            blocked_moves=blocked_moves,
+            cell_hazards={(2, 1, 0): (1, ())},
+            snipe_enemies=[(0, 10, False)],
+        )
+        c_true = ir.state_contacts(init, need_moves=True)
+        c_false = ir.state_contacts(init, need_moves=False)
+        self.assertIn(1, c_true)
+        self.assertIn(1, c_false)
+
+    def test_h5_2a_collect_free_s2_honors_defer_leaf_hp_false(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import Node as SolverNode, collect_free
+
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 0, 1)}
+        blocked_moves = {((1, 2, 0), (1, 1, 0))}
+        vamp_enemy = (20, 15, 0, 0, False, False, 1, 0, 0, self._extra(vamp_ratio=0.5))
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 100, "leaf_hp"),
+            EventIR(2, (1, 1, 0), "monster", vamp_enemy, "vamp"),
+            EventIR(3, (1, 2, 0), "goal", 0, "goal"),
+        ]
+        init = IRState((1, 0, 0), 200, 20, 20, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir = StaticTowerIR(
+            "h5_2a_defer_flag", cells, {}, events, init, (1, 2, 0), (1, 2, 0),
+            objective="reach_goal", blocked_moves=blocked_moves,
+        )
+        analysis = TowerAnalysis(ir)
+        self.assertTrue(analysis.leaf_hp_mask & 1)
+        vis, rc, blk = analysis.init_reach(init.done, init.at)
+        node2, _, _, _ = collect_free(ir, analysis, SolverNode(init), vis, rc, blk, defer_leaf_hp=False)
+        self.assertTrue(node2.state.done & 1)
+        node_def, _, _, _ = collect_free(ir, analysis, SolverNode(init), vis, rc, blk, defer_leaf_hp=True)
+        self.assertFalse(node_def.state.done & 1)
+
+    def test_h5_2b_and_h5_3_non_s2_self_destruct_solves_and_verifies(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import solve_tower
+
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0), (1, 3, 0)}
+        sd_monster = (10, 5, 0, 0, False, False, 1, 0, 0, self._extra(self_destruct=True))
+        guard_monster = (100, 15, 0, 0, False, False, 1, 0, 0)
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 200, "potion"),
+            EventIR(2, (1, 1, 0), "monster", sd_monster, "sd_mob"),
+            EventIR(3, (1, 2, 0), "monster", guard_monster, "guard"),
+            EventIR(4, (1, 3, 0), "goal", 0, "goal"),
+        ]
+        init = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir = StaticTowerIR(
+            "h5_2b_non_s2_sd", cells, {}, events, init, (1, 3, 0), (1, 3, 0), objective="reach_goal",
+        )
+        self.assertFalse(ir.uses_s2_spatial)
+        analysis = TowerAnalysis(ir)
+        self.assertTrue(analysis.has_self_destruct)
+        self.assertTrue(analysis.vampire_mask & (1 << 1))
+        self.assertTrue(analysis.leaf_hp_mask & 1)
+        sol, _ = solve_tower(ir, seconds=3.0, width=64)
+        self.assertIsNotNone(sol)
+        recs = ir.unpack_route(sol)
+        fin, _, min_hp = ir.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 141)
+        self.assertGreaterEqual(min_hp, 1)
+
+    def test_h5_4_init_reach_respects_live_snipe_pos(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import Node as SolverNode, collect_free
+
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0), (1, 3, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (1000, 100, 100, 0, False, False, 1, 0, 0), "snipe_m"),
+            EventIR(2, (1, 0, 1), "stat", (2, 1), "free_gem"),
+            EventIR(3, (1, 3, 0), "goal", 0, "goal"),
+        ]
+        pushed_state = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, snipe_pos=((1, 2, 0),))
+        ir = StaticTowerIR(
+            "h5_4_refresh",
+            cells,
+            {},
+            events,
+            pushed_state,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+            snipe_enemies=[(0, 10, False)],
+        )
+        analysis = TowerAnalysis(ir)
+        vis0, rc0, blk0 = analysis.init_reach(pushed_state.done, pushed_state.at, pushed_state.snipe_pos)
+        node_after, _, _, blk_after = collect_free(ir, analysis, SolverNode(pushed_state), vis0, rc0, blk0)
+        self.assertTrue(node_after.state.done & (1 << 1))
+        g_old = ir.parts[(1, 1, 0)]
+        g_new = ir.parts[(1, 2, 0)]
+        self.assertFalse(blk_after & (1 << g_old))
+        self.assertTrue(blk_after & (1 << g_new))
+
+    def test_h5_5_pincer_recontact_after_predrink(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import solve_tower
+
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0), (1, 3, 0)}
+        pincer_guard = (9999, 999, 999, 0, False, False, 1, 0, 0)
+        mid_guard = (100, 45, 0, 0, False, False, 1, 0, 0)
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 200, "potion"),
+            EventIR(2, (1, 1, 1), "monster", pincer_guard, "p_guard1"),
+            EventIR(3, (1, 1, 2), "monster", pincer_guard, "p_guard2"),
+            EventIR(4, (1, 2, 0), "monster", mid_guard, "mid_guard"),
+            EventIR(5, (1, 3, 0), "goal", 0, "goal"),
+        ]
+        init = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir_unsolvable = StaticTowerIR(
+            "h5_5_pincer_unsolvable",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+            pincer_cells={(1, 1, 0): [(1, 2)]},
+        )
+        sol_bad, _ = solve_tower(ir_unsolvable, seconds=3.0, width=64)
+        self.assertIsNone(sol_bad)
+
+        # Positive control: with a +300 HP potion (400 -> 200 after pincer -> 20 after 180 dmg), solvable & verifiable
+        events_ok = [
+            EventIR(1, (1, 0, 1), "hp", 300, "potion"),
+            *events[1:],
+        ]
+        ir_solvable = StaticTowerIR(
+            "h5_5_pincer_solvable",
+            cells,
+            {},
+            events_ok,
+            init,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+            pincer_cells={(1, 1, 0): [(1, 2)]},
+        )
+        sol_ok, _ = solve_tower(ir_solvable, seconds=3.0, width=64)
+        self.assertIsNotNone(sol_ok)
+        recs = ir_solvable.unpack_route(sol_ok)
+        fin, _, min_hp = ir_solvable.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 20)
+        self.assertGreaterEqual(min_hp, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1029,7 +1029,7 @@ class StaticTowerIR:
                 gb = tmp & -tmp
                 tmp ^= gb
                 g = gb.bit_length() - 1
-                gkey = (g, csnipe) if (gb & sfg_mask) else g
+                gkey = (g, csnipe) if self.uses_snipe_state else g
                 if (neg_hp, pushes) < best_grp.get(gkey, (1, 99)):
                     best_grp[gkey] = (neg_hp, pushes)
                     newly |= gb
@@ -1088,7 +1088,7 @@ class StaticTowerIR:
                             npushes = pushes + (1 if next_snipe != csnipe else 0)
                             if npushes > max_pushes:
                                 continue
-                    dkey = (dest_gid, next_snipe) if ((1 << dest_gid) & sfg_mask) else dest_gid
+                    dkey = (dest_gid, next_snipe) if self.uses_snipe_state else dest_gid
                     if (-nhp, npushes) < best_grp.get(dkey, (1, 99)):
                         heapq.heappush(pq, (-nhp, npushes, dest_gid, next_snipe))
 
@@ -1096,7 +1096,7 @@ class StaticTowerIR:
         pops = 0
         while pq:
             neg_hp, pushes, grp, csnipe = heapq.heappop(pq)
-            gkey_pop = (grp, csnipe) if ((1 << grp) & sfg_mask) else grp
+            gkey_pop = (grp, csnipe) if self.uses_snipe_state else grp
             if (neg_hp, pushes) >= best_grp.get(gkey_pop, (1, 99)):
                 continue
             pops += 1
