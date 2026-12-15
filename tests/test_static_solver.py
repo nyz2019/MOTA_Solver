@@ -860,6 +860,31 @@ class AuditH5RegressionTests(unittest.TestCase):
         self.assertEqual(fin.hp, 20)
         self.assertGreaterEqual(min_hp, 1)
 
+    def test_h5_v3_chained_leaf_hp_dead_end_non_s2_self_destruct(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import solve_tower
+
+        cells = {(1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (1, 2, 0), (1, 3, 0)}
+        sd_mob = (10, 5, 0, 0, False, False, 1, 0, 0, self._extra(self_destruct=True))
+        guard = (100, 30, 0, 0, False, False, 1, 0, 0)
+        events = [
+            EventIR(1, (1, 0, 1), "hp", 80, "pot1"),
+            EventIR(2, (1, 0, 2), "hp", 80, "pot2"),
+            EventIR(3, (1, 1, 0), "monster", sd_mob, "sd"),
+            EventIR(4, (1, 2, 0), "monster", guard, "guard"),
+            EventIR(5, (1, 3, 0), "goal", 0, "goal"),
+        ]
+        init = IRState((1, 0, 0), 50, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir = StaticTowerIR("v3_sd_2pots", cells, {}, events, init, (1, 3, 0), (1, 3, 0), objective="reach_goal")
+        analysis = TowerAnalysis(ir)
+        self.assertEqual(analysis.leaf_hp_mask & 0b11, 0b11)
+        sol, _ = solve_tower(ir, seconds=3.0, width=64)
+        self.assertIsNotNone(sol)
+        recs = ir.unpack_route(sol)
+        fin, _, mhp = ir.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 41)
+        self.assertGreaterEqual(mhp, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

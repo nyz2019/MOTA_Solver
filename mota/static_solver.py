@@ -975,89 +975,96 @@ class TowerAnalysis:
             adj_origins = self.adj_origins
             shop_adj_origins = self.shop_adj_origins
             removed_g = 0
-            for idx, e in enumerate(tower.events):
-                if e.kind != "hp" or e.value <= 0:
-                    continue
-                ebit = 1 << idx
-                if ebit & non_leaf_ev:
-                    continue
-                g = self.event_group[idx]
-                if g < 0 or g == self.gate_grp:
-                    continue
-                gbit = 1 << g
-                if any(bool(edges[u] & gbit) != bool(edges[g] & (1 << u)) for u in range(num_groups)):
-                    continue
-                blocked_g = removed_g | gbit
-                nbr_mask = edges[g] & ~blocked_g
-                if not nbr_mask:
-                    continue
-                if nbr_mask.bit_count() >= 2:
-                    check_nbs = nbr_mask if self.has_hp_punish else (nbr_mask & -nbr_mask)
-                    disconnected = False
-                    rem_nbs = check_nbs
-                    while rem_nbs:
-                        first_nb = rem_nbs & -rem_nbs
-                        rem_nbs ^= first_nb
-                        vis_wo = 0
-                        frontier = first_nb
-                        while frontier:
-                            b = frontier & -frontier
-                            frontier ^= b
-                            vis_wo |= b
-                            frontier |= edges[b.bit_length() - 1] & ~(blocked_g | vis_wo)
-                        if (nbr_mask & ~vis_wo) != 0:
-                            disconnected = True
-                            break
-                    if disconnected:
+            hp_cands = [
+                (idx, 1 << idx, self.event_group[idx])
+                for idx, e in enumerate(tower.events)
+                if e.kind == "hp"
+                and e.value > 0
+                and not ((1 << idx) & non_leaf_ev)
+                and self.event_group[idx] >= 0
+                and self.event_group[idx] != self.gate_grp
+            ]
+            changed = True
+            while changed:
+                changed = False
+                for idx, ebit, g in hp_cands:
+                    if leaf_hp_mask & ebit:
                         continue
-                blocks_event = False
-                closed_non_leaf = (self._block_all & ~removed_g) | gbit if self.has_hp_punish else 0
-                gc_rem = g_contacts[g]
-                while gc_rem:
-                    cb = gc_rem & -gc_rem
-                    gc_rem ^= cb
-                    ci = cb.bit_length() - 1
-                    if ci == idx or (leaf_hp_mask & (1 << ci)):
+                    gbit = 1 << g
+                    if any(bool(edges[u] & gbit) != bool(edges[g] & (1 << u)) for u in range(num_groups)):
                         continue
-                    if adj_origins[ci] and all((og & blocked_g) != 0 for og, _ in adj_origins[ci]):
-                        blocks_event = True
-                        break
-                    if self.has_hp_punish and adj_origins[ci]:
-                        ci_og_mask = 0
-                        for og, _ in adj_origins[ci]:
-                            if not (og & blocked_g):
-                                ci_og_mask |= og
-                        rem_nb2 = nbr_mask
-                        while rem_nb2:
-                            nb_b = rem_nb2 & -rem_nb2
-                            rem_nb2 ^= nb_b
-                            v_cl = 0
-                            fr_cl = nb_b & ~closed_non_leaf
-                            while fr_cl:
-                                b2 = fr_cl & -fr_cl
-                                fr_cl ^= b2
-                                v_cl |= b2
-                                fr_cl |= edges[b2.bit_length() - 1] & ~(closed_non_leaf | v_cl)
-                            if not (v_cl & ci_og_mask):
-                                blocks_event = True
+                    blocked_g = removed_g | gbit
+                    nbr_mask = edges[g] & ~blocked_g
+                    if not nbr_mask:
+                        continue
+                    if nbr_mask.bit_count() >= 2:
+                        check_nbs = nbr_mask if self.has_hp_punish else (nbr_mask & -nbr_mask)
+                        disconnected = False
+                        rem_nbs = check_nbs
+                        while rem_nbs:
+                            first_nb = rem_nbs & -rem_nbs
+                            rem_nbs ^= first_nb
+                            vis_wo = 0
+                            frontier = first_nb
+                            while frontier:
+                                b = frontier & -frontier
+                                frontier ^= b
+                                vis_wo |= b
+                                frontier |= edges[b.bit_length() - 1] & ~(blocked_g | vis_wo)
+                            if (nbr_mask & ~vis_wo) != 0:
+                                disconnected = True
                                 break
-                        if blocks_event:
+                        if disconnected:
+                            continue
+                    blocks_event = False
+                    closed_non_leaf = (self._block_all & ~removed_g) | gbit if self.has_hp_punish else 0
+                    gc_rem = g_contacts[g]
+                    while gc_rem:
+                        cb = gc_rem & -gc_rem
+                        gc_rem ^= cb
+                        ci = cb.bit_length() - 1
+                        if ci == idx or (leaf_hp_mask & (1 << ci)):
+                            continue
+                        if adj_origins[ci] and all((og & blocked_g) != 0 for og, _ in adj_origins[ci]):
+                            blocks_event = True
                             break
-                if blocks_event:
-                    continue
-                blocks_shop = False
-                for si, sh in enumerate(self.shops):
-                    if (
-                        not sh.remote
-                        and shop_adj_origins[si]
-                        and all((og & blocked_g) != 0 for og, _ in shop_adj_origins[si])
-                    ):
-                        blocks_shop = True
-                        break
-                if blocks_shop:
-                    continue
-                leaf_hp_mask |= ebit
-                removed_g |= gbit
+                        if self.has_hp_punish and adj_origins[ci]:
+                            ci_og_mask = 0
+                            for og, _ in adj_origins[ci]:
+                                if not (og & blocked_g):
+                                    ci_og_mask |= og
+                            rem_nb2 = nbr_mask
+                            while rem_nb2:
+                                nb_b = rem_nb2 & -rem_nb2
+                                rem_nb2 ^= nb_b
+                                v_cl = 0
+                                fr_cl = nb_b & ~closed_non_leaf
+                                while fr_cl:
+                                    b2 = fr_cl & -fr_cl
+                                    fr_cl ^= b2
+                                    v_cl |= b2
+                                    fr_cl |= edges[b2.bit_length() - 1] & ~(closed_non_leaf | v_cl)
+                                if not (v_cl & ci_og_mask):
+                                    blocks_event = True
+                                    break
+                            if blocks_event:
+                                break
+                    if blocks_event:
+                        continue
+                    blocks_shop = False
+                    for si, sh in enumerate(self.shops):
+                        if (
+                            not sh.remote
+                            and shop_adj_origins[si]
+                            and all((og & blocked_g) != 0 for og, _ in shop_adj_origins[si])
+                        ):
+                            blocks_shop = True
+                            break
+                    if blocks_shop:
+                        continue
+                    leaf_hp_mask |= ebit
+                    removed_g |= gbit
+                    changed = True
         self.leaf_hp_mask = leaf_hp_mask
         self.bank_hp_mask = self.hp_mask if self.has_hp_punish else leaf_hp_mask
         self.hp_punish_mask = (
