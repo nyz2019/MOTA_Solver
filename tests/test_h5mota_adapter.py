@@ -2508,6 +2508,127 @@ class H5motaAdapterTests(unittest.TestCase):
             load_h5mota(self.root)
         self.write("data.js", orig_data)
 
+    def test_debuff_wines_inert_in_static_tower_and_tampered_rejected(self):
+        self.edit(
+            "items.js",
+            "redPotion: {cls: 'items', name: '红血瓶'},",
+            "redPotion: {cls: 'items', name: '红血瓶'},\n"
+            "poisonWine: {cls: 'tools', name: '解毒药水', useItemEffect: \"core.triggerDebuff('remove', 'poison');\", canUseItemEffect: \"core.hasFlag('poison');\"},\n"
+            "weakWine: {cls: 'tools', name: '解衰药水', useItemEffect: \"core.triggerDebuff('remove', 'weak');\", canUseItemEffect: \"core.hasFlag('weak');\"},\n"
+            "curseWine: {cls: 'tools', name: '解咒药水', useItemEffect: \"core.triggerDebuff('remove', 'curse');\", canUseItemEffect: \"core.hasFlag('curse');\"},\n"
+            "superWine: {cls: 'tools', name: '万能药水', useItemEffect: \"core.triggerDebuff('remove', ['poison', 'weak', 'curse']);\", canUseItemEffect: \"core.hasFlag('poison');\"},",
+        )
+        self.edit(
+            "maps.js",
+            "31: {cls: 'items', id: 'redGem'},",
+            "31: {cls: 'items', id: 'redGem'},\n"
+            "61: {cls: 'items', id: 'poisonWine'},\n"
+            "62: {cls: 'items', id: 'weakWine'},\n"
+            "63: {cls: 'items', id: 'curseWine'},\n"
+            "64: {cls: 'items', id: 'superWine'},",
+        )
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,21,81,31,27,201,87], [61,62,63,64,1,101,1]],",
+        )
+        tower = load_h5mota(self.root)
+        wine_events = [e for e in tower.events if e.kind == "item" and e.value in ("poisonWine", "weakWine", "curseWine", "superWine")]
+        self.assertEqual(len(wine_events), 4)
+        self.assertFalse(tower.uses_tool_state)
+        sol, _ = solve_tower(tower, seconds=2, width=80)
+        self.assertIsNotNone(sol)
+        records = tower.unpack_route(sol)
+        fin, _, _ = tower.verify_records(records, require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+
+        # Tampered poisonWine with custom stat/HP effect must still be strictly rejected.
+        self.edit(
+            "items.js",
+            "useItemEffect: \"core.triggerDebuff('remove', 'poison');\"",
+            "useItemEffect: \"core.triggerDebuff('remove', 'poison'); core.status.hero.hp += 999;\"",
+        )
+        with self.assertRaises(UnsupportedTowerError):
+            load_h5mota(self.root)
+
+    def test_one_time_static_tools_solve_and_anti_forgery_verify(self):
+        # superPotion (hp *= 2) + custom static ATK elixir (atk += 5)
+        self.edit(
+            "items.js",
+            "redPotion: {cls: 'items', name: '红血瓶'},",
+            "redPotion: {cls: 'items', name: '红血瓶'},\n"
+            "superPotion: {cls: 'tools', name: '圣水', useItemEffect: \"core.status.hero.hp *= 2;core.playSound('回血');\", canUseItemEffect: 'true'},\n"
+            "atkElixir: {cls: 'tools', name: '力量药水', useItemEffect: 'core.status.hero.atk += 5;', canUseItemEffect: 'true'},",
+        )
+        self.edit(
+            "maps.js",
+            "31: {cls: 'items', id: 'redGem'},",
+            "31: {cls: 'items', id: 'redGem'},\n"
+            "65: {cls: 'items', id: 'superPotion'},\n"
+            "66: {cls: 'items', id: 'atkElixir'},",
+        )
+        # Boss requires both atkElixir (+5 atk -> 8+3=11 > def 10) and superPotion (double HP to survive)
+        self.write("enemys.js", """var enemys_fixture = {
+            slime: {name: '守卫', hp: 4, atk: 3, def: 0, money: 9, exp: 4, special: 0},
+            boss: {name: '魔王', hp: 30, atk: 12, def: 10, special: 0},
+        };""")
+        self.edit("data.js", "hp: 20, atk: 3, def: 2, mdef: 1,", "hp: 20, atk: 5, def: 2, mdef: 0,")
+        self.edit(
+            "floors/F1.js",
+            "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
+            "map: [[0,21,81,31,27,201,87], [65,66,1,1,1,101,1]],",
+        )
+        tower = load_h5mota(self.root)
+        self.assertTrue(tower.uses_tool_state)
+        self.assertTrue(tower.uses_s2_spatial)
+        self.assertEqual(len(tower.tool_defs), 2)
+        sol, _ = solve_tower(tower, seconds=3, width=100)
+        self.assertIsNotNone(sol)
+        records = tower.unpack_route(sol)
+        fin, counts, _ = tower.verify_records(records, require_economy=True)
+        self.assertEqual(fin.at, tower.exit_at)
+        self.assertGreaterEqual(counts["use_tool"], 1)
+
+        # Anti-forgery 1: using a tool before picking it up must fail.
+        use_idx = next(i for i, r in enumerate(records) if r["类别"] == "use_tool")
+        forged_early = [dict(records[use_idx], 步行=[], 起格=tower.initial.at, 事件位置=tower.initial.at, 结算落点=tower.initial.at)] + records
+        with self.assertRaises(ValueError):
+            tower.verify_records(forged_early, require_economy=True)
+
+        # Anti-forgery 2: double-using a 1-use tool must fail.
+        forged_dup = records[:use_idx + 1] + [dict(records[use_idx], 步行=[])] + records[use_idx + 1:]
+        with self.assertRaises(ValueError):
+            tower.verify_records(forged_dup, require_economy=True)
+
+        # Anti-forgery 3: tampering with 道具库存 must fail.
+        forged_inv = [dict(r) for r in records]
+        forged_inv[use_idx]["道具库存"] = (99, 99)
+        with self.assertRaises(ValueError):
+            tower.verify_records(forged_inv, require_economy=True)
+
+        # Anti-forgery 4: use_tool record on a tower without uses_tool_state must fail.
+        plain_tower = StaticTowerIR(
+            "plain_no_tools",
+            {(1, 0, 0), (1, 1, 0)},
+            {},
+            [EventIR(1, (1, 1, 0), "goal", None, "终点")],
+            IRState(at=(1, 0, 0), hp=10, attack=5, defense=5, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0), done=0),
+            (1, 1, 0),
+            (1, 1, 0),
+            objective="reach_goal",
+        )
+        forged_plain = [
+            {
+                "步行": [], "起格": (1, 0, 0), "接触方向": "self", "事件位置": (1, 0, 0),
+                "事件ID": -1, "事件": "圣水", "类别": "use_tool", "花费": 1, "货币": "superPotion",
+                "HP变化": 10, "HP": 20, "攻": 5, "防": 5, "魔防": 0, "EXP": 0, "境界": 0,
+                "钥匙": (0, 0, 0, 0), "结算落点": (1, 0, 0),
+            }
+        ]
+        with self.assertRaises(ValueError):
+            plain_tower.verify_records(forged_plain, require_economy=True)
+
+
 
 
 

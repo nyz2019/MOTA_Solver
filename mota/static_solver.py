@@ -474,7 +474,7 @@ class TowerAnalysis:
                 self.gold_mask |= bit
             elif e.kind == "lp":
                 self.lp_mask |= bit
-            elif e.kind in ("item", "bomb", "wand"):
+            elif e.kind in ("item", "bomb", "wand", "tool"):
                 self.item_mask |= bit
             elif e.kind == "scale":
                 self.scale_mask |= bit
@@ -1246,14 +1246,8 @@ class TowerAnalysis:
                 for slot, s_p in enumerate(snipe_pos):
                     if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
                         blocked |= 1 << self._parts[s_p]
-                visited, _ = self._reach_by_blocked(blocked, start_grp)
-                raw_contacts = 0
-                ns_mask = ~self.tower.snipe_mask
-                tmp = visited
-                while tmp:
-                    b = tmp & -tmp
-                    tmp ^= b
-                    raw_contacts |= self._g_contacts[b.bit_length() - 1] & ns_mask
+                visited, all_contacts = self._reach_by_blocked(blocked, start_grp)
+                raw_contacts = all_contacts & ~self.tower.snipe_mask
                 if visited & self.tower.snipe_floor_group_mask:
                     for slot, s_p in enumerate(snipe_pos):
                         s_idx = self.tower.snipe_indices[slot]
@@ -1314,14 +1308,8 @@ class TowerAnalysis:
                 if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
                     blocked |= 1 << self._parts[s_p]
             blocked |= self.tower.active_hazard_group_mask(done, snipe_pos)
-            visited, _ = self._reach_by_blocked(blocked, start_grp)
-            raw_contacts = 0
-            ns_mask = ~self.tower.snipe_mask
-            tmp = visited
-            while tmp:
-                b = tmp & -tmp
-                tmp ^= b
-                raw_contacts |= self._g_contacts[b.bit_length() - 1] & ns_mask
+            visited, all_contacts = self._reach_by_blocked(blocked, start_grp)
+            raw_contacts = all_contacts & ~self.tower.snipe_mask
             if visited & self.tower.snipe_floor_group_mask:
                 for slot, s_p in enumerate(snipe_pos):
                     s_idx = self.tower.snipe_indices[slot]
@@ -6634,6 +6622,18 @@ def _expand_node_s2(
             elif diagnostics is not None:
                 diagnostics.lethal_loss += 1
 
+    if getattr(tower, "uses_tool_state", False):
+        cur_tools = getattr(s, "tools", ())
+        for t_slot, t_cnt in enumerate(cur_tools):
+            if t_cnt > 0:
+                tnxt = tower.resolve_tool(s, t_slot)
+                if tnxt is not None:
+                    yielded_any = True
+                    yield collect_free(
+                        tower, analysis, Node(tnxt, node, ("use_tool", t_slot)), vis, raw_contacts, blocked,
+                        allowed_event_mask, defer_leaf_hp=defer_opt,
+                    )
+
 
 def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
                 extra_door_mask, extra_doors=0, allowed_event_mask=None,
@@ -7737,12 +7737,40 @@ def bucketed_beam_search(
             sc_m = getattr(analysis, "scale_mask", 0)
             mk_m = getattr(analysis, "mandatory_key_mask", 0)
             sen_m = getattr(tower, "sentries", 0)
-            big_st_m = sum(
-                1 << i
-                for i, e in enumerate(tower.events)
-                if e.kind == "stat" and isinstance(e.value, tuple) and isinstance(e.value[0], int) and e.value[1] >= 4
-            )
+            stat_gains = []
+            for e in tower.events:
+                if e.kind == "stat":
+                    v = e.value
+                    if isinstance(v, tuple) and v:
+                        if isinstance(v[0], int) and len(v) >= 2 and v[0] in (2, 3):
+                            stat_gains.append(int(v[1]))
+                        elif isinstance(v[0], tuple):
+                            g_ad = sum(int(d) for st_k, d in v if st_k in (2, 3))
+                            if g_ad > 0:
+                                stat_gains.append(g_ad)
+            stat_gains.sort()
+            med_st = stat_gains[len(stat_gains) // 2] if stat_gains else 0
+            major_thr = max(2 * med_st, med_st + 3) if med_st > 0 else 4
+            big_st_m = 0
+            for i, e in enumerate(tower.events):
+                if e.kind == "equip":
+                    big_st_m |= 1 << i
+                elif e.kind == "stat":
+                    v = e.value
+                    if isinstance(v, tuple) and v:
+                        g_ad = (
+                            int(v[1])
+                            if (isinstance(v[0], int) and len(v) >= 2 and v[0] in (2, 3))
+                            else (
+                                sum(int(d) for st_k, d in v if st_k in (2, 3))
+                                if isinstance(v[0], tuple)
+                                else 0
+                            )
+                        )
+                        if g_ad >= major_thr:
+                            big_st_m |= 1 << i
             sig_mask |= big_st_m
+            macro_eq_m = big_st_m if (0 < big_st_m.bit_count() <= 8) else 0
 
             def _s2_max_floor(done_val):
                 mf = 0
@@ -7762,6 +7790,14 @@ def bucketed_beam_search(
 
             def _s2_dyn_macro(item):
                 st = item[0].state
+                if macro_eq_m:
+                    return (
+                        _s2_max_floor(st.done),
+                        st.done & sc_m,
+                        (st.done & sen_m).bit_count(),
+                        st.done & mk_m,
+                        st.done & macro_eq_m,
+                    )
                 return (_s2_max_floor(st.done), st.done & sc_m, (st.done & sen_m).bit_count(), st.done & mk_m)
 
             sig_fn = _s2_dyn_sig
@@ -7883,6 +7919,7 @@ def bucketed_beam_search(
         or getattr(tower, "battle_choices", None)
         or getattr(tower, "uses_hatred_state", False)
         or getattr(tower, "uses_snipe_state", False)
+        or getattr(tower, "uses_tool_state", False)
     )
 
     def _plain_state_key(st, vis_val):
@@ -7895,6 +7932,7 @@ def bucketed_beam_search(
             return (
                 st.done, pos_k, getattr(st, "bombs", 0), getattr(st, "wands", 0),
                 getattr(st, "hatred", 0), getattr(st, "snipe_pos", ()),
+                getattr(st, "tools", ()),
                 st.attack, st.defense, st.ward, st.rank, st.xp, st.keys,
             )
         return (st.done, pos_k)
@@ -8130,6 +8168,7 @@ def bucketed_beam_search(
                             getattr(new, "wands", 0),
                             getattr(new, "hatred", 0),
                             getattr(new, "snipe_pos", ()),
+                            getattr(new, "tools", ()),
                         )
                     prior = dest_bucket.get(k, ())
                     kept = _retain_currency_pareto(prior, cand_entry, has_xp_shops, has_lp_shops)
@@ -8211,6 +8250,12 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
     for suffix_node in chain[end_idx + 1:]:
         ev = suffix_node.event
         if isinstance(ev, tuple) and len(ev) == 2 and ev[0] == "use_wand":
+            continue
+        if isinstance(ev, tuple) and len(ev) == 2 and ev[0] == "use_tool":
+            nxt = tower.resolve_tool(cur.state, ev[1])
+            if nxt is None:
+                return None
+            cur = Node(nxt, cur, ev)
             continue
         if uses_dyn_walk:
             dyn_sc = tower.state_contacts(cur.state, need_moves=False)
@@ -8332,7 +8377,7 @@ def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros
                     or (isinstance(chain[k].event, int) and tower.events[chain[k].event].kind == "door")
                     or (
                         isinstance(chain[k].event, tuple)
-                        and chain[k].event[0] in ("bomb", "battle_choice", "use_wand")
+                        and chain[k].event[0] in ("bomb", "battle_choice", "use_wand", "use_tool")
                     )
                 )
             ]

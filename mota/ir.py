@@ -40,6 +40,7 @@ class IRState(State):
     wands: int = 0
     hatred: int = 0
     snipe_pos: tuple = ()
+    tools: tuple = ()
 
 
 def _has_vampire_trait(enemy):
@@ -163,6 +164,7 @@ class StaticTowerIR:
         snipe_enemies=None,
         snipe_static_blocks=None,
         snipe_check_move=False,
+        tool_defs=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -266,6 +268,43 @@ class StaticTowerIR:
         self.snipe_check_move = bool(snipe_check_move)
         init_snipe_tuple = getattr(initial, "snipe_pos", ()) or self.init_snipe_pos
 
+        parsed_tool_defs = []
+        tool_slot_by_id = {}
+        for raw_td in (tool_defs or ()):
+            t_id, t_name, hp_n, hp_d, dh, da, dd, dw = raw_td
+            if not isinstance(t_id, str) or not t_id or t_id in tool_slot_by_id:
+                raise ValueError(f"Invalid or duplicate tool_def id {t_id!r}")
+            hp_n, hp_d = int(hp_n), int(hp_d)
+            dh, da, dd, dw = int(dh), int(da), int(dd), int(dw)
+            if hp_n < 1 or hp_d < 1:
+                raise ValueError(f"Invalid tool HP multiplier {(hp_n, hp_d)!r} for {t_id!r}")
+            if hp_n == hp_d and dh == 0 and da == 0 and dd == 0 and dw == 0:
+                raise ValueError(f"Tool {t_id!r} has no stat or HP effect")
+            tool_slot_by_id[t_id] = len(parsed_tool_defs)
+            parsed_tool_defs.append((t_id, str(t_name), hp_n, hp_d, dh, da, dd, dw))
+        self.tool_defs = tuple(parsed_tool_defs)
+        self._tool_slot_by_id = tool_slot_by_id
+        raw_init_tools = self.metadata.get("init_tools", getattr(initial, "tools", ()))
+        init_tools = tuple(int(x) for x in (raw_init_tools or ()))
+        if any(x < 0 for x in init_tools):
+            raise ValueError(f"Negative initial tool count in {init_tools!r}")
+        for ev in self.events:
+            if ev.kind == "tool":
+                t_slot, t_qty = ev.value
+                if (
+                    type(t_slot) is not int
+                    or type(t_qty) is not int
+                    or not (0 <= t_slot < len(self.tool_defs))
+                    or t_qty < 1
+                ):
+                    raise ValueError(f"Invalid tool event value {ev.value!r}")
+        self.uses_tool_state = bool(self.tool_defs or any(init_tools))
+        if self.uses_tool_state:
+            if len(init_tools) > len(self.tool_defs):
+                raise ValueError("init_tools exceeds tool_defs length")
+            if len(init_tools) < len(self.tool_defs):
+                init_tools = init_tools + (0,) * (len(self.tool_defs) - len(init_tools))
+
         need_ir_state = (
             self.uses_gold_state
             or self.uses_lp_state
@@ -275,6 +314,7 @@ class StaticTowerIR:
             or self.uses_hatred_state
             or self.uses_pincer_state
             or self.uses_snipe_state
+            or self.uses_tool_state
             or bool(battle_choices)
         )
         if need_ir_state and not isinstance(initial, IRState):
@@ -295,6 +335,7 @@ class StaticTowerIR:
                 wands=init_wands,
                 hatred=init_hatred_val if self.uses_hatred_state else 0,
                 snipe_pos=init_snipe_tuple if self.uses_snipe_state else (),
+                tools=init_tools if self.uses_tool_state else (),
             )
         elif self.shops and len(initial.shop_counts) <= max_counter:
             self.initial = replace(
@@ -305,6 +346,7 @@ class StaticTowerIR:
                 wands=init_wands if self.uses_wand_state else getattr(initial, "wands", 0),
                 hatred=init_hatred_val if self.uses_hatred_state else getattr(initial, "hatred", 0),
                 snipe_pos=init_snipe_tuple if self.uses_snipe_state else getattr(initial, "snipe_pos", ()),
+                tools=init_tools if self.uses_tool_state else getattr(initial, "tools", ()),
             )
         elif (
             (self.uses_equip_state and initial.equips != init_equips)
@@ -312,6 +354,7 @@ class StaticTowerIR:
             or (self.uses_wand_state and getattr(initial, "wands", 0) != init_wands)
             or (self.uses_hatred_state and getattr(initial, "hatred", 0) != init_hatred_val)
             or (self.uses_snipe_state and getattr(initial, "snipe_pos", ()) != init_snipe_tuple)
+            or (self.uses_tool_state and getattr(initial, "tools", ()) != init_tools)
         ):
             self.initial = replace(
                 initial,
@@ -320,6 +363,7 @@ class StaticTowerIR:
                 wands=init_wands if self.uses_wand_state else getattr(initial, "wands", 0),
                 hatred=init_hatred_val if self.uses_hatred_state else getattr(initial, "hatred", 0),
                 snipe_pos=init_snipe_tuple if self.uses_snipe_state else getattr(initial, "snipe_pos", ()),
+                tools=init_tools if self.uses_tool_state else getattr(initial, "tools", ()),
             )
         else:
             self.initial = initial
@@ -474,6 +518,7 @@ class StaticTowerIR:
             or self.uses_hatred_state
             or self.uses_pincer_state
             or self.uses_snipe_state
+            or self.uses_tool_state
         )
 
         if self.objective == "full_clear":
@@ -621,6 +666,8 @@ class StaticTowerIR:
         self._ns_extra_blocked = ()
         self._ahaz_cache = {}
         self._state_contacts_cache = {}
+        self._safe_comp_cache = {}
+        self._dw_mask_cache = {}
         if self.uses_pincer_state:
             pmasks = []
             for pos, pairs in self.pincer_cells.items():
@@ -975,25 +1022,43 @@ class StaticTowerIR:
         if cached_sc is not None:
             return cached_sc
 
-        base_blk = self._ns_block_all
-        d_tmp = done
-        for tbl in self._ns_block_tables:
-            if not d_tmp:
-                break
-            base_blk &= ~tbl[d_tmp & 255]
-            d_tmp >>= 8
-        for bit, req in self._ns_extra_blocked:
-            if (done & req) != req:
-                base_blk |= bit
+        base_blk_box = [None]
+        dw_mask_cache = self._dw_mask_cache
+        safe_comp_cache = self._safe_comp_cache
+        uses_sn = self.uses_snipe_state
 
-        def _masks_for(csnipe):
-            blk = base_blk
-            if self.uses_snipe_state and csnipe:
-                for slot, s_p in enumerate(csnipe):
-                    if s_p is not None and not (done & (1 << self.snipe_indices[slot])):
-                        blk |= 1 << self.parts[s_p]
-            ahaz = self.active_hazard_group_mask(done, csnipe)
-            return blk, ahaz
+        def _get_masks(csnipe):
+            m = mask_cache.get(csnipe)
+            if m is not None:
+                return m
+            dk = (done, csnipe) if uses_sn else done
+            m = dw_mask_cache.get(dk)
+            if m is None:
+                bb = base_blk_box[0]
+                if bb is None:
+                    bb = self._ns_block_all
+                    d_tmp = done
+                    for tbl in self._ns_block_tables:
+                        if not d_tmp:
+                            break
+                        bb &= ~tbl[d_tmp & 255]
+                        d_tmp >>= 8
+                    for bit, req in self._ns_extra_blocked:
+                        if (done & req) != req:
+                            bb |= bit
+                    base_blk_box[0] = bb
+                blk = bb
+                if uses_sn and csnipe:
+                    for slot, s_p in enumerate(csnipe):
+                        if s_p is not None and not (done & (1 << self.snipe_indices[slot])):
+                            blk |= 1 << self.parts[s_p]
+                ahaz = self.active_hazard_group_mask(done, csnipe)
+                m = (blk, ahaz)
+                if len(dw_mask_cache) >= 16384:
+                    dw_mask_cache.clear()
+                dw_mask_cache[dk] = m
+            mask_cache[csnipe] = m
+            return m
 
         best_grp = {}
         best_contacts = {}
@@ -1005,23 +1070,22 @@ class StaticTowerIR:
         dw_edges = self.dynamic_walk_edges
         edges = self.edges
 
-        def _get_masks(csnipe):
-            m = mask_cache.get(csnipe)
-            if m is None:
-                m = _masks_for(csnipe)
-                mask_cache[csnipe] = m
-            return m
-
         def _ingest_safe_comp(seed_grp, cur_hp, pushes, csnipe):
             blk, ahaz = _get_masks(csnipe)
             stop_mask = blk | ahaz
-            cvis = 0
-            fr = 1 << seed_grp
-            while fr:
-                b = fr & -fr
-                fr ^= b
-                cvis |= b
-                fr |= edges[b.bit_length() - 1] & ~(stop_mask | cvis)
+            sck = (stop_mask, seed_grp)
+            cvis = safe_comp_cache.get(sck)
+            if cvis is None:
+                cvis = 0
+                fr = 1 << seed_grp
+                while fr:
+                    b = fr & -fr
+                    fr ^= b
+                    cvis |= b
+                    fr |= edges[b.bit_length() - 1] & ~(stop_mask | cvis)
+                if len(safe_comp_cache) >= 32768:
+                    safe_comp_cache.clear()
+                safe_comp_cache[sck] = cvis
             neg_hp = -cur_hp
             newly = 0
             tmp = cvis
@@ -1473,6 +1537,7 @@ class StaticTowerIR:
         equips = state.equips if is_ir else getattr(state, "equips", ())
         bombs = state.bombs if is_ir else getattr(state, "bombs", 0)
         wands = state.wands if is_ir else getattr(state, "wands", 0)
+        tools = state.tools if is_ir else getattr(state, "tools", ())
         is_boss = event.at == self.boss_at
 
         if kind == "goal":
@@ -1640,6 +1705,13 @@ class StaticTowerIR:
             if state.done & ebit:
                 return None
             wands += int(value)
+        elif kind == "tool":
+            if state.done & ebit:
+                return None
+            t_slot, t_qty = value
+            t_list = list(tools)
+            t_list[t_slot] += int(t_qty)
+            tools = tuple(t_list)
         elif kind == "item":
             pass
 
@@ -1668,6 +1740,7 @@ class StaticTowerIR:
             or self.uses_hatred_state
             or self.uses_pincer_state
             or self.uses_snipe_state
+            or self.uses_tool_state
             or is_ir
         ):
             return IRState(
@@ -1688,6 +1761,7 @@ class StaticTowerIR:
                 wands=wands,
                 hatred=hatred,
                 snipe_pos=cur_snipe,
+                tools=tools,
             )
         return State(at, hp, attack, defense, ward, xp, rank, keys, done_next)
 
@@ -1717,6 +1791,44 @@ class StaticTowerIR:
             wands=wands - count,
             hatred=getattr(state, "hatred", 0),
             snipe_pos=cur_snipe,
+            tools=getattr(state, "tools", ()),
+        )
+
+    def resolve_tool(self, state, slot, walk_loss=0, origin=None, snipe_pos=None):
+        """Consume 1 one-time usable tool in inventory at slot and apply its static effect."""
+        if not self.uses_tool_state or walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        if type(slot) is not int or not (0 <= slot < len(self.tool_defs)):
+            return None
+        tools = getattr(state, "tools", ())
+        if slot >= len(tools) or tools[slot] < 1:
+            return None
+        _, _, hp_n, hp_d, dh, da, dd, dw = self.tool_defs[slot]
+        new_hp = ((state.hp - walk_loss) * hp_n) // hp_d + dh
+        if new_hp <= 0:
+            return None
+        new_ward = state.ward + (dw if self.use_ward else 0)
+        new_tools = tools[:slot] + (tools[slot] - 1,) + tools[slot + 1:]
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
+        return IRState(
+            state.at if origin is None else origin,
+            new_hp,
+            state.attack + da,
+            state.defense + dd,
+            new_ward,
+            state.xp,
+            state.rank,
+            state.keys,
+            state.done,
+            gold=getattr(state, "gold", 0),
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=getattr(state, "bombs", 0),
+            wands=getattr(state, "wands", 0),
+            hatred=getattr(state, "hatred", 0),
+            snipe_pos=cur_snipe,
+            tools=new_tools,
         )
 
     def resolve_bomb(self, state, index, origin, walk_loss=0, snipe_pos=None):
@@ -1755,6 +1867,7 @@ class StaticTowerIR:
             wands=getattr(state, "wands", 0),
             hatred=getattr(state, "hatred", 0),
             snipe_pos=cur_snipe,
+            tools=getattr(state, "tools", ()),
         )
 
     def resolve_shop(self, state, shop_idx, option_idx, origin, walk_loss=0, snipe_pos=None):
@@ -1824,6 +1937,7 @@ class StaticTowerIR:
             wands=getattr(state, "wands", 0),
             hatred=getattr(state, "hatred", 0),
             snipe_pos=cur_snipe,
+            tools=getattr(state, "tools", ()),
         )
 
     def _find_shop_contact(self, parents, shop, position, preferred=None, dist=None):
@@ -1886,6 +2000,7 @@ class StaticTowerIR:
             is_shop = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "shop"
             is_bomb = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "bomb"
             is_wand = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_wand"
+            is_tool = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_tool"
             is_bchoice = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "battle_choice"
             live_target = None
             precomputed_moves = None
@@ -1917,6 +2032,14 @@ class StaticTowerIR:
                 result = self.resolve_wand(state, wand_cnt)
                 if result != node.state:
                     raise RuntimeError("replayed wand state differs from search", wand_cnt)
+            elif is_tool:
+                _, tool_slot = ev_ref
+                origin, direction = state.at, "self"
+                walk_loss = 0
+                precomputed_moves = []
+                result = self.resolve_tool(state, tool_slot)
+                if result != node.state:
+                    raise RuntimeError("replayed tool state differs from search", tool_slot)
             elif is_bomb:
                 _, target_idx = ev_ref
                 if dyn_contacts is not None:
@@ -2034,6 +2157,34 @@ class StaticTowerIR:
                     rec["商店计数"] = result.shop_counts
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
+            elif is_tool:
+                t_id, t_name = self.tool_defs[tool_slot][:2]
+                rec = {
+                    "步行": [],
+                    "起格": origin,
+                    "接触方向": "self",
+                    "事件位置": origin,
+                    "事件ID": -1,
+                    "事件": t_name,
+                    "类别": "use_tool",
+                    "花费": 1,
+                    "货币": t_id,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
             elif is_bomb:
                 event = self.events[target_idx]
                 rec = {
@@ -2110,6 +2261,8 @@ class StaticTowerIR:
                 rec["生命魔杖"] = result.wands
             if self.uses_hatred_state:
                 rec["仇恨"] = result.hatred
+            if self.uses_tool_state:
+                rec["道具库存"] = result.tools
             yield rec
             state = result
         if state.at != self.exit_at or (state.done & self.required) != self.required:
@@ -2132,6 +2285,11 @@ class StaticTowerIR:
                     successor = self.resolve_wand(node.state, wand_cnt)
                     if successor is None:
                         raise ValueError("packed wand use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 2 and item[0] == "use_tool":
+                    _, tool_slot = item
+                    successor = self.resolve_tool(node.state, tool_slot)
+                    if successor is None:
+                        raise ValueError("packed tool use cannot be replayed")
                 elif isinstance(item, tuple) and len(item) == 2 and item[0] == "bomb":
                     _, target_idx = item
                     origin, wloss, arr_snipe = dyn_c[target_idx]
@@ -2202,6 +2360,11 @@ class StaticTowerIR:
                     successor = self.resolve_wand(node.state, wand_cnt)
                     if successor is None:
                         raise ValueError("packed wand use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 2 and item[0] == "use_tool":
+                    _, tool_slot = item
+                    successor = self.resolve_tool(node.state, tool_slot)
+                    if successor is None:
+                        raise ValueError("packed tool use cannot be replayed")
                 elif isinstance(item, tuple) and len(item) == 2 and item[0] == "bomb":
                     _, target_idx = item
                     origin, _ = contacts[target_idx]
@@ -2238,6 +2401,8 @@ class StaticTowerIR:
                 raise ValueError("packed hatred state differs")
             if self.uses_snipe_state and successor.snipe_pos != packed_node.state.snipe_pos:
                 raise ValueError("packed snipe state differs")
+            if self.uses_tool_state and successor.tools != packed_node.state.tools:
+                raise ValueError("packed tool state differs")
             node = Node(successor, node, item)
         records = list(self.replay(node))
         self.verify_records(records, require_economy=True)
@@ -2253,6 +2418,8 @@ class StaticTowerIR:
             counts["use_bomb"] = 0
         if self.uses_wand_state:
             counts["use_wand"] = 0
+        if self.uses_tool_state:
+            counts["use_tool"] = 0
         lowest = state.hp
         for step, record in enumerate(records, 1):
             position = state.at
@@ -2354,6 +2521,25 @@ class StaticTowerIR:
                     raise ValueError((step, "invalid wand input", target))
                 state = self.resolve_wand(
                     state, wand_cnt, walk_loss=walk_loss,
+                    origin=position,
+                    snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                )
+            elif record["类别"] == "use_tool":
+                t_cost = record.get("花费")
+                t_id = record.get("货币")
+                t_slot = self._tool_slot_by_id.get(t_id) if self.uses_tool_state else None
+                if (
+                    not self.uses_tool_state
+                    or t_slot is None
+                    or position != tuple(record["起格"])
+                    or position != target
+                    or record.get("接触方向") != "self"
+                    or type(t_cost) is not int
+                    or t_cost != 1
+                ):
+                    raise ValueError((step, "invalid tool input", target))
+                state = self.resolve_tool(
+                    state, t_slot, walk_loss=walk_loss,
                     origin=position,
                     snipe_pos=cur_snipe if self.uses_snipe_state else None,
                 )
@@ -2479,6 +2665,12 @@ class StaticTowerIR:
                     record, "仇恨", getattr(state, "hatred", 0), step,
                     required=require_economy and self.uses_hatred_state,
                 )
+            if self.uses_tool_state or "道具库存" in record:
+                raw_tools = record.get("道具库存")
+                if not isinstance(raw_tools, (list, tuple)) or any(type(x) is not int for x in raw_tools):
+                    raise ValueError((step, "tool state differs", target))
+                if getattr(state, "tools", ()) != tuple(raw_tools):
+                    raise ValueError((step, "tool state differs", target))
 
             if record["类别"] == "shop":
                 kind = "shop"
@@ -2486,6 +2678,8 @@ class StaticTowerIR:
                 kind = "use_bomb"
             elif record["类别"] == "use_wand":
                 kind = "use_wand"
+            elif record["类别"] == "use_tool":
+                kind = "use_tool"
             else:
                 kind = self.events[index].kind
             if kind in counts:

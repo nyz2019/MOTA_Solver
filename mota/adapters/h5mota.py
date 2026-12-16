@@ -726,7 +726,10 @@ def _number(value, where, minimum=0):
     return value
 
 
-def _hero_inventory(hero):
+_DEBUFF_WINE_ITEMS = frozenset({"poisonWine", "weakWine", "curseWine", "superWine"})
+
+
+def _hero_inventory(hero, *, allow_unknown=False):
     inventory = Counter()
     for name, entry in _object(hero.get("items", {}), "data.js hero.items").items():
         where = f"hero.items.{name}"
@@ -735,9 +738,10 @@ def _hero_inventory(hero):
                               for key, count in _object(entry, where).items()})
         else:
             inventory[name] += _number(entry, where)
-    for name, count in inventory.items():
-        if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "shoes", "lifeWand"):
-            _reject("unsupported_item", "data.js hero.items", name)
+    if not allow_unknown:
+        for name, count in inventory.items():
+            if count and name not in (*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "shoes", "lifeWand"):
+                _reject("unsupported_item", "data.js hero.items", name)
     return inventory
 
 
@@ -1361,6 +1365,10 @@ class _Project:
         self.wand_items_count = 0
         self.wand_heal = 0
         self.win_wand_bonus_at = {}
+        self.tool_defs = []
+        self.tool_slot_by_id = {}
+        self.init_tools = {}
+        self.tool_items_count = 0
         self.pincer_enemies = []
         self.pincer_cells = {}
         self.snipe_enemies = []
@@ -1792,7 +1800,19 @@ class _Project:
             _reject("unsupported_floor", "data.js hero.loc", "initial position is not clear ground")
         if hero.get("equipment"):
             _reject("unsupported_item", "data.js hero.equipment", "equipped items")
-        inventory = _hero_inventory(hero)
+        inventory = _hero_inventory(hero, allow_unknown=True)
+        known_init = {*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "shoes", "lifeWand"}
+        for inv_name, inv_count in inventory.items():
+            if not inv_count or inv_name in known_init:
+                continue
+            if inv_name in _DEBUFF_WINE_ITEMS:
+                self._validate_debuff_wine_item("data.js hero.items", inv_name)
+                continue
+            t_slot = self._parse_static_one_time_tool("data.js hero.items", inv_name)
+            if t_slot is not None:
+                self.init_tools[t_slot] = self.init_tools.get(t_slot, 0) + inv_count
+                continue
+            _reject("unsupported_item", "data.js hero.items", inv_name)
         if inventory.get("fly", 0) > 0:
             self._validate_fly_item("data.js hero.items")
             self.has_fly = True
@@ -1847,6 +1867,7 @@ class _Project:
                               for name in self.counters),
             bombs=self.init_bombs,
             wands=self.init_wands,
+            tools=tuple(self.init_tools.get(i, 0) for i in range(len(self.tool_defs))) if self.tool_defs else (),
         )
 
     def _effect(self, raw, where, allowed=()):
@@ -2024,6 +2045,125 @@ class _Project:
         if self.wand_heal and self.wand_heal != heal_per_wand:
             _reject("unsupported_item", where, "conflicting lifeWand heal values")
         self.wand_heal = heal_per_wand
+
+    def _validate_debuff_wine_item(self, where, tile_id):
+        item = self.items.get(tile_id)
+        if (
+            not isinstance(item, dict)
+            or item.get("cls") != "tools"
+            or any(item.get(k) for k in ("itemEffect", "useItemEvent", "equip"))
+        ):
+            _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+        raw_use = item.get("useItemEffect")
+        if not isinstance(raw_use, str) or not raw_use.strip():
+            _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+        ui_call_re = re.compile(r"^core\.(?:playSound|drawTip|updateStatusBar)\([^()]*\)$")
+        stmts = []
+        for part in re.split(r"[;\n]+", _code(raw_use)):
+            s = part.strip()
+            if not s or ui_call_re.fullmatch(s):
+                continue
+            stmts.append(re.sub(r"\s+", "", s))
+        if len(stmts) != 1:
+            _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+        stmt = stmts[0]
+        expected_single = {
+            "poisonWine": "poison",
+            "weakWine": "weak",
+            "curseWine": "curse",
+        }
+        if tile_id in expected_single:
+            debuff = expected_single[tile_id]
+            if stmt not in (
+                f"core.triggerDebuff('remove','{debuff}')",
+                f'core.triggerDebuff("remove","{debuff}")',
+            ):
+                _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+            return
+        m_arr = re.fullmatch(
+            r"core\.triggerDebuff\((['\"])remove\1,\[([^\]]+)\]\)",
+            stmt,
+        )
+        if not m_arr:
+            _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+        raw_elems = [e.strip() for e in m_arr.group(2).split(",") if e.strip()]
+        allowed_debuffs = {"'poison'", '"poison"', "'weak'", '"weak"', "'curse'", '"curse"'}
+        if not raw_elems or any(e not in allowed_debuffs for e in raw_elems):
+            _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
+
+    def _parse_static_one_time_tool(self, where, tile_id):
+        item = self.items.get(tile_id)
+        if (
+            not isinstance(item, dict)
+            or item.get("cls") != "tools"
+            or any(item.get(k) for k in ("itemEffect", "useItemEvent", "equip"))
+        ):
+            return None
+        can_use = item.get("canUseItemEffect")
+        if can_use is True:
+            can_use_ok = True
+        elif isinstance(can_use, str):
+            can_use_ok = _code(can_use).strip().rstrip(";").strip() == "true"
+        else:
+            can_use_ok = False
+        if not can_use_ok:
+            return None
+        raw_use = item.get("useItemEffect")
+        if not isinstance(raw_use, str) or not raw_use.strip():
+            return None
+        ui_call_re = re.compile(r"^core\.(?:playSound|drawTip|updateStatusBar)\([^()]*\)$")
+        hp_mul_re = re.compile(r"^core\.status\.hero\.hp\s*\*=\s*(\d+)$")
+        add_re = re.compile(
+            r"^core\.status\.hero\.(hp|atk|def|mdef)\s*\+=\s*(\d+|core\.values\.[\w$]+)$"
+        )
+        hp_num = 1
+        dh = da = dd = dw = 0
+        for part in re.split(r"[;\n]+", _code(raw_use)):
+            s = part.strip()
+            if not s or ui_call_re.fullmatch(s):
+                continue
+            m_mul = hp_mul_re.fullmatch(s)
+            if m_mul:
+                mult = int(m_mul.group(1))
+                if mult < 2 or hp_num != 1 or dh != 0:
+                    return None
+                hp_num = mult
+                continue
+            m_add = add_re.fullmatch(s)
+            if m_add:
+                stat, raw_val = m_add.group(1), m_add.group(2)
+                if raw_val.startswith("core.values."):
+                    key_v = raw_val.removeprefix("core.values.")
+                    val = self.values.get(key_v)
+                    if isinstance(val, bool) or not isinstance(val, int) or val <= 0:
+                        return None
+                else:
+                    val = int(raw_val)
+                    if val <= 0:
+                        return None
+                if stat == "hp":
+                    dh += val
+                elif stat == "atk":
+                    da += val
+                elif stat == "def":
+                    dd += val
+                elif stat == "mdef":
+                    dw += val
+                continue
+            return None
+        if hp_num == 1 and dh == 0 and da == 0 and dd == 0 and dw == 0:
+            return None
+        t_name = str(item.get("name") or tile_id)
+        spec = (tile_id, t_name, hp_num, 1, dh, da, dd, dw)
+        existing = self.tool_slot_by_id.get(tile_id)
+        if existing is not None:
+            if self.tool_defs[existing] != spec:
+                _reject("unsupported_item", where, f"conflicting tool definition for {tile_id!r}")
+            return existing
+        slot = len(self.tool_defs)
+        self.tool_defs.append(spec)
+        self.tool_slot_by_id[tile_id] = slot
+        return slot
 
     def _parse_add_point_common_event(self):
         raw_ev = self.common.get("加点事件")
@@ -3725,6 +3865,17 @@ class _Project:
             and not item.get("useItemEffect")
             and bool(item.get("itemEffect"))
         )
+        if tile_id in _DEBUFF_WINE_ITEMS:
+            self._validate_debuff_wine_item(where, tile_id)
+            self.item_positions.setdefault(tile_id, []).append(at)
+            self._add_event(at, "item", tile_id, name)
+            return
+        if cls == "tools" and not item.get("useItemEvent") and not item.get("itemEffect") and not item.get("equip"):
+            t_slot = self._parse_static_one_time_tool(where, tile_id)
+            if t_slot is not None:
+                self.tool_items_count += 1
+                self._add_event(at, "tool", (t_slot, 1), name)
+                return
         if item.get("useItemEvent") or (not is_classic_equip and (item.get("equip") or cls != "items")):
             _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
         effects = _item_effects(
@@ -4022,6 +4173,7 @@ class _Project:
             snipe_enemies=self.snipe_enemies or None,
             snipe_static_blocks=self.snipe_static_blocks or None,
             snipe_check_move=not self.is_legacy_v26,
+            tool_defs=self.tool_defs or None,
         )
 
 
@@ -4072,6 +4224,8 @@ def _scan(project_dir, difficulty=None, *, keep_post_win=False):
             s2_tags.append(f"snipe={len(project.snipe_enemies)}")
         if project.self_destruct_count:
             s2_tags.append(f"selfDestruct={project.self_destruct_count}")
+        if project.tool_defs:
+            s2_tags.append(f"tools={len(project.tool_defs)}")
         if s2_tags:
             tier = "S2_spatial_or_tool_static"
             reasons.extend(s2_tags)

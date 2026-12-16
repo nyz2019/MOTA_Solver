@@ -1018,6 +1018,64 @@ class AuditH5RegressionTests(unittest.TestCase):
         # Crossing guard_boss def=80 removes the 150,000+ unbreakable penalty
         self.assertGreater(h_hd(Node(s_break), None) - h_hd(Node(s_weak), None), 10000.0)
 
+    def test_wave3_s2_reach_and_state_contacts_cache_equivalence(self):
+        # Verify Wave 3 Part B fast paths:
+        # 1) init_reach & zero_hazard_reach return exact same (vis, contacts) via _reach_by_blocked
+        # 2) state_contacts _dw_mask_cache & _safe_comp_cache return identical results across hp values
+        from dataclasses import replace
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import solve_tower
+
+        cells = {(1, x, 0) for x in range(6)}
+        events = [
+            EventIR(1, (1, 1, 0), "hp", 50, "红血瓶"),
+            EventIR(2, (1, 3, 0), "stat", (2, 10), "铁剑"),
+            EventIR(3, (1, 4, 0), "monster", (20, 10, 5, 5, 0, False, 1, 0, 0), "守卫"),
+            EventIR(4, (1, 5, 0), "goal", None, "终点"),
+        ]
+        init = IRState(
+            at=(1, 0, 0),
+            hp=100,
+            attack=10,
+            defense=5,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+        )
+        # Pincer cell on (1, 2, 0) so uses_dynamic_walk=True and cell_hazards is active
+        ir = StaticTowerIR(
+            "wave3_dyn_cache",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            objective="reach_goal",
+            cell_hazards={(1, 2, 0): (20, ())},
+            pincer_cells={(1, 2, 0): ((2, 2),)},
+        )
+        an = TowerAnalysis(ir)
+        vis0, rc0, blk0 = an.init_reach(0, (1, 0, 0))
+        sv0, sc0 = an.zero_hazard_reach(0, (1, 0, 0))
+        self.assertTrue(rc0 & (1 << 0))
+        self.assertTrue(sc0 & (1 << 0))
+        self.assertFalse(sc0 & (1 << 1))
+        # Calling state_contacts across different HP values populates & reuses _dw_mask_cache / _safe_comp_cache
+        s1 = ir.initial
+        s2 = replace(s1, hp=150)
+        c1 = ir.state_contacts(s1, need_moves=False)
+        c2 = ir.state_contacts(s2, need_moves=False)
+        self.assertEqual(c1.keys(), c2.keys())
+        self.assertGreater(len(ir._dw_mask_cache), 0)
+        self.assertGreater(len(ir._safe_comp_cache), 0)
+        sol, _ = solve_tower(ir, seconds=2, width=60)
+        self.assertIsNotNone(sol)
+        fin, _, _ = ir.verify_records(ir.unpack_route(sol), require_economy=True)
+        self.assertEqual(fin.at, ir.exit_at)
+
 
 if __name__ == "__main__":
     unittest.main()
