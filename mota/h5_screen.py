@@ -507,7 +507,7 @@ def _trial(project_root, seconds):
             alt_sol, _ = solve_tower(alt, seconds=seconds)
             if alt_sol is not None:
                 tower, solution, chosen_difficulty = alt, alt_sol, diff
-            break
+                break
     if solution is None:
         return dict(result, status="no_solution_within_budget")
     try:

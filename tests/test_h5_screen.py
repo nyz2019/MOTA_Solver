@@ -390,6 +390,50 @@ class H5ScreenTests(unittest.TestCase):
                 nested_proj,
             )
 
+    def test_trial_multi_difficulty_fallback_continues_past_first_unsolved(self):
+        from types import SimpleNamespace
+        from mota.h5_screen import _trial
+
+        class _FakeTower:
+            def __init__(self, tag, solvable):
+                self.initial = tag
+                self.cell_hazards = {}
+                self.events = ()
+                self._solvable = solvable
+
+            def unpack_route(self, sol):
+                return [("goal",)]
+
+            def verify_records(self, steps, require_economy=True):
+                return SimpleNamespace(hp=777), {"goal": 1}, 100
+
+        towers = {
+            None: _FakeTower("Normal", False),
+            "Hard": _FakeTower("Hard", False),
+            "Easy": _FakeTower("Easy", True),
+        }
+        tried = []
+
+        def fake_load(root, difficulty=None):
+            return towers[difficulty]
+
+        def fake_solve(tower, seconds=15.0):
+            tried.append(tower.initial)
+            if tower._solvable:
+                return SimpleNamespace(state=SimpleNamespace(hp=777)), {}
+            return None, {}
+
+        with (
+            patch("mota.h5_screen.load_h5mota", side_effect=fake_load),
+            patch("mota.h5_screen.solve_tower", side_effect=fake_solve),
+            patch("mota.h5_screen.screen_h5mota_project", return_value={"difficulties": ["Hard", "Easy"]}),
+        ):
+            res = _trial(Path("dummy"), seconds=5.0)
+        self.assertEqual(tried, ["Normal", "Hard", "Easy"])
+        self.assertEqual(res["status"], "verified")
+        self.assertEqual(res["difficulty"], "Easy")
+        self.assertEqual(res["exit_hp"], 777)
+
 
 if __name__ == "__main__":
     unittest.main()

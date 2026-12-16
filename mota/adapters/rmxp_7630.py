@@ -1486,7 +1486,39 @@ def _has_forbidden_shop_scripts(cmds):
     return False
 
 
-def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, ename, ce4_key_map=None):
+def _is_benign_outer_switch_shop_111(cmds, open_idx, cmd, allowed_on_switches):
+    """Return True iff an outer `111 [0, sw, 0]` switch-ON guard is provably activatable
+    and its optional `411` else branch contains only presentation commands."""
+    if not allowed_on_switches:
+        return False
+    p = cmd.parameters
+    if not p or len(p) < 3 or p[0] != 0 or p[2] != 0:
+        return False
+    if int(p[1]) not in allowed_on_switches:
+        return False
+    g_indent = cmd.indent
+    in_else = False
+    for c in cmds[open_idx + 1:]:
+        if c.indent < g_indent:
+            break
+        if c.indent == g_indent:
+            if c.code == 411:
+                in_else = True
+                continue
+            if c.code == 412:
+                break
+            if in_else:
+                break
+        elif in_else:
+            if not _presentation_command(c):
+                return False
+    return True
+
+
+def _parse_hand_gold_shop(
+    pages, vars_init, init_info, get_counter, eid, pos, ename,
+    ce4_key_map=None, allowed_on_switches=None,
+):
     """Parse hand-written RMXP 102+125 gold shop (fixed or linear escalating)."""
     item_names = init_info["item_names"]
     kmap = ce4_key_map or {}
@@ -1546,7 +1578,7 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
                     and int(body_k[0].parameters[4]) > 0
                 ):
                     lazy_init_vars.setdefault(vid, int(body_k[0].parameters[4]))
-            open_111.append((cmd.indent, cmd))
+            open_111.append((cmd.indent, cmd, idx))
             continue
         if (
             cmd.code == 122
@@ -1558,7 +1590,11 @@ def _parse_hand_gold_shop(pages, vars_init, init_info, get_counter, eid, pos, en
             continue
         if cmd.code != 102 or not cmd.parameters:
             continue
-        if any(not _is_gold_shop_111(g_cmd, gold_vars, lazy_init_vars) for _, g_cmd in open_111):
+        if any(
+            not _is_gold_shop_111(g_cmd, gold_vars, lazy_init_vars)
+            and not _is_benign_outer_switch_shop_111(cmds, g_idx, g_cmd, allowed_on_switches)
+            for _, g_cmd, g_idx in open_111
+        ):
             continue
         raw_labels = cmd.parameters[0] or ()
         labels = [string(x) if isinstance(x, bytes) else str(x) for x in raw_labels]
@@ -2232,6 +2268,7 @@ def load_rmxp_7630(game_dir, objective="auto"):
     impure_switches = set()
     raw_switch_on_events = []
     candidate_switch_gates = []
+    candidate_switch_shops = []
     switch_npc_candidates = {}
     seen_remote_shops = set()
 
@@ -2619,6 +2656,8 @@ def load_rmxp_7630(game_dir, objective="auto"):
                         parsed_shop, shop_has_mdef = res
                         if shop_has_mdef:
                             has_mdef_gem = True
+                    elif 111 in codes_present:
+                        candidate_switch_shops.append((pages, eid, pos, ename))
                 if parsed_shop is None and (302 in codes_present):
                     res302 = _parse_rmxp_302_shop(all_cmds, init_info, ce4_key_map, ce9_effects, eid, pos, ename)
                     if res302 is not None:
@@ -2889,6 +2928,24 @@ def load_rmxp_7630(game_dir, objective="auto"):
                 switch_setters_on[sw].append(pos)
         else:
             impure_switches.update(uncond_sw_on)
+
+    activatable_switches = {sw for sw, val in sw_state.items() if val} | set(switch_setters_on)
+    if activatable_switches and candidate_switch_shops:
+        for s_pages, s_eid, s_pos, s_ename in candidate_switch_shops:
+            if s_pos in occupied_coords:
+                continue
+            res_sw = _parse_hand_gold_shop(
+                s_pages, vars_init, init_info, _get_counter, s_eid, s_pos, s_ename,
+                ce4_key_map=ce4_key_map, allowed_on_switches=activatable_switches,
+            )
+            if res_sw is not None:
+                parsed_sw_shop, sw_has_mdef = res_sw
+                if sw_has_mdef:
+                    has_mdef_gem = True
+                shops.append(parsed_sw_shop)
+                occupied_coords.add(s_pos)
+                blocked_npc_cells.add(s_pos)
+                audit["shops_parsed"] += 1
 
     for eid, pos, ename, req_switches in candidate_switch_gates:
         if pos in occupied_coords:

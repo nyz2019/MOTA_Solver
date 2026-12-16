@@ -885,6 +885,56 @@ class AuditH5RegressionTests(unittest.TestCase):
         self.assertEqual(fin.hp, 41)
         self.assertGreaterEqual(mhp, 1)
 
+    def test_s2_scale_deferral_checks_door_closure_across_2tile_corridor(self):
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import Node, _expand_node_s2
+
+        # Start at (1,0,0) with 1 yellow key; outer 2x scale at (1,0,1);
+        # locked yellow door at (1,1,0) -> 2-tile corridor (1,2,0),(1,3,0) -> inner 2x scale at (1,4,0).
+        cells = {
+            (1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3),
+            (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0),
+        }
+        events = [
+            EventIR(1, (1, 0, 1), "scale", (2, 1, 1, 1, 0, 0, 0, 0), "outer_scale"),
+            EventIR(2, (1, 1, 0), "door", 0, "yellow_door"),
+            EventIR(3, (1, 4, 0), "scale", (2, 1, 1, 1, 0, 0, 0, 0), "inner_scale"),
+            EventIR(4, (1, 0, 2), "monster", (20, 10, 0, 0, False, False, 1, 0, 0), "guard"),
+            EventIR(5, (1, 0, 3), "goal", 0, "goal"),
+        ]
+        init = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (1, 0, 0, 0), 0)
+        ir = StaticTowerIR(
+            "s2_door_2tile_scale",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 3),
+            (1, 0, 3),
+            objective="reach_goal",
+            pincer_cells={(1, 0, 2): [(3, 3)]},
+        )
+        analysis = TowerAnalysis(ir)
+        self.assertTrue(analysis.uses_s2_spatial)
+        self.assertTrue(analysis.has_hp_punish)
+        # Confirm direct door group contact does NOT see inner_scale (2 tiles away)
+        d_grp = analysis.event_group[1]
+        self.assertEqual(analysis._g_contacts[d_grp] & (1 << 2), 0)
+
+        root = Node(init)
+        vis, rc, blocked = analysis.init_reach(init.done, init.at)
+        children = list(
+            _expand_node_s2(
+                ir, analysis, root, vis, rc, blocked,
+                allowed_door_mask=(1 << 1), extra_door_mask=0, extra_doors=0,
+            )
+        )
+        # Outer scale (event 0) must be deferred while the yellow door gating inner_scale is openable
+        took_outer_scale = any((c[0].state.done & (1 << 0)) for c in children)
+        opened_door = any((c[0].state.done & (1 << 1)) for c in children)
+        self.assertTrue(opened_door)
+        self.assertFalse(took_outer_scale)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1971,6 +1971,45 @@ class AuditH4Rmxp7630Tests(unittest.TestCase):
         self.assertIsNotNone(res_ok)
         self.assertEqual(res_ok[0].pricing, ("linear", 20, 10))
 
+    def test_h4_outer_switch_shop_allowed_only_when_activatable_and_benign_else(self):
+        from mota.adapters import rmxp_7630 as rx
+        init_info = {"item_names": {}, "gold_var": 0, "ce11_mode": "v1"}
+        cmds_sw_ok = [
+            _cmd(111, 0, 56, 0, indent=0),
+            _cmd(102, ["3攻/30金", "取消"], 2, indent=1),
+            _cmd(402, 0, "3攻/30金", indent=1),
+            _cmd(111, 7, 30, 0, indent=2),
+            _cmd(317, 1, 2, 0, 0, 3, indent=3),
+            _cmd(125, 1, 0, 30, indent=3),
+            _cmd(412, indent=2),
+            _cmd(404, indent=1),
+            _cmd(411, indent=0),
+            _cmd(101, "本商店已打烊", indent=1),
+            _cmd(412, indent=0),
+        ]
+        # Without allowed_on_switches (unset/dead switch), must still be rejected
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([self._page(cmds_sw_ok)], {}, init_info, self._counter(), 201, (1, 1, 1), "SwShop")
+        )
+        # With Switch 56 provably activatable and presentation-only else branch, must be accepted
+        res = rx._parse_hand_gold_shop(
+            [self._page(cmds_sw_ok)], {}, init_info, self._counter(), 201, (1, 1, 1), "SwShop",
+            allowed_on_switches={56},
+        )
+        self.assertIsNotNone(res)
+        self.assertEqual(len(res[0].options), 1)
+        self.assertEqual(res[0].options[0].attack, 3)
+
+        # If the 411 else branch contains a trap (e.g. Game Over 353), must still be rejected
+        cmds_sw_trap = list(cmds_sw_ok)
+        cmds_sw_trap[9] = _cmd(353, indent=1)
+        self.assertIsNone(
+            rx._parse_hand_gold_shop(
+                [self._page(cmds_sw_trap)], {}, init_info, self._counter(), 202, (1, 2, 1), "SwTrap",
+                allowed_on_switches={56},
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

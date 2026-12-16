@@ -5578,6 +5578,7 @@ def _expand_node_s2(
         (score_mode == "max_ad")
         or bool(getattr(analysis, "has_hp_punish", False))
         or bool(getattr(analysis, "has_self_destruct", False))
+        or bool(getattr(analysis, "vampire_mask", 0))
     )
     step_reach_fn = analysis.step_reach
     use_keys_feasible = (
@@ -6403,9 +6404,16 @@ def _expand_node_s2(
                             and d_cwl < s.hp + max_reach_bank_gain
                         ):
                             d_grp = analysis.event_group[d_ci]
-                            if d_grp >= 0 and (g_contacts[d_grp] & key_gate_target):
-                                has_openable_contact_door = True
-                                break
+                            if d_grp >= 0:
+                                if g_contacts[d_grp] & key_gate_target:
+                                    has_openable_contact_door = True
+                                    break
+                                _, d_closure_contacts = analysis._fill_from_blocked(
+                                    blocked & ~(1 << d_grp), d_grp
+                                )
+                                if d_closure_contacts & key_gate_target:
+                                    has_openable_contact_door = True
+                                    break
                 if has_openable_contact_door:
                     continue
         if (
@@ -7467,6 +7475,10 @@ def bucketed_beam_search(
         (score_mode == "max_ad")
         or bool(getattr(analysis, "has_hp_punish", False))
         or bool(getattr(analysis, "has_self_destruct", False))
+        or (
+            getattr(analysis, "uses_s2_spatial", False)
+            and bool(getattr(analysis, "vampire_mask", 0))
+        )
     )
     root_in = start_node if start_node is not None else Node(tower.initial)
     _sp0 = getattr(root_in.state, "snipe_pos", ())
@@ -9685,10 +9697,17 @@ def solve_tower(
             else:
                 base_bal_w = min(max(width * 2, 480), 600) if len(tower.events) >= 500 else 800
                 if len(analysis.shops) > 1:
-                    r3_wide_runs = (
-                        ("rust_wide_ex_bal_d1_nohp", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 1, 0.35, 0.62),
-                        ("rust_wide_ex_bal_d2", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), min(base_bal_w + 100, 700) if len(tower.events) >= 500 else 1200, True, 2, 0.35, 0.38),
-                    )
+                    if len(tower.events) < 500:
+                        r3_wide_runs = (
+                            ("rust_wide_ex_bal_d1_nohp", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 1, 0.35, 0.36),
+                            ("rust_wide_ex_hd_d2", _shop_exchange_priority(analysis, 1.8, 1.2, 0.33, horizon_decay=True), base_bal_w, True, 2, 0.35, 0.36),
+                            ("rust_wide_ex_bal_d2", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), 1000, True, 2, 0.35, 0.28),
+                        )
+                    else:
+                        r3_wide_runs = (
+                            ("rust_wide_ex_bal_d1_nohp", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 1, 0.35, 0.62),
+                            ("rust_wide_ex_bal_d2", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), min(base_bal_w + 100, 700), True, 2, 0.35, 0.38),
+                        )
                 else:
                     r3_wide_runs = (
                         ("rust_wide_ex_bal", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 0, None, 0.50),
@@ -9850,6 +9869,11 @@ def solve_tower(
                     (0.75, cp_bal_heur, False, 300.0, 0.25, 1, "75_nohp"),
                     (0.62, cp_bal_heur, True, 0.0, 0.35, cp_dmode, "62_roll_hp"),
                 ]
+                if len(analysis.shops) > 1 and not cp_hd and len(tower.events) < 500:
+                    cp_hd_heur = _shop_exchange_priority(
+                        analysis, 1.8, 1.2, 0.5, horizon_decay=True
+                    )
+                    rescue_specs.insert(0, (0.75, cp_hd_heur, True, 300.0, 0.35, cp_dmode, "75_hd"))
                 if getattr(analysis, "unbuyable_scarce_keys", ()):
                     cp_smooth_atk = _smooth_stat_priority(analysis, 1.8, 1.2, 0.6)
                     cp_smooth_atk2 = _smooth_stat_priority(analysis, 2.0, 1.0, 0.6)
@@ -9874,23 +9898,34 @@ def solve_tower(
                     if len(chain) < 20:
                         continue
                     anchor_prog = (anchor.state.done & prog_mask_r3).bit_count()
+                    rem_init_anchors = max(1, init_anchor_cnt - (a_idx - 1))
+                    anchor_now = perf_counter()
+                    anchor_end = (
+                        min(fallback_end, anchor_now + max(0.8, (fallback_end - anchor_now) / rem_init_anchors))
+                        if not is_rolling_anchor and rem_init_anchors > 1 and len(tower.events) < 500
+                        else fallback_end
+                    )
                     max_tail_hp = max((n.state.hp for n in chain[len(chain) // 2:]), default=anchor.state.hp)
                     hp_floor = min(350, max(160, int(max_tail_hp * 0.25)))
                     for frac, r_cp_heur, r_cp_hp, r_gbonus, r_mcap, r_dm, r_suffix in rescue_specs:
                         now = perf_counter()
-                        if now >= fallback_end or best is not None:
+                        if now >= anchor_end or best is not None:
                             break
                         cp_idx = max(1, min(len(chain) - 2, int(len(chain) * frac)))
                         if is_rolling_anchor and r_gbonus == 0.0:
                             while cp_idx > len(chain) // 3 and chain[cp_idx].state.hp < hp_floor:
                                 cp_idx -= 1
-                        rem_fb = fallback_end - now
+                        rem_fb = anchor_end - now
                         is_smooth_rescue = r_suffix.endswith("_smooth_atk")
                         slice_cap = 2.6 if is_smooth_rescue else (1.8 if r_suffix in ("78_cash", "85_cash_nohp") else 1.5)
-                        cp_dl = min(fallback_end, now + min(slice_cap, max(0.3, rem_fb * (0.68 if is_smooth_rescue else 0.55))))
+                        cp_dl = min(anchor_end, now + min(slice_cap, max(0.3, rem_fb * (0.68 if is_smooth_rescue else 0.55))))
                         rdiag = new_diagnostics()
-                        cp_macros = True if (is_smooth_rescue or (r_gbonus == 0.0 and len(analysis.shops) > 1)) else enable_macros
-                        run_cp_w = min(cp_w, 400) if (is_smooth_rescue and len(tower.events) >= 500) else cp_w
+                        cp_macros = True if (is_smooth_rescue or r_suffix == "75_hd" or (r_gbonus == 0.0 and len(analysis.shops) > 1)) else enable_macros
+                        run_cp_w = (
+                            min(cp_w, 400)
+                            if (is_smooth_rescue and len(tower.events) >= 500)
+                            else (min(cp_w, 800) if r_suffix == "75_hd" else cp_w)
+                        )
                         sol, near, expanded = bucketed_beam_search(
                             tower,
                             analysis,
