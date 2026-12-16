@@ -2224,6 +2224,35 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertEqual(f2.hp, 60)
         self.assertGreaterEqual(mh2, 1)
 
+    def test_s2_hp_scale_not_deferred_by_optional_door_with_spare_key(self):
+        from mota.ir import EventIR, State, StaticTowerIR
+
+        # Hero has 1 yellow key needed for the boss door after a 150-dmg hazard.
+        # An optional yellow door at (0, 0, 0) leads only to an empty dead-end and
+        # does not gate any scale or mandatory key; it must not block taking the
+        # 2x HP scale at (0, 2, 0).
+        tower = StaticTowerIR(
+            name="scale_optional_door_not_blocking",
+            cells={(0, x, 0) for x in range(6)} | {(0, 0, 1)},
+            portals={},
+            events=(
+                EventIR(0, (0, 0, 0), "door", 0, "optional_yellow_door"),
+                EventIR(1, (0, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "hp_x2"),
+                EventIR(2, (0, 4, 0), "door", 0, "boss_yellow_door"),
+                EventIR(3, (0, 5, 0), "monster", (5, 0, 0, 0, 0, 0, 1), "boss"),
+            ),
+            initial=State(at=(0, 1, 0), hp=100, attack=10, defense=0, ward=0, keys=(1, 0, 0), done=0),
+            boss_at=(0, 5, 0),
+            exit_at=(0, 5, 0),
+            cell_hazards={(0, 3, 0): (150, ())},
+        )
+        sol, _ = solve_tower(tower, seconds=3.0)
+        self.assertIsNotNone(sol)
+        final, _, min_hp = tower.verify_records(tower.unpack_route(sol), require_economy=True)
+        self.assertEqual(final.hp, 50)
+        self.assertEqual(final.keys[0], 0)
+        self.assertGreaterEqual(min_hp, 1)
+
     def test_h2_ui_plugin_whitelist_cannot_in_v27_and_autoevent_boundaries(self):
         from mota.ir import UnsupportedTowerError
 

@@ -6387,24 +6387,25 @@ def _expand_node_s2(
             if mkey_req and (s.done & mkey_req) != mkey_req:
                 continue
             if any(s.keys):
+                # Only defer taking a multiplicative HP scale if an openable door
+                # directly gates an uncollected scale or mandatory key (do not block
+                # on spare keys for optional rooms).
+                key_gate_target = (scale_mask | mkey_req) & ~s.done & ~ebit
                 has_openable_contact_door = False
-                for d_ci, (d_co, d_cwl, d_csn) in h_contacts.items():
-                    d_cev = events[d_ci]
-                    if (
-                        d_cev.kind == "door"
-                        and isinstance(d_cev.value, int)
-                        and 0 <= d_cev.value < len(s.keys)
-                        and s.keys[d_cev.value] > 0
-                        and d_cwl < s.hp + max_reach_bank_gain
-                    ):
-                        if has_hazards:
-                            d_sv, d_scm = _safe_vis_and_contacts(d_co, d_csn)
-                            if analysis.is_unlocking(s.done, d_sv, d_scm, d_ci):
+                if key_gate_target:
+                    for d_ci, (d_co, d_cwl, d_csn) in h_contacts.items():
+                        d_cev = events[d_ci]
+                        if (
+                            d_cev.kind == "door"
+                            and isinstance(d_cev.value, int)
+                            and 0 <= d_cev.value < len(s.keys)
+                            and s.keys[d_cev.value] > 0
+                            and d_cwl < s.hp + max_reach_bank_gain
+                        ):
+                            d_grp = analysis.event_group[d_ci]
+                            if d_grp >= 0 and (g_contacts[d_grp] & key_gate_target):
                                 has_openable_contact_door = True
                                 break
-                        elif analysis.is_unlocking(s.done, vis, contact_mask, d_ci):
-                            has_openable_contact_door = True
-                            break
                 if has_openable_contact_door:
                     continue
         if (
@@ -8678,7 +8679,11 @@ def _scale_deferral_heuristic(analysis):
             if isinstance(ev_sc.value, tuple) and ev_sc.value and ev_sc.value[0] > 1:
                 hp_scale_prod *= float(ev_sc.value[0])
     div = (hp_scale_prod ** 0.04) if hp_scale_prod > 1.0 else 1.0
-    kw = 0.65 if (s2_sp and key_scarce) else 0.0
+    kw = (
+        1.20
+        if (s2_sp and key_scarce and getattr(tower, "uses_dynamic_walk", False))
+        else (0.65 if (s2_sp and key_scarce) else 0.0)
+    )
     return _smooth_stat_priority(
         analysis, atk_mult=1.25 / div, def_mult=1.19 / div, ward_mult=1.0, key_weight=kw
     )
@@ -8728,7 +8733,11 @@ def _scale_deferral_search(
         p1_share = min(0.65, max(0.55, 0.70 - 0.6 * post_scale_frac))
     rem = deadline - perf_counter()
     anchor_pool = {} if s2_sp else None
-    p1_goal_bonus = 0.0 if s2_sp else 300.0
+    p1_goal_bonus = (
+        200.0
+        if (s2_sp and getattr(tower, "uses_dynamic_walk", False))
+        else (0.0 if s2_sp else 300.0)
+    )
     sol1, pre_cp, exp1 = bucketed_beam_search(
         tower, analysis, run_w, all_doors, heur,
         deadline=min(deadline, perf_counter() + rem * p1_share),
