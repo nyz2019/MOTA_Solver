@@ -26,6 +26,15 @@ pub enum HeuristicSpec {
         key_cost_scale: f64,
         gold_mult: f64,
     },
+    ShopExchangeConcave {
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+        horizon_decay: bool,
+        concave_beta: f64,
+        concave_ratio: f64,
+    },
     SmoothStat {
         atk_mult: f64,
         def_mult: f64,
@@ -302,6 +311,9 @@ pub struct ShopExchangeRuntime {
     key_cost_scale: f64,
     esc_items: Vec<EscGroup>,
     horizon_decay: bool,
+    concave_beta: f64,
+    concave_ratio: f64,
+    guard_boss_idx: Option<usize>,
 }
 
 impl ShopExchangeRuntime {
@@ -312,7 +324,7 @@ impl ShopExchangeRuntime {
         key_cost_scale: f64,
         gold_mult: f64,
     ) -> Self {
-        Self::new_with_horizon(core, atk_mult, def_mult, key_cost_scale, gold_mult, false)
+        Self::new_with_options(core, atk_mult, def_mult, key_cost_scale, gold_mult, false, 0.0, 0.0)
     }
 
     pub fn new_with_horizon<B: BitSet>(
@@ -322,6 +334,29 @@ impl ShopExchangeRuntime {
         key_cost_scale: f64,
         gold_mult: f64,
         horizon_decay: bool,
+    ) -> Self {
+        Self::new_with_options(
+            core,
+            atk_mult,
+            def_mult,
+            key_cost_scale,
+            gold_mult,
+            horizon_decay,
+            0.0,
+            0.0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_options<B: BitSet>(
+        core: &TowerCore<B>,
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+        horizon_decay: bool,
+        concave_beta: f64,
+        concave_ratio: f64,
     ) -> Self {
         let mut hp_rates = [core.best_hp_per_gold, core.best_hp_per_xp, core.best_hp_per_lp];
         let counts = ShopCountArray::from_slice(&core.init_shop_counts, core.num_counters);
@@ -379,7 +414,17 @@ impl ShopExchangeRuntime {
 
         if hp_rates.iter().any(|&r| r > 0.0) {
             for c_idx in 0..3 {
-                if hp_rates[c_idx] > 0.0 {
+                let has_pure_hp_opt = core.shops.iter().any(|sh| {
+                    sh.currency as usize == c_idx
+                        && sh.options.iter().any(|opt| {
+                            opt.hp > 0
+                                && opt.attack == 0
+                                && opt.defense == 0
+                                && opt.ward == 0
+                                && opt.keys.is_empty()
+                        })
+                });
+                if hp_rates[c_idx] > 0.0 && has_pure_hp_opt {
                     continue;
                 }
                 let mut best_implied = 0.0f64;
@@ -403,7 +448,7 @@ impl ShopExchangeRuntime {
                     }
                 }
                 if best_implied > 0.0 {
-                    hp_rates[c_idx] = best_implied * 0.95;
+                    hp_rates[c_idx] = hp_rates[c_idx].max(best_implied * 0.95);
                 }
             }
         } else if key_cost_scale > 0.0 {
@@ -503,6 +548,24 @@ impl ShopExchangeRuntime {
             }
         }
 
+        let guard_boss_idx = if core.boss_is_monster {
+            core.boss_index
+        } else if horizon_decay && concave_beta > 0.0 && concave_ratio > 0.0 {
+            let mut best_guard: Option<(i64, i64, i64, usize)> = None;
+            let mut mm = core.mandatory_monsters.clone();
+            while let Some(idx) = mm.pop_lsb() {
+                if let crate::model::EventKindData::Monster(ref e) = core.events[idx] {
+                    let key = (e.defense, e.attack, e.hp, idx);
+                    if best_guard.map_or(true, |cur| key > cur) {
+                        best_guard = Some(key);
+                    }
+                }
+            }
+            best_guard.map(|(_, _, _, idx)| idx)
+        } else {
+            None
+        };
+
         Self {
             attack_weight: atk_mult * atk_unit,
             defense_weight: def_mult * def_unit,
@@ -514,6 +577,9 @@ impl ShopExchangeRuntime {
             key_cost_scale,
             esc_items,
             horizon_decay,
+            concave_beta: concave_beta.clamp(0.0, 1.0),
+            concave_ratio: concave_ratio.max(0.0),
+            guard_boss_idx,
         }
     }
 
@@ -536,27 +602,25 @@ impl ShopExchangeRuntime {
                 let t = (0.35 - rem_frac) / 0.35;
                 let decay = 1.0 - 0.85 * t;
                 let mut bpen = 0.0f64;
-                if core.boss_is_monster {
-                    if let Some(b_idx) = core.boss_index {
-                        if !state.done.test(b_idx) {
-                            let raw_pen = match core.battle_loss(
-                                b_idx,
-                                state.attack,
-                                state.defense,
-                                state.ward,
-                                state.hp,
-                                Some(&state.done),
-                            ) {
-                                Some(bl) => (bl.min(150_000).max(0)) as f64,
-                                None => {
-                                    let b_def = core
-                                        .effective_enemy(b_idx, &state.done)
-                                        .map_or(0, |e| e.defense);
-                                    150_000.0 + ((b_def + 1 - state.attack).max(0) as f64) * 500.0
-                                }
-                            };
-                            bpen = (t * t) * raw_pen;
-                        }
+                if let Some(b_idx) = self.guard_boss_idx {
+                    if !state.done.test(b_idx) {
+                        let raw_pen = match core.battle_loss(
+                            b_idx,
+                            state.attack,
+                            state.defense,
+                            state.ward,
+                            state.hp,
+                            Some(&state.done),
+                        ) {
+                            Some(bl) => (bl.min(150_000).max(0)) as f64,
+                            None => {
+                                let b_def = core
+                                    .effective_enemy(b_idx, &state.done)
+                                    .map_or(0, |e| e.defense);
+                                150_000.0 + ((b_def + 1 - state.attack).max(0) as f64) * 500.0
+                            }
+                        };
+                        bpen = (t * t) * raw_pen;
                     }
                 }
                 (self.attack_weight * decay, self.defense_weight * decay, bpen)
@@ -566,12 +630,23 @@ impl ShopExchangeRuntime {
         } else {
             (self.attack_weight, self.defense_weight, 0.0)
         };
+        let stat_score = if self.concave_beta > 0.0 && self.concave_ratio > 0.0 {
+            let a = (state.attack as f64).max(1.0);
+            let d = (state.defense as f64).max(1.0);
+            let r = self.concave_ratio;
+            let one_p_r = 1.0 + r;
+            let g_ad = (one_p_r * one_p_r * a * d) / (a + r * r * d);
+            let lin_ad = state.attack as f64 * eff_atk_w + state.defense as f64 * eff_def_w;
+            let avg_w = 0.5 * (eff_atk_w + eff_def_w);
+            (1.0 - self.concave_beta) * lin_ad + self.concave_beta * avg_w * g_ad
+        } else {
+            state.attack as f64 * eff_atk_w + state.defense as f64 * eff_def_w
+        };
         let mut score = state.hp as f64
             + state.gold as f64 * self.gold_rate
             + state.lp as f64 * self.lp_rate
             + state.xp as f64 * self.xp_rate
-            + state.attack as f64 * eff_atk_w
-            + state.defense as f64 * eff_def_w
+            + stat_score
             + state.ward as f64 * self.ward_weight
             + key_score;
         if boss_pen > 0.0 {
@@ -1503,6 +1578,24 @@ impl HeuristicRuntime {
                 *key_cost_scale,
                 *gold_mult,
                 true,
+            )),
+            HeuristicSpec::ShopExchangeConcave {
+                atk_mult,
+                def_mult,
+                key_cost_scale,
+                gold_mult,
+                horizon_decay,
+                concave_beta,
+                concave_ratio,
+            } => HeuristicRuntime::ShopExchange(ShopExchangeRuntime::new_with_options(
+                core,
+                *atk_mult,
+                *def_mult,
+                *key_cost_scale,
+                *gold_mult,
+                *horizon_decay,
+                *concave_beta,
+                *concave_ratio,
             )),
             HeuristicSpec::SmoothStat {
                 atk_mult,

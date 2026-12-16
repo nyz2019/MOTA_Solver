@@ -935,6 +935,89 @@ class AuditH5RegressionTests(unittest.TestCase):
         self.assertTrue(opened_door)
         self.assertFalse(took_outer_scale)
 
+    def test_shop_exchange_concave_hybrid_xp_and_goal_guard(self):
+        from dataclasses import replace
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.static_solver import (
+            Node,
+            _find_higher_tier_shop_milestones,
+            _shop_exchange_priority,
+        )
+
+        # Linear tower: start(0) -> shop_gold(1) & shop_xp_low(2) -> monster1(3) -> monster2(4) -> shop_xp_hi(5) -> boss_guard(6) -> goal(7)
+        cells = {(1, x, 0) for x in range(8)}
+        events = [
+            EventIR(1, (1, 3, 0), "monster", (100, 30, 15, 10, 0, False, 1, 0, 20), "m1"),
+            EventIR(2, (1, 4, 0), "monster", (120, 40, 20, 10, 0, False, 1, 0, 20), "m2"),
+            EventIR(3, (1, 6, 0), "monster", (500, 120, 80, 0, 0, False, 1, 0, 0), "guard_boss"),
+            EventIR(4, (1, 7, 0), "goal", 0, "goal"),
+        ]
+        shops = (
+            ShopIR(
+                0, (1, 1, 0), "GoldShop", "gold", ("linear", 20, 1), 0,
+                (
+                    ShopOption("+3ATK", None, attack=3),
+                    ShopOption("+3DEF", None, defense=3),
+                    ShopOption("+500HP", None, hp=500),
+                ),
+            ),
+            ShopIR(
+                1, (1, 2, 0), "XpLow", "xp", ("fixed",), -1,
+                (ShopOption("Lv+1", 70, hp=300, attack=3, defense=3),),
+            ),
+            ShopIR(
+                2, (1, 5, 0), "XpHigh", "xp", ("fixed",), -1,
+                (ShopOption("Lv+3", 190, hp=1000, attack=10, defense=10),),
+            ),
+        )
+        init = IRState(
+            at=(1, 0, 0),
+            hp=1000,
+            attack=20,
+            defense=20,
+            ward=0,
+            xp=200,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+            gold=200,
+            shop_counts=(0,),
+        )
+        ir = StaticTowerIR("wave2_synth", cells, {}, events, init, (1, 7, 0), (1, 7, 0), shops=shops, objective="reach_goal")
+        an = TowerAnalysis(ir)
+
+        # 1. Concave heuristic breaks linear 0-DEF corner locking
+        h_conc = _shop_exchange_priority(
+            an, 1.6, 1.4, 0.33, horizon_decay=True, concave_beta=0.60, concave_ratio=1.5
+        )
+        # When ATK >> 1.5 * DEF, +3 DEF must beat +3 ATK
+        s_over_atk = replace(init, attack=120, defense=30)
+        sc_atk = h_conc(Node(replace(s_over_atk, attack=123)), None)
+        sc_def = h_conc(Node(replace(s_over_atk, defense=33)), None)
+        self.assertGreater(sc_def, sc_atk)
+        # When ATK << 1.5 * DEF, +3 ATK must beat +3 DEF
+        s_over_def = replace(init, attack=30, defense=80)
+        sc_atk2 = h_conc(Node(replace(s_over_def, attack=33)), None)
+        sc_def2 = h_conc(Node(replace(s_over_def, defense=83)), None)
+        self.assertGreater(sc_atk2, sc_def2)
+
+        # 3. Hybrid level-up XP valuation: buying XpLow (70xp) should NOT beat saving XP for XpHigh (190xp)
+        h_lin = _shop_exchange_priority(an, 1.6, 1.4, 0.33, horizon_decay=False)
+        s_save = replace(init, xp=190)
+        s_low = replace(init, xp=120, hp=init.hp + 300, attack=init.attack + 3, defense=init.defense + 3)
+        self.assertGreater(h_lin(Node(s_save), None), h_lin(Node(s_low), None))
+
+        # 4. Goal-ending horizon_decay penalizes weak stats against guard_boss (event 2, def=80)
+        # Mark m1 (0) and m2 (1) done so rem_frac = 1/3 < 0.35 -> horizon_decay active
+        done_late = (1 << 0) | (1 << 1)
+        s_weak = replace(init, done=done_late, attack=50, defense=20)
+        s_break = replace(init, done=done_late, attack=100, defense=20)
+        h_hd = _shop_exchange_priority(
+            an, 1.6, 1.4, 0.33, horizon_decay=True, concave_beta=0.35, concave_ratio=1.8
+        )
+        # Crossing guard_boss def=80 removes the 150,000+ unbreakable penalty
+        self.assertGreater(h_hd(Node(s_break), None) - h_hd(Node(s_weak), None), 10000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

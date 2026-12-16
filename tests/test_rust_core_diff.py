@@ -1941,6 +1941,80 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertIsNotNone(sol_v2)
         self.assertEqual(sol_v2.state.hp, 1000)
 
+    def test_shop_exchange_concave_rust_python_parity(self):
+        from dataclasses import replace
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.static_solver import (
+            Node,
+            TowerAnalysis,
+            _shop_exchange_priority,
+            bucketed_beam_search,
+        )
+
+        cells = {(1, x, 0) for x in range(7)} | {(1, 1, 1), (1, 4, 1)}
+        events = [
+            EventIR(1, (1, 2, 0), "monster", (80, 35, 15, 20, 0, False, 1, 0, 50), "m1"),
+            EventIR(2, (1, 3, 0), "monster", (120, 48, 22, 20, 0, False, 1, 0, 60), "m2"),
+            EventIR(3, (1, 5, 0), "monster", (200, 70, 42, 0, 0, False, 1, 0, 0), "guard_boss"),
+            EventIR(4, (1, 6, 0), "goal", 0, "goal"),
+        ]
+        shops = (
+            ShopIR(
+                0, (1, 1, 1), "GoldShop", "gold", ("linear", 20, 2), 0,
+                (
+                    ShopOption("+4ATK", None, attack=4),
+                    ShopOption("+4DEF", None, defense=4),
+                    ShopOption("+400HP", None, hp=400),
+                ),
+            ),
+            ShopIR(
+                1, (1, 4, 1), "XpShop", "xp", ("fixed",), -1,
+                (ShopOption("Lv+2", 30, hp=200, attack=5, defense=5),),
+            ),
+        )
+        init = IRState(
+            at=(1, 0, 0),
+            hp=800,
+            attack=24,
+            defense=18,
+            ward=0,
+            xp=20,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+            gold=160,
+            shop_counts=(0,),
+        )
+        ir = StaticTowerIR("concave_parity", cells, {}, events, init, (1, 6, 0), (1, 6, 0), shops=shops, objective="reach_goal")
+        an = TowerAnalysis(ir)
+        h = _shop_exchange_priority(
+            an, 1.8, 1.2, 0.33, horizon_decay=True, concave_beta=0.45, concave_ratio=1.6
+        )
+        # Rust beam search vs pure-Python beam search must match exactly
+        sol_rs, _, _ = bucketed_beam_search(
+            ir, an, 64, an.door_indices, h,
+            enable_macros=True, lazy_hp=True, allow_hp_buys=True,
+            macro_cap_frac=0.35, diversity_mode=2,
+        )
+        self.assertIsNotNone(sol_rs)
+        recs_rs = ir.unpack_route(sol_rs)
+        fin_rs, _, mhp_rs = ir.verify_records(recs_rs, require_economy=True)
+        self.assertGreaterEqual(mhp_rs, 1)
+
+        # Force Python fallback by stripping _rust_heur_spec on a wrapper
+        def h_py(node, spares):
+            return h(node, spares)
+
+        sol_py, _, _ = bucketed_beam_search(
+            ir, an, 64, an.door_indices, h_py,
+            enable_macros=True, lazy_hp=True, allow_hp_buys=True,
+            macro_cap_frac=0.35, diversity_mode=2,
+        )
+        self.assertIsNotNone(sol_py)
+        self.assertEqual(sol_rs.state.hp, sol_py.state.hp)
+        self.assertEqual(sol_rs.state.attack, sol_py.state.attack)
+        self.assertEqual(sol_rs.state.defense, sol_py.state.defense)
+
 
 if __name__ == "__main__":
     unittest.main()

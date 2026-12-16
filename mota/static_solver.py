@@ -2765,7 +2765,14 @@ def _smooth_stat_priority(
 
 
 def _shop_exchange_priority(
-    analysis, atk_mult=1.8, def_mult=0.75, key_cost_scale=0.0, gold_mult=1.0, horizon_decay=False
+    analysis,
+    atk_mult=1.8,
+    def_mult=0.75,
+    key_cost_scale=0.0,
+    gold_mult=1.0,
+    horizon_decay=False,
+    concave_beta=0.0,
+    concave_ratio=0.0,
 ):
     """Rank shop candidates in HP equivalents, favoring stats and shop-priced keys."""
     hp_rates = {
@@ -2799,7 +2806,19 @@ def _shop_exchange_priority(
     ward_unit = min(exchange_rates["ward"], default=10.0)
     if any(r > 0 for r in hp_rates.values()):
         for currency in ("gold", "xp", "lp"):
-            if hp_rates[currency] > 0:
+            has_pure_hp_opt = any(
+                shop.currency == currency
+                and any(
+                    getattr(option, "hp", 0) > 0
+                    and getattr(option, "attack", 0) == 0
+                    and getattr(option, "defense", 0) == 0
+                    and getattr(option, "ward", 0) == 0
+                    and not getattr(option, "keys", ())
+                    for option in shop.options
+                )
+                for shop in getattr(analysis, "shops", ())
+            )
+            if hp_rates[currency] > 0 and has_pure_hp_opt:
                 continue
             best_implied = 0.0
             for shop in getattr(analysis, "shops", ()):
@@ -2819,7 +2838,7 @@ def _shop_exchange_priority(
                     )
                     best_implied = max(best_implied, val / price)
             if best_implied > 0:
-                hp_rates[currency] = best_implied * 0.95
+                hp_rates[currency] = max(hp_rates[currency], best_implied * 0.95)
     elif key_cost_scale > 0:
         min_key_price = {}
         min_color_price = {}
@@ -2915,7 +2934,27 @@ def _shop_exchange_priority(
         and b_idx_h < len(tower_h.events)
         and tower_h.events[b_idx_h].kind == "monster"
     )
-    b_bit_h = (1 << b_idx_h) if boss_is_monster_h else 0
+    c_beta = min(max(float(concave_beta), 0.0), 1.0)
+    c_ratio = max(float(concave_ratio), 0.0)
+    use_concave = c_beta > 0.0 and c_ratio > 0.0
+    c_r2 = c_ratio * c_ratio
+    c_norm = (1.0 + c_ratio) * (1.0 + c_ratio)
+    guard_idx_h = b_idx_h if boss_is_monster_h else None
+    if guard_idx_h is None and horizon_decay and use_concave and tower_h is not None:
+        mm = getattr(analysis, "mandatory_monsters", 0)
+        best_g = None
+        while mm:
+            lsb = mm & -mm
+            idx_m = lsb.bit_length() - 1
+            mm ^= lsb
+            if idx_m < len(tower_h.events) and tower_h.events[idx_m].kind == "monster":
+                ev_m = tower_h.events[idx_m].value
+                g_key = (ev_m[2], ev_m[1], ev_m[0], idx_m)
+                if best_g is None or g_key > best_g:
+                    best_g = g_key
+        if best_g is not None:
+            guard_idx_h = best_g[3]
+    b_bit_h = (1 << guard_idx_h) if guard_idx_h is not None else 0
 
     def priority(node, _spares):
         state = node.state
@@ -2938,11 +2977,11 @@ def _shop_exchange_priority(
                 decay = 1.0 - 0.85 * t
                 eff_atk_w = attack_weight * decay
                 eff_def_w = defense_weight * decay
-                if boss_is_monster_h and not (state.done & b_bit_h):
+                if guard_idx_h is not None and not (state.done & b_bit_h):
                     enemy_b = (
-                        tower_h.effective_enemy(b_idx_h, state.done)
+                        tower_h.effective_enemy(guard_idx_h, state.done)
                         if tower_h.enemy_mutations
-                        else tower_h.events[b_idx_h].value
+                        else tower_h.events[guard_idx_h].value
                     )
                     bl = _tower_battle_loss(
                         tower_h, enemy_b, state.attack, state.defense, state.ward, state.hp
@@ -2952,10 +2991,19 @@ def _shop_exchange_priority(
                     else:
                         raw_pen = 150000.0 + float(max(enemy_b[2] + 1 - state.attack, 0)) * 500.0
                     boss_pen = (t * t) * raw_pen
+        if use_concave:
+            a_f = max(float(state.attack), 1.0)
+            d_f = max(float(state.defense), 1.0)
+            g_ad = (c_norm * a_f * d_f) / (a_f + c_r2 * d_f)
+            lin_ad = state.attack * eff_atk_w + state.defense * eff_def_w
+            avg_w = 0.5 * (eff_atk_w + eff_def_w)
+            stat_score = (1.0 - c_beta) * lin_ad + c_beta * avg_w * g_ad
+        else:
+            stat_score = state.attack * eff_atk_w + state.defense * eff_def_w
         score = (
             state.hp + _shop_balance(state, "gold") * gold_rate
             + _shop_balance(state, "lp") * lp_rate + _shop_balance(state, "xp") * xp_rate
-            + state.attack * eff_atk_w + state.defense * eff_def_w
+            + stat_score
             + state.ward * ward_weight + key_score
         )
         if boss_pen > 0.0:
@@ -2978,13 +3026,25 @@ def _shop_exchange_priority(
                     score += bal * (live_rate - base_rate)
         return score
 
-    priority._rust_heur_spec = (
-        "shop_exchange_horizon" if horizon_decay else "shop_exchange",
-        float(atk_mult),
-        float(def_mult),
-        float(key_cost_scale),
-        float(gold_mult),
-    )
+    if use_concave:
+        priority._rust_heur_spec = (
+            "shop_exchange_concave",
+            float(atk_mult),
+            float(def_mult),
+            float(key_cost_scale),
+            float(gold_mult),
+            bool(horizon_decay),
+            float(c_beta),
+            float(c_ratio),
+        )
+    else:
+        priority._rust_heur_spec = (
+            "shop_exchange_horizon" if horizon_decay else "shop_exchange",
+            float(atk_mult),
+            float(def_mult),
+            float(key_cost_scale),
+            float(gold_mult),
+        )
     return priority
 
 
@@ -4885,7 +4945,9 @@ def _has_expensive_key_shop(analysis):
 
 
 def _find_higher_tier_shop_milestones(analysis):
-    """Return initially-unreachable higher-tier independent-counter stat shops [(shop_idx, vis_mask)]."""
+    """Return initially-unreachable higher-tier stat shops [(shop_idx, vis_mask)]
+    for currencies with >=2 independent-counter (escalating) stat shops.
+    """
     shops = getattr(analysis, "shops", ())
     vis_masks = getattr(analysis, "shop_vis_mask", ())
     tower = getattr(analysis, "tower", None)
@@ -4896,15 +4958,18 @@ def _find_higher_tier_shop_milestones(analysis):
     counts = getattr(init, "shop_counts", ())
     by_cur = {}
     for si, sh in enumerate(shops):
-        cid = getattr(sh, "counter_id", -1)
-        if cid < 0 or getattr(sh, "remote", False):
+        if getattr(sh, "remote", False):
             continue
         vis_m = vis_masks[si]
         if not vis_m:
             continue
+        cid = getattr(sh, "counter_id", -1)
+        if cid < 0:
+            continue
         max_gain = 0
         for oi, opt in enumerate(getattr(sh, "options", ())):
-            if sh.price(oi, counts) <= 0:
+            price = sh.price(oi, counts)
+            if price <= 0:
                 continue
             if getattr(opt, "keys", ()):
                 continue
@@ -4926,8 +4991,8 @@ def _find_higher_tier_shop_milestones(analysis):
         min_gain = min(g for _, _, g, _ in entries)
         for si, cid, gain, vis_m in entries:
             if gain > min_gain and (vis_m & vis0) == 0:
-                milestones.append((gain, si, vis_m))
-    milestones.sort(key=lambda item: (-item[0], item[1]))
+                milestones.append((-gain, si, vis_m))
+    milestones.sort()
     return [(si, vis_m) for _, si, vis_m in milestones]
 
 
@@ -9753,8 +9818,8 @@ def solve_tower(
                     ms_ran = True
                     ms_cont_end = wide_end
                     ms_cont_runs = (
-                        ("rust_ms_hd_atk", _shop_exchange_priority(analysis, 2.2, 0.8, 0.33, horizon_decay=True), min(max(width * 2, 420), 450) if len(tower.events) >= 500 else 800, True, 2, 0.35, 0.62),
-                        ("rust_ms_hd_bal", _shop_exchange_priority(analysis, 1.8, 1.2, 0.33, horizon_decay=True), min(max(width * 2, 360), 400) if len(tower.events) >= 500 else 800, True, 2, 0.35, 0.38),
+                        ("rust_ms_hd_atk", _shop_exchange_priority(analysis, 2.2, 0.8, 0.33, horizon_decay=True), min(max(width * 2, 420), 450) if len(tower.events) >= 500 else 800, True, 2, 0.35, 0.52),
+                        ("rust_ms_hd_concave", _shop_exchange_priority(analysis, 2.0, 1.0, 0.33, horizon_decay=True, concave_beta=0.35, concave_ratio=1.8), min(max(width * 2, 420), 450) if len(tower.events) >= 500 else 800, True, 2, 0.35, 0.48),
                     )
                     mc_start = perf_counter()
                     mc_total = max(ms_cont_end - mc_start, 0.0)
