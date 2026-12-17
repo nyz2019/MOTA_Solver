@@ -80,7 +80,12 @@ def battle_loss_fast(enemy, attack, defense, eff_ward, difficulty="hard"):
     """Compute battle HP loss via C kernel when available, else pure Python."""
     diff_code = _DIFF_MAP.get(difficulty, 0)
     if _EXT is not None and isinstance(enemy, tuple):
-        return _EXT.battle_loss_tuple(enemy, attack, defense, eff_ward, diff_code)
+        try:
+            res = _EXT.battle_loss_tuple(enemy, attack, defense, eff_ward, diff_code)
+            if res is not NotImplemented:
+                return res
+        except OverflowError:
+            pass
     return battle_loss_py(enemy, attack, defense, eff_ward, diff_code)
 
 
@@ -88,7 +93,12 @@ def batch_battle_loss_fast(enemies, attack, defense, eff_ward, difficulty="hard"
     """Compute battle HP losses for a sequence of enemy tuples."""
     diff_code = _DIFF_MAP.get(difficulty, 0)
     if _EXT is not None:
-        return _EXT.batch_battle_loss(enemies, attack, defense, eff_ward, diff_code)
+        try:
+            res = _EXT.batch_battle_loss(enemies, attack, defense, eff_ward, diff_code)
+            if not any(x is NotImplemented for x in res):
+                return res
+        except OverflowError:
+            pass
     return [battle_loss_py(e, attack, defense, eff_ward, diff_code) for e in enemies]
 
 

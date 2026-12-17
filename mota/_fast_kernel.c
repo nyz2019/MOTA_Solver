@@ -34,7 +34,18 @@ static PyObject *compute_enemy_loss_from_tuple(
     long long hits = PyLong_AsLongLong(PyTuple_GET_ITEM(enemy, 6));
     long long solid_gap = (n >= 8) ? PyLong_AsLongLong(PyTuple_GET_ITEM(enemy, 7)) : 0;
     if (PyErr_Occurred()) {
+        if (PyErr_ExceptionMatches(PyExc_OverflowError)) {
+            PyErr_Clear();
+            Py_RETURN_NOTIMPLEMENTED;
+        }
         return NULL;
+    }
+    const long long SAFE_CAP = (1LL << 45);
+    if (hp > SAFE_CAP || enemy_attack > SAFE_CAP || enemy_defense > SAFE_CAP ||
+        enemy_defense < -SAFE_CAP || first > SAFE_CAP || hits > SAFE_CAP ||
+        solid_gap > SAFE_CAP || attack > SAFE_CAP || defense > SAFE_CAP ||
+        defense < -SAFE_CAP || eff_ward > SAFE_CAP || eff_ward < -SAFE_CAP) {
+        Py_RETURN_NOTIMPLEMENTED;
     }
 
     long long strike = attack - enemy_defense;
@@ -97,6 +108,12 @@ static PyObject *compute_enemy_loss_from_tuple(
     long long hero_turns = (hp - 1) / strike + 1;
     long long hits_taken = hero_turns - 1 + first;
     long long counter_turns = (counter_mode == 3) ? hero_turns : (hits_taken + 1);
+    double flat_prod = counter_flat ? ((double)counter_flat * (double)counter_turns) : 0.0;
+    double hit_prod = (double)hits_taken * (double)hits * (double)retaliation;
+    if (flat_prod > 4.0e15 || flat_prod < -4.0e15 ||
+        hit_prod > 4.0e15 || hit_prod < -4.0e15) {
+        Py_RETURN_NOTIMPLEMENTED;
+    }
     long long extra_dmg = break_dmg + purge_dmg + (counter_flat ? (counter_flat * counter_turns) : 0);
     long long loss = hits_taken * hits * retaliation + extra_dmg - eff_ward;
     if (loss < 0) {
