@@ -108,7 +108,7 @@ class TestS2Accel(unittest.TestCase):
         self.assertEqual(k1, k2)
 
     def test_scale_deferral_width(self):
-        expected = 12 if HAS_S2_C_KERNEL else 10
+        expected = 16 if HAS_S2_C_KERNEL else 10
         self.assertEqual(s2_scale_deferral_width(SimpleNamespace(uses_dynamic_walk=True), 200), expected)
         self.assertEqual(s2_scale_deferral_width(SimpleNamespace(uses_dynamic_walk=False), 200), 120)
 
@@ -380,6 +380,59 @@ class TestS2Accel(unittest.TestCase):
         n_post = Node(replace(st0, done=2))
         n_post_loss = Node(replace(st0, done=2, hp=900))
         self.assertAlmostEqual(h_s2(n_post, ()) - h_s2(n_post_loss, ()), 100.0, places=3)
+
+    def test_s2_dual_beam_params_and_diverse_anchor_merge(self):
+        from mota.s2_accel import s2_dual_beam_params, s2_merge_diverse_anchors
+
+        arm_a, arm_b = s2_dual_beam_params(4.0, key_scarce=True, uses_dynamic_walk=True)
+        self.assertAlmostEqual(arm_a["prescale_gamma"], 0.50)
+        self.assertAlmostEqual(arm_b["prescale_gamma"], 0.75)
+        self.assertGreater(arm_a["atk_mult"], arm_b["atk_mult"])
+        self.assertGreater(arm_a["key_weight"], arm_b["key_weight"])
+
+        # Anchor merge should pick across score, net HP pool, and combat stats without duplicates
+        n_sc = _mk_entry(200, hatred=200, done=0b1111, atk=30, df=25)[0]
+        n_hp = _mk_entry(1500, hatred=50, done=0b1110, atk=28, df=24)[0]
+        n_st = _mk_entry(300, hatred=80, done=0b1101, atk=38, df=34)[0]
+        analysis = SimpleNamespace(
+            is_full_clear=False,
+            gem_mask=0b1111,
+            unlocked_potions=lambda done, at: 5000 if done == 0b1110 else 1000,
+        )
+        picked = s2_merge_diverse_anchors(
+            ({1: (1e9 + 9000, n_sc)}, {2: (1e9 + 4000, n_hp), 3: (1e9 + 5000, n_st)}),
+            analysis,
+            hp_scale_prod=4.0,
+            limit=3,
+        )
+        self.assertEqual(len(picked), 3)
+        self.assertEqual({n.state.done for n in picked}, {0b1111, 0b1110, 0b1101})
+
+    def test_s2_lns_window_specs_prioritizes_scale_windows(self):
+        from mota.ir import EventIR
+        from mota.s2_accel import s2_lns_window_specs
+
+        evs = [
+            EventIR(0, (1, 0, 0), "monster", (10, 5, 0, 0, False, False, 1), "m0"),
+            EventIR(1, (1, 1, 0), "hp", 100, "p1"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "water"),
+            EventIR(3, (1, 3, 0), "stat", (4, 0, 0), "sword"),
+            EventIR(4, (1, 4, 0), "monster", (50, 20, 5, 0, False, False, 1), "boss"),
+        ]
+        tower = SimpleNamespace(events=evs)
+        analysis = SimpleNamespace(boss_index=4, scale_mask=(1 << 2))
+        chain = [
+            SimpleNamespace(event=None, state=SimpleNamespace(hp=100, done=0)),
+            SimpleNamespace(event=0, state=SimpleNamespace(hp=90, done=1)),
+            SimpleNamespace(event=1, state=SimpleNamespace(hp=190, done=3)),
+            SimpleNamespace(event=2, state=SimpleNamespace(hp=380, done=7)),
+            SimpleNamespace(event=3, state=SimpleNamespace(hp=380, done=15)),
+            SimpleNamespace(event=4, state=SimpleNamespace(hp=300, done=31)),
+        ]
+        wins = s2_lns_window_specs(chain, tower, analysis, win_size=6, stride=2)
+        self.assertTrue(len(wins) >= 1)
+        # First window must bracket the scale event at index 3
+        self.assertTrue(wins[0][0] < 3 <= wins[0][1])
 
 
 if __name__ == "__main__":

@@ -25,7 +25,10 @@ from .s2_accel import (
     make_s2_graph_kernel,
     normalize_snipe_pos,
     s2_bucket_mask,
+    s2_dual_beam_params,
     s2_hp_scale_factors,
+    s2_lns_window_specs,
+    s2_merge_diverse_anchors,
     s2_plain_state_key,
     s2_prescale_hatred_mult,
     s2_prescale_hp_terms,
@@ -8724,15 +8727,34 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
         cur = Node(nxt, cur, ev)
 
     end_target = chain[-1].state
-    if cur.state.done != end_target.done or cur.state.hp <= end_target.hp:
+    if cur.state.done != end_target.done:
+        return None
+    s2_sp = bool(getattr(analysis, "uses_s2_spatial", False))
+    if s2_sp and getattr(tower, "uses_hatred_state", False):
+        cur_hat = getattr(cur.state, "hatred", 0)
+        tgt_hat = getattr(end_target, "hatred", 0)
+        better_pareto = (
+            (cur.state.hp > end_target.hp and cur_hat <= tgt_hat)
+            or (cur.state.hp >= end_target.hp and cur_hat < tgt_hat)
+            or (cur.state.hp - end_target.hp > max(0, cur_hat - tgt_hat) * 4)
+        )
+        if not better_pareto:
+            return None
+    elif cur.state.hp <= end_target.hp:
         return None
     if cur.state.at != end_target.at:
         if end_target.at == tower.exit_at:
             return None
-        _, cur_comp = analysis.neighborhood(cur.state.done, cur.state.at)
-        _, tgt_comp = analysis.neighborhood(end_target.done, end_target.at)
-        if cur_comp != tgt_comp:
-            return None
+        if s2_sp and (getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None)):
+            cur_z = analysis.zero_hazard_reach(cur.state.done, cur.state.at, getattr(cur.state, "snipe_pos", ()))[0]
+            tgt_z = analysis.zero_hazard_reach(end_target.done, end_target.at, getattr(end_target, "snipe_pos", ()))[0]
+            if cur_z != tgt_z:
+                return None
+        else:
+            _, cur_comp = analysis.neighborhood(cur.state.done, cur.state.at)
+            _, tgt_comp = analysis.neighborhood(end_target.done, end_target.at)
+            if cur_comp != tgt_comp:
+                return None
     return cur
 
 
@@ -8745,43 +8767,51 @@ def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros
         if priority_fn is not None
         else DynamicHeuristic(analysis, gamma=1.4, key_scale=1.5, dyn_sort=True)
     )
-    window_configs = ((14, 5), (22, 7), (30, 10))
+    s2_sp = bool(getattr(analysis, "uses_s2_spatial", False))
+    s2_dyn = bool(s2_sp and getattr(tower, "uses_dynamic_walk", False))
+    s2_hat = bool(s2_sp and getattr(tower, "uses_hatred_state", False))
+    eff_width = min(width, 20) if s2_dyn else width
+    window_configs = ((12, 5), (18, 7)) if s2_dyn else ((14, 5), (22, 7), (30, 10))
 
     while perf_counter() < deadline:
         improved_pass = False
         for win_size, stride in window_configs:
             chain = _chain_nodes(best)
-            work_indices = [
-                k for k in range(1, len(chain))
-                if chain[k].event != analysis.boss_index
-                and (
-                    chain[k].state.hp < chain[k - 1].state.hp
-                    or (isinstance(chain[k].event, int) and tower.events[chain[k].event].kind == "door")
-                    or (
-                        isinstance(chain[k].event, tuple)
-                        and chain[k].event[0] in ("bomb", "battle_choice", "use_wand", "use_tool")
+            if s2_sp and getattr(analysis, "scale_mask", 0):
+                win_pairs = s2_lns_window_specs(chain, tower, analysis, win_size=win_size, stride=stride)
+            else:
+                work_indices = [
+                    k for k in range(1, len(chain))
+                    if chain[k].event != analysis.boss_index
+                    and (
+                        chain[k].state.hp < chain[k - 1].state.hp
+                        or (isinstance(chain[k].event, int) and tower.events[chain[k].event].kind == "door")
+                        or (
+                            isinstance(chain[k].event, tuple)
+                            and chain[k].event[0] in ("bomb", "battle_choice", "use_wand", "use_tool")
+                        )
                     )
-                )
-            ]
-            if len(work_indices) <= 2:
-                continue
+                ]
+                if len(work_indices) <= 2:
+                    continue
+                end_limit = len(chain) - (1 if chain[-1].event == analysis.boss_index else 0)
+                win_pairs = []
+                for start_w in range(0, len(work_indices), stride):
+                    end_w = min(start_w + win_size - 1, len(work_indices) - 1)
+                    if end_w - start_w < 3:
+                        continue
+                    i = work_indices[start_w] - 1
+                    j = (
+                        work_indices[end_w + 1] - 1
+                        if end_w + 1 < len(work_indices)
+                        else end_limit - 1
+                    )
+                    if j > i + 1:
+                        win_pairs.append((i, j))
 
-            end_limit = len(chain) - (1 if chain[-1].event == analysis.boss_index else 0)
-            for start_w in range(0, len(work_indices), stride):
+            for i, j in win_pairs:
                 if perf_counter() >= deadline:
                     break
-                end_w = min(start_w + win_size - 1, len(work_indices) - 1)
-                if end_w - start_w < 3:
-                    continue
-                i = work_indices[start_w] - 1
-                j = (
-                    work_indices[end_w + 1] - 1
-                    if end_w + 1 < len(work_indices)
-                    else end_limit - 1
-                )
-                if j <= i + 1:
-                    continue
-
                 window_mask = chain[j].state.done & ~chain[i].state.done
                 if not window_mask:
                     continue
@@ -8789,15 +8819,16 @@ def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros
                 window_doors = {
                     d for d in analysis.door_indices if window_mask & (1 << d)
                 }
+                win_deadline = min(deadline, perf_counter() + 0.45) if s2_dyn else deadline
 
                 new_end, _, _ = bucketed_beam_search(
                     tower,
                     analysis,
-                    width,
+                    eff_width,
                     window_doors,
                     priority,
                     start_node=Node(chain[i].state),
-                    deadline=deadline,
+                    deadline=win_deadline,
                     allowed_event_mask=window_mask,
                     target_done=chain[j].state.done,
                     target_comp=target_comp,
@@ -8811,16 +8842,28 @@ def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros
                     if w_heal > 0
                     else 0.0
                 )
-                if new_end is not None and (
-                    new_end.state.hp + getattr(new_end.state, "wands", 0) * w_unit
-                    > chain[j].state.hp + getattr(chain[j].state, "wands", 0) * w_unit
-                ):
-                    spliced = _splice_window(tower, analysis, chain, i, j, new_end)
-                    if spliced is not None and spliced.state.hp > best.state.hp:
-                        best = spliced
-                        chain = _chain_nodes(best)
-                        improved_pass = True
-                        break
+                if new_end is not None:
+                    new_score = new_end.state.hp + getattr(new_end.state, "wands", 0) * w_unit
+                    old_score = chain[j].state.hp + getattr(chain[j].state, "wands", 0) * w_unit
+                    hat_better = (
+                        s2_hat
+                        and new_score >= old_score
+                        and getattr(new_end.state, "hatred", 0) < getattr(chain[j].state, "hatred", 0)
+                    )
+                    if new_score > old_score or hat_better:
+                        spliced = _splice_window(tower, analysis, chain, i, j, new_end)
+                        if spliced is not None and (
+                            spliced.state.hp > best.state.hp
+                            or (
+                                s2_hat
+                                and spliced.state.hp >= best.state.hp
+                                and getattr(spliced.state, "hatred", 0) < getattr(best.state, "hatred", 0)
+                            )
+                        ):
+                            best = spliced
+                            chain = _chain_nodes(best)
+                            improved_pass = True
+                            break
             if improved_pass or perf_counter() >= deadline:
                 break
         if not improved_pass:
@@ -9248,73 +9291,133 @@ def _scale_deferral_search(
         if (s2_sp and getattr(tower, "uses_dynamic_walk", False))
         else (0.0 if s2_sp else 300.0)
     )
-    sol1, pre_cp, exp1 = bucketed_beam_search(
-        tower, analysis, run_w, all_doors, heur,
-        deadline=min(deadline, perf_counter() + rem * p1_share),
-        allowed_event_mask=pre_mask, enable_macros=enable_macros,
-        allow_hp_buys=eff_allow_hp, goal_progress_bonus=p1_goal_bonus,
-        diagnostics=diagnostics,
-        macro_cap_frac=macro_cap_frac, diversity_mode=diversity_mode,
-        score_mode=score_mode, anchor_pool_out=anchor_pool,
+    use_s2_dual = bool(
+        s2_sp
+        and getattr(tower, "uses_dynamic_walk", False)
+        and hp_sc_prod > 1.0
+        and score_mode != "max_ad"
+        and not analysis.has_shops
+        and rem >= 5.0
     )
-    if sol1 is not None:
-        return sol1, pre_cp, exp1
-    extra_starts = None
-    if anchor_pool:
-        pool_vals = list(anchor_pool.values())
-        has_mk_vals = [it for it in pool_vals if it[0] >= 1e9]
-        elig_vals = has_mk_vals if has_mk_vals else pool_vals
-        if s2_sp and not analysis.is_full_clear and analysis.gem_mask:
-            max_g_prog = max((c.state.done & analysis.gem_mask).bit_count() for _, c in elig_vals)
-            min_g_prog = max(0, max_g_prog - 6)
-            elig_vals = [
-                (sc_a, c)
-                for sc_a, c in elig_vals
-                if (c.state.done & analysis.gem_mask).bit_count() >= min_g_prog
-            ]
-        else:
-            prog_m_anc = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
-            max_anc_prog = max((c.state.done & prog_m_anc).bit_count() for _, c in elig_vals)
-            min_anc_prog = max(0, max_anc_prog - (18 if has_mk_vals else 12))
-            elig_vals = [
-                (sc_a, c)
-                for sc_a, c in elig_vals
-                if (c.state.done & prog_m_anc).bit_count() >= min_anc_prog
-            ]
-        if hp_sc_prod > 1.0 and hasattr(analysis, "unlocked_potions"):
-            base_hp_w = (hp_sc_prod ** 0.50) if s2_sp else 1.0
-            extra_hp_w = max(0.0, hp_sc_prod * 0.65 - base_hp_w)
-            ranked_anchors = sorted(
-                (
-                    (
-                        sc_a + extra_hp_w * (
-                            cand_a.state.hp
-                            + analysis.unlocked_potions(cand_a.state.done, cand_a.state.at)
-                        ),
-                        cand_a,
-                    )
-                    for sc_a, cand_a in elig_vals
-                ),
-                key=lambda x: x[0],
-                reverse=True,
+    p1_total = rem * p1_share
+    if use_s2_dual:
+        arm_w = max(8, min(run_w, int(round(run_w * min(1.0, p1_total / 16.0)))))
+        p1_a_deadline = min(deadline, perf_counter() + p1_total * 0.55)
+        sol1, pre_cp, exp1 = bucketed_beam_search(
+            tower, analysis, arm_w, all_doors, heur,
+            deadline=p1_a_deadline,
+            allowed_event_mask=pre_mask, enable_macros=enable_macros,
+            allow_hp_buys=eff_allow_hp, goal_progress_bonus=p1_goal_bonus,
+            diagnostics=diagnostics,
+            macro_cap_frac=macro_cap_frac, diversity_mode=diversity_mode,
+            score_mode=score_mode, anchor_pool_out=anchor_pool,
+        )
+        if sol1 is not None:
+            return sol1, pre_cp, exp1
+        key_scarce = (
+            not getattr(analysis, "is_full_clear", True)
+            and getattr(analysis, "door_indices", None) is not None
+            and hasattr(analysis, "rem_keys")
+            and len(analysis.door_indices)
+            > sum(tower.initial.keys)
+            + sum(analysis.rem_keys(0, c) for c in range(len(tower.initial.keys)))
+        )
+        _, arm_b_spec = s2_dual_beam_params(
+            hp_sc_prod, key_scarce=key_scarce, uses_dynamic_walk=True
+        )
+        heur_b = _smooth_stat_priority(analysis, **arm_b_spec)
+        anchor_pool_b = {}
+        p1_b_deadline = min(deadline, perf_counter() + p1_total * 0.45)
+        if p1_b_deadline - perf_counter() >= 0.8:
+            sol1b, pre_cp_b, exp1b = bucketed_beam_search(
+                tower, analysis, arm_w, all_doors, heur_b,
+                deadline=p1_b_deadline,
+                allowed_event_mask=pre_mask, enable_macros=enable_macros,
+                allow_hp_buys=eff_allow_hp, goal_progress_bonus=p1_goal_bonus,
+                diagnostics=diagnostics,
+                macro_cap_frac=macro_cap_frac, diversity_mode=diversity_mode,
+                score_mode=score_mode, anchor_pool_out=anchor_pool_b,
             )
-        else:
-            ranked_anchors = sorted(elig_vals, key=lambda x: x[0], reverse=True)
-        picked = []
-        seen_done = set()
-        for _, cand_a in ranked_anchors:
-            if cand_a.state.done in seen_done:
-                continue
-            seen_done.add(cand_a.state.done)
-            picked.append(cand_a)
-            if len(picked) >= 6:
-                break
-        if pre_cp is not None and pre_cp.state.done not in seen_done and not has_mk_vals:
-            picked.insert(0, pre_cp)
-            picked = picked[:6]
+            exp1 += exp1b
+            if sol1b is not None:
+                return sol1b, pre_cp_b, exp1
+            if pre_cp is None or (pre_cp_b is not None and pre_cp_b.state.hp > pre_cp.state.hp):
+                pre_cp = pre_cp_b
+        extra_starts = None
+        picked = s2_merge_diverse_anchors(
+            (anchor_pool, anchor_pool_b), analysis, hp_scale_prod=hp_sc_prod, limit=8
+        )
         if picked:
             pre_cp = picked[0]
             extra_starts = picked[1:]
+    else:
+        sol1, pre_cp, exp1 = bucketed_beam_search(
+            tower, analysis, run_w, all_doors, heur,
+            deadline=min(deadline, perf_counter() + p1_total),
+            allowed_event_mask=pre_mask, enable_macros=enable_macros,
+            allow_hp_buys=eff_allow_hp, goal_progress_bonus=p1_goal_bonus,
+            diagnostics=diagnostics,
+            macro_cap_frac=macro_cap_frac, diversity_mode=diversity_mode,
+            score_mode=score_mode, anchor_pool_out=anchor_pool,
+        )
+        if sol1 is not None:
+            return sol1, pre_cp, exp1
+        extra_starts = None
+        if anchor_pool:
+            pool_vals = list(anchor_pool.values())
+            has_mk_vals = [it for it in pool_vals if it[0] >= 1e9]
+            elig_vals = has_mk_vals if has_mk_vals else pool_vals
+            if s2_sp and not analysis.is_full_clear and analysis.gem_mask:
+                max_g_prog = max((c.state.done & analysis.gem_mask).bit_count() for _, c in elig_vals)
+                min_g_prog = max(0, max_g_prog - 6)
+                elig_vals = [
+                    (sc_a, c)
+                    for sc_a, c in elig_vals
+                    if (c.state.done & analysis.gem_mask).bit_count() >= min_g_prog
+                ]
+            else:
+                prog_m_anc = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)
+                max_anc_prog = max((c.state.done & prog_m_anc).bit_count() for _, c in elig_vals)
+                min_anc_prog = max(0, max_anc_prog - (18 if has_mk_vals else 12))
+                elig_vals = [
+                    (sc_a, c)
+                    for sc_a, c in elig_vals
+                    if (c.state.done & prog_m_anc).bit_count() >= min_anc_prog
+                ]
+            if hp_sc_prod > 1.0 and hasattr(analysis, "unlocked_potions"):
+                base_hp_w = (hp_sc_prod ** 0.50) if s2_sp else 1.0
+                extra_hp_w = max(0.0, hp_sc_prod * 0.65 - base_hp_w)
+                ranked_anchors = sorted(
+                    (
+                        (
+                            sc_a + extra_hp_w * (
+                                cand_a.state.hp
+                                + analysis.unlocked_potions(cand_a.state.done, cand_a.state.at)
+                            ),
+                            cand_a,
+                        )
+                        for sc_a, cand_a in elig_vals
+                    ),
+                    key=lambda x: x[0],
+                    reverse=True,
+                )
+            else:
+                ranked_anchors = sorted(elig_vals, key=lambda x: x[0], reverse=True)
+            picked = []
+            seen_done = set()
+            for _, cand_a in ranked_anchors:
+                if cand_a.state.done in seen_done:
+                    continue
+                seen_done.add(cand_a.state.done)
+                picked.append(cand_a)
+                if len(picked) >= 6:
+                    break
+            if pre_cp is not None and pre_cp.state.done not in seen_done and not has_mk_vals:
+                picked.insert(0, pre_cp)
+                picked = picked[:6]
+            if picked:
+                pre_cp = picked[0]
+                extra_starts = picked[1:]
     if pre_cp is None or perf_counter() >= deadline:
         return None, pre_cp, exp1
     p2_goal_bonus = (
@@ -9325,18 +9428,23 @@ def _scale_deferral_search(
     p2_heur = (
         _smooth_stat_priority(
             analysis,
-            atk_mult=0.65,
-            def_mult=0.70,
-            ward_mult=0.45,
-            key_weight=0.45,
+            atk_mult=0.58 if use_s2_dual else 0.65,
+            def_mult=0.62 if use_s2_dual else 0.70,
+            ward_mult=0.40 if use_s2_dual else 0.45,
+            key_weight=0.38 if use_s2_dual else 0.45,
             scale_phase=True,
-            prescale_gamma=(0.50 if hp_sc_prod > 1.0 else 0.0),
+            prescale_gamma=(0.60 if use_s2_dual else 0.50) if hp_sc_prod > 1.0 else 0.0,
         )
         if (s2_sp and score_mode != "max_ad" and not analysis.has_shops and not _ad_scale_mask(tower, analysis))
         else heur
     )
+    p2_w = (
+        max(10, min(run_w, int(round(run_w * min(1.0, max(0.0, deadline - perf_counter()) / 6.0)))))
+        if use_s2_dual
+        else run_w
+    )
     sol2, near2, exp2 = bucketed_beam_search(
-        tower, analysis, run_w, all_doors, p2_heur,
+        tower, analysis, p2_w, all_doors, p2_heur,
         start_node=pre_cp, start_nodes=extra_starts, deadline=deadline,
         enable_macros=enable_macros, allow_hp_buys=eff_allow_hp,
         goal_progress_bonus=p2_goal_bonus, diagnostics=diagnostics,
@@ -9786,17 +9894,26 @@ def solve_tower(
         and deadline - perf_counter() >= 0.5
     ):
         sd_start = perf_counter()
-        sd_budget = min(
-            seconds * (
-                0.72
-                if (getattr(analysis, "uses_s2_spatial", False) and not analysis.has_shops)
-                else (
-                    0.34
-                    if (analysis.total_work > 360 and getattr(analysis, "boss_final_loss", 0) > 0)
-                    else (0.42 if analysis.total_work > 360 else (0.64 if analysis.has_shops else 0.50))
-                )
-            ),
-            12.5,
+        s2_dyn_sd = bool(
+            getattr(analysis, "uses_s2_spatial", False)
+            and getattr(tower, "uses_dynamic_walk", False)
+            and not analysis.has_shops
+        )
+        sd_budget = (
+            seconds * 0.74
+            if s2_dyn_sd
+            else min(
+                seconds * (
+                    0.72
+                    if (getattr(analysis, "uses_s2_spatial", False) and not analysis.has_shops)
+                    else (
+                        0.34
+                        if (analysis.total_work > 360 and getattr(analysis, "boss_final_loss", 0) > 0)
+                        else (0.42 if analysis.total_work > 360 else (0.64 if analysis.has_shops else 0.50))
+                    )
+                ),
+                12.5,
+            )
         )
         sd_w = min(width, 280) if (analysis.total_work > 360 and width >= 280) else min(width, 200)
         sd_diag = new_diagnostics()
@@ -10631,6 +10748,50 @@ def solve_tower(
                 )
         log_run({
             "run": "lns_near",
+            "seconds": round(perf_counter() - lns_start, 2),
+            "before_hp": before_hp,
+            "after_near_hp": improved_near.state.hp,
+            "exit_hp": best.state.hp if best is not None else None,
+        }, run_diagnostics)
+    elif (
+        not analysis.has_shops
+        and best is None
+        and best_near is not None
+        and getattr(analysis, "uses_s2_spatial", False)
+        and analysis.scale_mask
+        and deadline - perf_counter() >= 0.4
+    ):
+        lns_start = perf_counter()
+        before_hp = best_near.state.hp
+        run_diagnostics = new_diagnostics()
+        improved_near = lns_optimize(
+            tower,
+            analysis,
+            best_near,
+            deadline,
+            width=min(width, 16),
+            enable_macros=enable_macros,
+            diagnostics=run_diagnostics,
+            priority_fn=best_near_heur,
+        )
+        improved_flag = improved_near is not best_near
+        best_near = improved_near
+        if improved_flag and deadline - perf_counter() >= 0.15:
+            exit_try, _, _ = bucketed_beam_search(
+                tower,
+                analysis,
+                min(width, 16),
+                all_doors,
+                _hp_only_priority,
+                start_node=improved_near,
+                deadline=deadline,
+                enable_macros=False,
+                diagnostics=run_diagnostics,
+            )
+            if exit_try is not None:
+                best = exit_try
+        log_run({
+            "run": "lns_s2_scale_near",
             "seconds": round(perf_counter() - lns_start, 2),
             "before_hp": before_hp,
             "after_near_hp": improved_near.state.hp,
