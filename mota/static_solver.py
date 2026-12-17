@@ -22,10 +22,12 @@ from .rust_core import HAS_RUST_CORE, RustTowerBridge, tower_fits_rust_int_bound
 from .s2_accel import (
     flatten_s2_plain_bucket,
     insert_s2_plain_bucket,
+    make_s2_graph_kernel,
     normalize_snipe_pos,
     s2_bucket_mask,
     s2_plain_state_key,
     s2_scale_deferral_width,
+    s2_should_prune_loss_potion,
 )
 
 
@@ -911,12 +913,16 @@ class TowerAnalysis:
                         (1 << pg, tuple((1 << i1) | (1 << i2) for i1, i2 in p_pairs))
                     )
             self._pincer_group_checks = tuple(pincer_checks)
+            self._s2_graph_kernel = make_s2_graph_kernel(
+                self._edges, self._g_contacts, len(tower.events)
+            )
         else:
             self._door_block_all, self._door_block_tables = 0, ()
             self._dm_block_all, self._dm_block_tables = 0, ()
             self._rev_edges = ()
             self._group_hp_event_mask = ()
             self._pincer_group_checks = ()
+            self._s2_graph_kernel = None
         if not sym:
             # Directed steps share full fill cached by (done_mask, start_group).
             self._cached_directed_reach = lru_cache(maxsize=16384)(self.init_reach)
@@ -1220,6 +1226,9 @@ class TowerAnalysis:
         return zmask
 
     def _fill_from_blocked(self, blocked, start_grp):
+        kern = self._s2_graph_kernel
+        if kern is not None:
+            return kern.fill(blocked, start_grp)
         edges = self._edges
         g_contacts = self._g_contacts
         visited = 0
@@ -1242,7 +1251,9 @@ class TowerAnalysis:
             if uses_sn:
                 if not snipe_pos:
                     snipe_pos = getattr(self.tower, "init_snipe_pos", ())
-                snipe_pos = normalize_snipe_pos(done, snipe_pos, self.tower.snipe_indices)
+                snipe_pos = normalize_snipe_pos(
+                    done, snipe_pos, self.tower.snipe_indices, self.tower.snipe_mask
+                )
             irc = self._init_reach_cache
             ikey = (done, start_grp, snipe_pos) if uses_sn else (done, start_grp)
             cached = irc.get(ikey)
@@ -1302,7 +1313,9 @@ class TowerAnalysis:
             init_sp = self.tower.init_snipe_pos
             if not snipe_pos:
                 snipe_pos = init_sp
-            snipe_pos = normalize_snipe_pos(done, snipe_pos, self.tower.snipe_indices)
+            snipe_pos = normalize_snipe_pos(
+                done, snipe_pos, self.tower.snipe_indices, self.tower.snipe_mask
+            )
             zkey = (done, start_grp, snipe_pos)
         else:
             zkey = (done, start_grp)
@@ -5982,6 +5995,19 @@ def _expand_node_s2(
             elif avail_leaf_hp & ebit:
                 continue
         e = events[idx]
+        if uses_dyn_walk and s2_should_prune_loss_potion(
+            tower,
+            analysis,
+            e,
+            idx,
+            ebit,
+            walk_loss,
+            arr_snipe,
+            getattr(s, "snipe_pos", ()),
+            _potion_unlocks,
+            origin,
+        ):
+            continue
         if e.at == boss_at:
             if (s.done & required) == required:
                 b_node, b_vis, b_rc, b_blk = node, vis, raw_contacts, blocked

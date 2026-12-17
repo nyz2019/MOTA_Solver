@@ -6,6 +6,7 @@ import heapq
 
 from .fast_kernel import HAS_C_KERNEL, battle_loss_fast
 from .lightq_sample import DIRECTIONS, Node, State
+from .s2_accel import s2_fast_state_contacts
 
 
 class UnsupportedTowerError(ValueError):
@@ -885,6 +886,10 @@ class StaticTowerIR:
 
     def state_contacts(self, state, *, need_moves=False, max_pops=60, max_pushes=2):
         """Max-surviving-HP walk search under dynamic pincer & snipe state."""
+        if not need_moves and getattr(self, "uses_s2_spatial", False):
+            return s2_fast_state_contacts(
+                self, state, max_pops=max_pops, max_pushes=max_pushes
+            )
         done = state.done
         snipe0 = getattr(state, "snipe_pos", ()) if self.uses_snipe_state else ()
         hp0 = state.hp

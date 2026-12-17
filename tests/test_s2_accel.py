@@ -3,12 +3,15 @@ from types import SimpleNamespace
 import unittest
 
 from mota.s2_accel import (
+    HAS_S2_C_KERNEL,
     flatten_s2_plain_bucket,
     insert_s2_plain_bucket,
+    make_s2_graph_kernel,
     normalize_snipe_pos,
     s2_bucket_mask,
     s2_plain_state_key,
     s2_scale_deferral_width,
+    s2_should_prune_loss_potion,
 )
 
 
@@ -105,8 +108,78 @@ class TestS2Accel(unittest.TestCase):
         self.assertEqual(k1, k2)
 
     def test_scale_deferral_width(self):
-        self.assertEqual(s2_scale_deferral_width(SimpleNamespace(uses_dynamic_walk=True), 200), 10)
+        expected = 12 if HAS_S2_C_KERNEL else 10
+        self.assertEqual(s2_scale_deferral_width(SimpleNamespace(uses_dynamic_walk=True), 200), expected)
         self.assertEqual(s2_scale_deferral_width(SimpleNamespace(uses_dynamic_walk=False), 200), 120)
+
+    def test_normalize_snipe_pos_fast_mask_path(self):
+        snipe_indices = (5, 8, 12)
+        snipe_mask = (1 << 5) | (1 << 8) | (1 << 12)
+        pos = ((5, 1, 2), (5, 3, 4), (5, 5, 6))
+        self.assertIs(normalize_snipe_pos(1 << 2, pos, snipe_indices, snipe_mask), pos)
+        self.assertEqual(
+            normalize_snipe_pos(1 << 12, pos, snipe_indices, snipe_mask),
+            ((5, 1, 2), (5, 3, 4), None),
+        )
+
+    def test_s2_graph_kernel_fill_and_fill_only_parity(self):
+        # 130-group graph spanning >2 uint64 words to exercise multi-word bitmask BFS
+        n = 130
+        edges = [0] * n
+        g_contacts = [0] * n
+        for i in range(n - 1):
+            edges[i] |= 1 << (i + 1)
+            edges[i + 1] |= 1 << i
+            g_contacts[i] = 1 << (i * 2)
+        g_contacts[n - 1] = 1 << (n * 2 - 1)
+        kern = make_s2_graph_kernel(tuple(edges), tuple(g_contacts), n * 2 + 4)
+        if kern is None:
+            self.skipTest("Optional C99 _s2_kernel not compiled")
+        blocked = (1 << 10) | (1 << 75)
+        v_c, rc_c = kern.fill(blocked, 0)
+        v_only = kern.fill_only(blocked, 0)
+        # Pure Python reference BFS
+        vis = 0
+        rc = 0
+        fr = 1 << 0
+        while fr:
+            b = fr & -fr
+            fr ^= b
+            vis |= b
+            g = b.bit_length() - 1
+            fr |= edges[g] & ~(blocked | vis)
+            rc |= g_contacts[g]
+        self.assertEqual(v_c, vis)
+        self.assertEqual(rc_c, rc)
+        self.assertEqual(v_only, vis)
+
+    def test_should_prune_loss_potion(self):
+        tower = SimpleNamespace(required=0)
+        analysis = SimpleNamespace(prereq_sources=0, dest_event_mask=0)
+        ev_hp = SimpleNamespace(kind="hp", value=200)
+        ev_stat = SimpleNamespace(kind="stat", value=(2, 1))
+        no_unlock = lambda idx, ebit, orig, wl, sn: False
+        does_unlock = lambda idx, ebit, orig, wl, sn: True
+        # Pure HP-losing, non-unlocking, no snipe move -> pruned
+        self.assertTrue(
+            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 250, (), (), no_unlock, (1, 0, 0))
+        )
+        # Net HP positive -> kept
+        self.assertFalse(
+            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 150, (), (), no_unlock, (1, 0, 0))
+        )
+        # Unlocks new region -> kept
+        self.assertFalse(
+            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 250, (), (), does_unlock, (1, 0, 0))
+        )
+        # Moves a snipe monster -> kept
+        self.assertFalse(
+            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 250, ((5, 1, 2),), ((5, 1, 1),), no_unlock, (1, 0, 0))
+        )
+        # Non-hp event -> kept
+        self.assertFalse(
+            s2_should_prune_loss_potion(tower, analysis, ev_stat, 3, 1 << 3, 250, (), (), no_unlock, (1, 0, 0))
+        )
 
 
 if __name__ == "__main__":
