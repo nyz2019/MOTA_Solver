@@ -19,6 +19,14 @@ from .lightq_sample import DATA, Node, verify_records
 from .paths import REPLAY_DIR
 from .rgss import load, string
 from .rust_core import HAS_RUST_CORE, RustTowerBridge, tower_fits_rust_int_bounds
+from .s2_accel import (
+    flatten_s2_plain_bucket,
+    insert_s2_plain_bucket,
+    normalize_snipe_pos,
+    s2_bucket_mask,
+    s2_plain_state_key,
+    s2_scale_deferral_width,
+)
 
 
 def _tower_battle_loss(tower, enemy, attack, defense, ward, hero_hp=0, hatred=0):
@@ -1231,8 +1239,10 @@ class TowerAnalysis:
         start_grp = self._parts[start]
         if self.uses_s2_spatial:
             uses_sn = bool(getattr(self.tower, "uses_snipe_state", False))
-            if uses_sn and not snipe_pos:
-                snipe_pos = getattr(self.tower, "init_snipe_pos", ())
+            if uses_sn:
+                if not snipe_pos:
+                    snipe_pos = getattr(self.tower, "init_snipe_pos", ())
+                snipe_pos = normalize_snipe_pos(done, snipe_pos, self.tower.snipe_indices)
             irc = self._init_reach_cache
             ikey = (done, start_grp, snipe_pos) if uses_sn else (done, start_grp)
             cached = irc.get(ikey)
@@ -1246,14 +1256,8 @@ class TowerAnalysis:
                 for slot, s_p in enumerate(snipe_pos):
                     if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
                         blocked |= 1 << self._parts[s_p]
-                visited, _ = self._reach_by_blocked(blocked, start_grp)
-                raw_contacts = 0
-                ns_mask = ~self.tower.snipe_mask
-                tmp = visited
-                while tmp:
-                    b = tmp & -tmp
-                    tmp ^= b
-                    raw_contacts |= self._g_contacts[b.bit_length() - 1] & ns_mask
+                visited, base_rc = self._reach_by_blocked(blocked, start_grp)
+                raw_contacts = base_rc & ~self.tower.snipe_mask
                 if visited & self.tower.snipe_floor_group_mask:
                     for slot, s_p in enumerate(snipe_pos):
                         s_idx = self.tower.snipe_indices[slot]
@@ -1298,6 +1302,7 @@ class TowerAnalysis:
             init_sp = self.tower.init_snipe_pos
             if not snipe_pos:
                 snipe_pos = init_sp
+            snipe_pos = normalize_snipe_pos(done, snipe_pos, self.tower.snipe_indices)
             zkey = (done, start_grp, snipe_pos)
         else:
             zkey = (done, start_grp)
@@ -1314,14 +1319,8 @@ class TowerAnalysis:
                 if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
                     blocked |= 1 << self._parts[s_p]
             blocked |= self.tower.active_hazard_group_mask(done, snipe_pos)
-            visited, _ = self._reach_by_blocked(blocked, start_grp)
-            raw_contacts = 0
-            ns_mask = ~self.tower.snipe_mask
-            tmp = visited
-            while tmp:
-                b = tmp & -tmp
-                tmp ^= b
-                raw_contacts |= self._g_contacts[b.bit_length() - 1] & ns_mask
+            visited, base_rc = self._reach_by_blocked(blocked, start_grp)
+            raw_contacts = base_rc & ~self.tower.snipe_mask
             if visited & self.tower.snipe_floor_group_mask:
                 for slot, s_p in enumerate(snipe_pos):
                     s_idx = self.tower.snipe_indices[slot]
@@ -7780,23 +7779,9 @@ def bucketed_beam_search(
 
     work_mask = analysis.work_mask
     has_hazards = bool(getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None))
-    bucket_mask = (
-        (
-            work_mask
-            | getattr(analysis, "gem_mask", 0)
-            | getattr(analysis, "key_mask", 0)
-            | getattr(analysis, "item_mask", 0)
-            | getattr(analysis, "scale_mask", 0)
-            | getattr(analysis, "toll_mask", 0)
-            | getattr(analysis, "paid_trade_mask", 0)
-        )
-        if (
-            s2_spatial
-            and has_hazards
-            and (getattr(tower, "uses_dynamic_walk", False) or getattr(analysis, "has_hp_punish", False))
-        )
-        else work_mask
-    )
+    bucket_mask = s2_bucket_mask(tower, analysis, work_mask) if s2_spatial else work_mask
+    use_s2_hatred_pareto = bool(s2_spatial and not use_currency_pareto and getattr(tower, "uses_hatred_state", False))
+    use_s2_plain_dom = bool(use_s2_hatred_pareto or (s2_spatial and getattr(tower, "uses_snipe_state", False)))
     gem_prog = analysis.gem_mask & ~(analysis.ward_gem_mask if getattr(analysis, "high_purge_mask", 0) else 0)
     prog_mask = tower.required if getattr(analysis, "is_full_clear", True) else (work_mask | gem_prog)
     uses_rich_plain_key = bool(
@@ -7808,6 +7793,15 @@ def bucketed_beam_search(
     )
 
     def _plain_state_key(st, vis_val):
+        if use_s2_plain_dom:
+            return s2_plain_state_key(
+                tower,
+                analysis,
+                st,
+                vis_val,
+                has_hazards=has_hazards,
+                uses_rich_plain_key=uses_rich_plain_key,
+            )
         pos_k = (
             analysis.zero_hazard_reach(st.done, st.at, getattr(st, "snipe_pos", ()))[0]
             if has_hazards
@@ -7868,9 +7862,12 @@ def bucketed_beam_search(
             dest_sb[rk] = _retain_currency_pareto(dest_sb.get(rk, ()), s_entry, has_xp_shops, has_lp_shops)
         else:
             pk = _plain_state_key(s_node.state, s_vis)
-            old_s = dest_sb.get(pk)
-            if old_s is None or old_s[0].state.hp < s_node.state.hp:
-                dest_sb[pk] = s_entry
+            if use_s2_hatred_pareto:
+                insert_s2_plain_bucket(dest_sb, pk, s_entry, use_hatred_pareto=True)
+            else:
+                old_s = dest_sb.get(pk)
+                if old_s is None or old_s[0].state.hp < s_node.state.hp:
+                    dest_sb[pk] = s_entry
     b0 = min_b0 if min_b0 is not None else 0
 
     best = None
@@ -7927,14 +7924,19 @@ def bucketed_beam_search(
                 if diagnostics is not None:
                     diagnostics.shop_beam_ns += perf_counter_ns() - shop_start
         else:
+            plain_entries = (
+                flatten_s2_plain_bucket(bucket, use_hatred_pareto=True)
+                if use_s2_hatred_pareto
+                else list(bucket.values())
+            )
             if macro_fn is not None:
                 beam = _select_beam(
-                    list(bucket.values()), width, sig_mask, priority_fn, sig_fn=sig_fn,
+                    plain_entries, width, sig_mask, priority_fn, sig_fn=sig_fn,
                     macro_fn=macro_fn, macro_cap_frac=macro_cap_frac,
                 )
             else:
-                beam = _select_beam(list(bucket.values()), width, sig_mask, priority_fn, sig_fn=sig_fn)
-            dropped = len(bucket) - len(beam)
+                beam = _select_beam(plain_entries, width, sig_mask, priority_fn, sig_fn=sig_fn)
+            dropped = len(plain_entries) - len(beam)
             if diagnostics is not None and dropped:
                 diagnostics.beam_truncated_count += 1
                 diagnostics.beam_dropped += dropped
@@ -8060,11 +8062,18 @@ def bucketed_beam_search(
                         diagnostics.currency_pareto_dropped += 1 + len(prior) - len(kept)
                 else:
                     k = _plain_state_key(new, cand_vis)
-                    old = dest_bucket.get(k)
-                    if old is None or old[0].state.hp < new.hp:
-                        dest_bucket[k] = cand_entry
-                    if diagnostics is not None and old is not None:
-                        diagnostics.dominated_pruned += 1
+                    if use_s2_hatred_pareto:
+                        dom_drop = insert_s2_plain_bucket(
+                            dest_bucket, k, cand_entry, use_hatred_pareto=True
+                        )
+                        if diagnostics is not None and dom_drop:
+                            diagnostics.dominated_pruned += dom_drop
+                    else:
+                        old = dest_bucket.get(k)
+                        if old is None or old[0].state.hp < new.hp:
+                            dest_bucket[k] = cand_entry
+                        if diagnostics is not None and old is not None:
+                            diagnostics.dominated_pruned += 1
             if diagnostics is not None and before_node == expanded:
                 diagnostics.dead_end_pruned += 1
 
@@ -8711,7 +8720,7 @@ def _scale_deferral_search(
             if isinstance(ev_p0.value, tuple) and ev_p0.value and ev_p0.value[0] > 1:
                 hp_sc_prod *= float(ev_p0.value[0])
     if s2_sp:
-        run_w = min(width, 10 if getattr(tower, "uses_dynamic_walk", False) else 120)
+        run_w = s2_scale_deferral_width(tower, width)
     else:
         run_w = (
             width
