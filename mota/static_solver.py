@@ -25,7 +25,11 @@ from .s2_accel import (
     make_s2_graph_kernel,
     normalize_snipe_pos,
     s2_bucket_mask,
+    s2_hp_scale_factors,
     s2_plain_state_key,
+    s2_prescale_hatred_mult,
+    s2_prescale_hp_terms,
+    s2_remaining_hp_mult,
     s2_scale_deferral_width,
     s2_should_prune_loss_potion,
 )
@@ -2820,7 +2824,14 @@ def _shop_balance(state, currency):
 
 
 def _smooth_stat_priority(
-    analysis, atk_mult=1.0, def_mult=1.0, ward_mult=1.0, key_weight=0.0, *, scale_phase=False
+    analysis,
+    atk_mult=1.0,
+    def_mult=1.0,
+    ward_mult=1.0,
+    key_weight=0.0,
+    *,
+    scale_phase=False,
+    prescale_gamma=0.0,
 ):
     """Smooth breakable-stat priority avoiding 1/x strike and unbreakable-boss cliffs."""
     tower = analysis.tower
@@ -2904,6 +2915,12 @@ def _smooth_stat_priority(
     )
     mkey_mask = getattr(analysis, "mandatory_key_mask", 0) if s2_haz else 0
     s2_sc_mask = getattr(analysis, "scale_mask", 0) if getattr(analysis, "uses_s2_spatial", False) else 0
+    s2_hp_scales = (
+        s2_hp_scale_factors(tower, s2_sc_mask)
+        if (s2_sc_mask and prescale_gamma > 0.0)
+        else ()
+    )
+    s2_vamp_mask = getattr(analysis, "vampire_mask", 0) if s2_hp_scales else 0
     s2_sen_mask = getattr(tower, "sentries", 0) if getattr(analysis, "uses_s2_spatial", False) else 0
     sen_unit = 3.5 * max(avg_ad, 500.0) if s2_sen_mask else 0.0
     scale_guard_by_color = [0] * len(tower.initial.keys)
@@ -2923,15 +2940,18 @@ def _smooth_stat_priority(
 
     def _priority(node, spares):
         s = node.state
+        rem_hp_mult = s2_remaining_hp_mult(s.done, s2_hp_scales) if s2_hp_scales else 1.0
         rem_p = analysis.rem_potions(s.done)
         at_in_scc = True
+        bv_p = scc_p = None
+        unlk_p = 0
+        l_val = 0.0
         if use_unlocked_pot:
             unlk_p = analysis.unlocked_potions(s.done, s.at)
             eff_ever_p = rem_p
             if ever_c is not None and parts_map is not None and s.at in parts_map:
                 eff_ever_p -= analysis.rem_potions(s.done | ever_c[parts_map[s.at]])
             locked_p = max(0, eff_ever_p - unlk_p)
-            l_val = 0.0
             if locked_p > 0:
                 tot_rd = 0
                 tot_ak = 0
@@ -2958,7 +2978,21 @@ def _smooth_stat_priority(
                 eff_hp = s.hp + 450.0
         else:
             eff_hp = s.hp if at_in_scc else (0.72 * s.hp)
-        val = eff_hp + rem_p + aw * s.attack + dw * s.defense
+        if rem_hp_mult > 1.0:
+            hp_term, pot_term = s2_prescale_hp_terms(
+                eff_hp,
+                unlk_p if use_unlocked_pot else rem_p,
+                l_val if use_unlocked_pot else 0.0,
+                rem_hp_mult,
+                scale_phase=scale_phase,
+                has_live_vamp=bool(s2_vamp_mask and (s.done & s2_vamp_mask) != s2_vamp_mask),
+                bv_p=bv_p,
+                scc_p=scc_p,
+                gamma=prescale_gamma,
+            )
+            val = hp_term + pot_term + aw * s.attack + dw * s.defense
+        else:
+            val = eff_hp + rem_p + aw * s.attack + dw * s.defense
         if mkey_mask:
             val += 250.0 * (s.done & mkey_mask).bit_count()
         if s2_sen_mask and (s.done & s2_sc_mask) == s2_sc_mask:
@@ -2968,7 +3002,12 @@ def _smooth_stat_priority(
             if cur_hat > 0:
                 rh = (mand_hat_mask & ~s.done).bit_count() + min(2, (opt_hat_mask & ~s.done).bit_count() // 8)
                 if rh > 0:
-                    val -= cur_hat * ((2.0 - 0.5 ** (rh - 1)) if hat_halve else rh)
+                    hat_m = (
+                        s2_prescale_hatred_mult(rem_hp_mult, hat_gamma=prescale_gamma)
+                        if rem_hp_mult > 1.0
+                        else 1.0
+                    )
+                    val -= cur_hat * hat_m * ((2.0 - 0.5 ** (rh - 1)) if hat_halve else rh)
         if w_unit > 0.0:
             val += getattr(s, "wands", 0) * w_unit
         if use_ward:
@@ -9149,8 +9188,14 @@ def _scale_deferral_heuristic(analysis):
         if (s2_sp and key_scarce and getattr(tower, "uses_dynamic_walk", False))
         else (0.65 if (s2_sp and key_scarce) else 0.0)
     )
+    ps_gamma = 0.50 if (s2_sp and hp_scale_prod > 1.0) else 0.0
     return _smooth_stat_priority(
-        analysis, atk_mult=1.25 / div, def_mult=1.19 / div, ward_mult=1.0, key_weight=kw
+        analysis,
+        atk_mult=1.25 / div,
+        def_mult=1.19 / div,
+        ward_mult=1.0,
+        key_weight=kw,
+        prescale_gamma=ps_gamma,
     )
 
 
@@ -9237,7 +9282,8 @@ def _scale_deferral_search(
                 if (c.state.done & prog_m_anc).bit_count() >= min_anc_prog
             ]
         if hp_sc_prod > 1.0 and hasattr(analysis, "unlocked_potions"):
-            extra_hp_w = max(0.0, hp_sc_prod * 0.65 - 1.0)
+            base_hp_w = (hp_sc_prod ** 0.50) if s2_sp else 1.0
+            extra_hp_w = max(0.0, hp_sc_prod * 0.65 - base_hp_w)
             ranked_anchors = sorted(
                 (
                     (
@@ -9278,7 +9324,13 @@ def _scale_deferral_search(
     )
     p2_heur = (
         _smooth_stat_priority(
-            analysis, atk_mult=0.65, def_mult=0.70, ward_mult=0.45, key_weight=0.45, scale_phase=True
+            analysis,
+            atk_mult=0.65,
+            def_mult=0.70,
+            ward_mult=0.45,
+            key_weight=0.45,
+            scale_phase=True,
+            prescale_gamma=(0.50 if hp_sc_prod > 1.0 else 0.0),
         )
         if (s2_sp and score_mode != "max_ad" and not analysis.has_shops and not _ad_scale_mask(tower, analysis))
         else heur

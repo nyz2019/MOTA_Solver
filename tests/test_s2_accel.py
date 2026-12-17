@@ -300,6 +300,87 @@ class TestS2Accel(unittest.TestCase):
         self.assertEqual(set(sc_false.keys()), set(sc_true.keys()))
         self.assertEqual(sc_false[0], ((1, 1, 0), 15, ()))
 
+    def test_s2_hp_scale_factors_and_remaining_mult(self):
+        from mota.ir import EventIR
+        from mota.s2_accel import s2_hp_scale_factors, s2_remaining_hp_mult
+
+        evs = [
+            EventIR(0, (1, 0, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "water1"),
+            EventIR(1, (1, 1, 0), "scale", (1, 2, 1, 1, 1, 1, 1, 1), "atk_x2"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "water2"),
+        ]
+        tower = SimpleNamespace(events=evs)
+        factors = s2_hp_scale_factors(tower, 0b111)
+        self.assertEqual(factors, ((1, 2.0), (4, 2.0)))
+        self.assertEqual(s2_remaining_hp_mult(0, factors), 4.0)
+        self.assertEqual(s2_remaining_hp_mult(1, factors), 2.0)
+        self.assertEqual(s2_remaining_hp_mult(5, factors), 1.0)
+
+    def test_s2_prescale_hp_terms_and_vamp_bank_balance(self):
+        from mota.s2_accel import s2_prescale_hatred_mult, s2_prescale_hp_terms
+
+        # Identity fallback when no HP scale remains
+        hp_t0, pot_t0 = s2_prescale_hp_terms(500, 1000, 200.0, 1.0, has_live_vamp=True)
+        self.assertAlmostEqual(hp_t0, 500.0)
+        self.assertAlmostEqual(pot_t0, 1200.0)
+        self.assertAlmostEqual(s2_prescale_hatred_mult(1.0), 1.0)
+
+        # Pre-scale multiplier amplifies HP pool & hatred penalty; live vampire applies mild bank discount
+        hp_no_v, pot_no_v = s2_prescale_hp_terms(500, 1000, 200.0, 4.0, has_live_vamp=False, gamma=0.50)
+        hp_with_v, pot_with_v = s2_prescale_hp_terms(500, 1000, 200.0, 4.0, has_live_vamp=True, gamma=0.50)
+        self.assertAlmostEqual(hp_no_v, 1000.0)
+        self.assertAlmostEqual(pot_no_v, 2200.0)
+        self.assertLess(hp_with_v, hp_no_v)
+        self.assertAlmostEqual(pot_with_v, pot_no_v)
+        self.assertAlmostEqual(s2_prescale_hatred_mult(4.0, hat_gamma=0.50), 2.0)
+
+        # In scale_phase, scc_p gets full eff_mult while non-bv unlk_p stays at 0.72
+        hp_s, pot_s = s2_prescale_hp_terms(
+            500, 1000, 100.0, 4.0, scale_phase=True, has_live_vamp=True, bv_p=600, scc_p=400, gamma=0.50
+        )
+        self.assertAlmostEqual(hp_s, 1000.0)
+        self.assertAlmostEqual(pot_s, 2.0 * 400 + 0.86 * 2.0 * 200 + 0.72 * 400 + 100.0)
+
+    def test_s2_prescale_heuristic_amplifies_loss_and_hatred_only_on_s2(self):
+        from dataclasses import replace
+        from mota.ir import EventIR, State, StaticTowerIR
+        from mota.lightq_sample import Node
+        from mota.static_solver import TowerAnalysis, _scale_deferral_heuristic
+
+        cells = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0)}
+        evs = [
+            EventIR(0, (1, 1, 0), "hp", 300, "pot"),
+            EventIR(1, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "water"),
+            EventIR(2, (1, 3, 0), "monster", (100, 30, 5, 0, False, False, 1, 0, 0, (0.0, 0.0, 0, 0.0, 0, 0.1, 0, 1)), "boss"),
+        ]
+        init = State(at=(1, 0, 0), hp=1000, attack=20, defense=10, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0), done=0)
+        t_s2 = StaticTowerIR(
+            "unit_s2_prescale",
+            cells,
+            {(1, 3, 0): (1, 4, 0)},
+            evs,
+            init,
+            boss_at=(1, 3, 0),
+            exit_at=(1, 4, 0),
+            cell_hazards={(1, 1, 0): (10, ())},
+            hatred_step=5,
+        )
+        self.assertTrue(t_s2.uses_s2_spatial)
+        a_s2 = TowerAnalysis(t_s2)
+        h_s2 = _scale_deferral_heuristic(a_s2)
+        # Before collecting scale (rem_hp_mult=2 -> eff_mult=sqrt(2)), losing 100 HP costs > 130 score
+        # (even with 4% vampire-bank discount: sqrt(2) * 0.96 * 100 ~= 135.76)
+        st0 = t_s2.initial
+        n_base = Node(st0)
+        n_loss = Node(replace(st0, hp=900))
+        n_hat = Node(replace(st0, hatred=100))
+        self.assertGreater(h_s2(n_base, ()) - h_s2(n_loss, ()), 130.0)
+        self.assertGreater(h_s2(n_base, ()) - h_s2(n_hat, ()), 130.0)
+        # After collecting scale (done & (1<<1)), rem_hp_mult=1 -> losing 100 HP costs 100 score
+        n_post = Node(replace(st0, done=2))
+        n_post_loss = Node(replace(st0, done=2, hp=900))
+        self.assertAlmostEqual(h_s2(n_post, ()) - h_s2(n_post_loss, ()), 100.0, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

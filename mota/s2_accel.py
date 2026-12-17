@@ -761,3 +761,81 @@ def s2_scale_deferral_width(tower, width):
     if getattr(tower, "uses_dynamic_walk", False):
         return min(width, 12 if HAS_S2_C_KERNEL else 10)
     return min(width, 120)
+
+
+def s2_hp_scale_factors(tower, scale_mask):
+    """Return tuple of (event_bit, hp_mult) for multiplicative HP scale events."""
+    if not scale_mask:
+        return ()
+    out = []
+    rem = scale_mask
+    events = tower.events
+    while rem:
+        sb = rem & -rem
+        rem ^= sb
+        ev = events[sb.bit_length() - 1]
+        if isinstance(ev.value, tuple) and ev.value and ev.value[0] > 1:
+            out.append((sb, float(ev.value[0])))
+    return tuple(out)
+
+
+def s2_remaining_hp_mult(done, hp_scale_factors):
+    """Return product of uncollected HP scale multipliers for `done`."""
+    mult = 1.0
+    for sbit, smult in hp_scale_factors:
+        if not (done & sbit):
+            mult *= smult
+    return mult
+
+
+def s2_prescale_hp_terms(
+    eff_hp,
+    unlk_p,
+    l_val,
+    rem_hp_mult,
+    *,
+    scale_phase=False,
+    has_live_vamp=False,
+    bv_p=None,
+    scc_p=None,
+    gamma=0.50,
+    vamp_bank_disc=0.04,
+):
+    """Compute pre-scale multiplier-aware (hp_term, pot_term) for S2 towers.
+
+    Before multiplicative HP scales (e.g. HP x2 potions) are collected, each
+    point of HP lost to deferrable optional monsters or hazardous walking costs
+    `rem_hp_mult` points of post-scale HP. Scaling the pre-scale HP pool by
+    `rem_hp_mult ** gamma` preserves smooth continuity across scale pickup
+    while discouraging premature pre-scale HP burn. When vampire/HP-punish
+    monsters remain alive outside `scale_phase`, a mild `vamp_bank_disc` on
+    current `eff_hp` relative to uncollected safe potions preserves the
+    vampire-bank balance.
+    """
+    eff_mult = (rem_hp_mult ** gamma) if (gamma > 0.0 and rem_hp_mult > 1.0) else 1.0
+    if scale_phase and bv_p is not None and scc_p is not None:
+        pot_term = (
+            eff_mult * scc_p
+            + (0.86 * eff_mult) * (bv_p - scc_p)
+            + 0.72 * (unlk_p - bv_p)
+            + l_val
+        )
+    else:
+        pot_term = eff_mult * unlk_p + l_val
+
+    hp_mult = eff_mult
+    if (
+        vamp_bank_disc > 0.0
+        and not scale_phase
+        and has_live_vamp
+        and eff_mult > 1.0
+    ):
+        hp_mult = eff_mult * (1.0 - vamp_bank_disc)
+    return hp_mult * eff_hp, pot_term
+
+
+def s2_prescale_hatred_mult(rem_hp_mult, *, hat_gamma=0.50):
+    """Scale hatred penalty while multiplicative HP scales remain uncollected."""
+    if hat_gamma > 0.0 and rem_hp_mult > 1.0:
+        return rem_hp_mult ** hat_gamma
+    return 1.0
