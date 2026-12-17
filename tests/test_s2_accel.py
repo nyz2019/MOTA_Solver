@@ -154,32 +154,151 @@ class TestS2Accel(unittest.TestCase):
         self.assertEqual(v_only, vis)
 
     def test_should_prune_loss_potion(self):
-        tower = SimpleNamespace(required=0)
-        analysis = SimpleNamespace(prereq_sources=0, dest_event_mask=0)
-        ev_hp = SimpleNamespace(kind="hp", value=200)
-        ev_stat = SimpleNamespace(kind="stat", value=(2, 1))
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import TowerAnalysis, solve_tower
+
+        # 1. True single-entrance dead-end hazard pocket potion (net loss) -> pruned
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0),
+            (1, 0, 1), (1, 0, 2),
+            (2, 0, 0),
+        }
+        evs = [
+            EventIR(1, (1, 0, 2), "hp", 30, "pot_dead_end"),
+            EventIR(2, (2, 0, 0), "monster", (999, 99, 99, 0, False, False, 1), "snipe_other_floor"),
+            EventIR(3, (1, 2, 0), "monster", (50, 20, 10, 0, False, False, 1), "boss"),
+        ]
+        init = IRState(at=(1, 0, 0), hp=300, attack=30, defense=15, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0), done=0)
+        tower = StaticTowerIR(
+            "unit_dead_end_pot",
+            cells,
+            {(1, 2, 0): (1, 3, 0)},
+            evs,
+            init,
+            boss_at=(1, 2, 0),
+            exit_at=(1, 3, 0),
+            objective="reach_goal",
+            cell_hazards={(1, 0, 1): (50, ())},
+            snipe_enemies=[(1, 10, False)],
+        )
+        analysis = TowerAnalysis(tower)
+        sv, _ = analysis.zero_hazard_reach(init.done, init.at, init.snipe_pos)
         no_unlock = lambda idx, ebit, orig, wl, sn: False
-        does_unlock = lambda idx, ebit, orig, wl, sn: True
-        # Pure HP-losing, non-unlocking, no snipe move -> pruned
         self.assertTrue(
-            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 250, (), (), no_unlock, (1, 0, 0))
+            s2_should_prune_loss_potion(
+                tower, analysis, evs[0], 0, 1, 50, init.snipe_pos, init.snipe_pos,
+                no_unlock, (1, 0, 1), state=init, cur_safe_vis=sv,
+            )
         )
-        # Net HP positive -> kept
+        # Net HP gain (walk_loss=10 < value=30) -> NOT pruned
         self.assertFalse(
-            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 150, (), (), no_unlock, (1, 0, 0))
+            s2_should_prune_loss_potion(
+                tower, analysis, evs[0], 0, 1, 10, init.snipe_pos, init.snipe_pos,
+                no_unlock, (1, 0, 1), state=init, cur_safe_vis=sv,
+            )
         )
-        # Unlocks new region -> kept
+        # Live snipe on SAME floor -> NOT pruned (preserves retreat-cell vacating & step-into snipe push)
+        tower_same_floor_snipe = StaticTowerIR(
+            "unit_same_floor_snipe",
+            cells | {(1, 5, 5)},
+            {(1, 2, 0): (1, 3, 0)},
+            [
+                EventIR(1, (1, 0, 2), "hp", 30, "pot_dead_end"),
+                EventIR(2, (1, 5, 5), "monster", (999, 99, 99, 0, False, False, 1), "snipe_same_floor"),
+                EventIR(3, (1, 2, 0), "monster", (50, 20, 10, 0, False, False, 1), "boss"),
+            ],
+            init,
+            boss_at=(1, 2, 0),
+            exit_at=(1, 3, 0),
+            objective="reach_goal",
+            cell_hazards={(1, 0, 1): (50, ())},
+            snipe_enemies=[(1, 10, False)],
+        )
+        a_sfs = TowerAnalysis(tower_same_floor_snipe)
+        st_sfs = tower_same_floor_snipe.initial
+        sv_sfs, _ = a_sfs.zero_hazard_reach(st_sfs.done, st_sfs.at, st_sfs.snipe_pos)
         self.assertFalse(
-            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 250, (), (), does_unlock, (1, 0, 0))
+            s2_should_prune_loss_potion(
+                tower_same_floor_snipe, a_sfs, tower_same_floor_snipe.events[0], 0, 1, 50,
+                st_sfs.snipe_pos, st_sfs.snipe_pos, no_unlock, (1, 0, 1),
+                state=st_sfs, cur_safe_vis=sv_sfs,
+            )
         )
-        # Moves a snipe monster -> kept
+
+        # 2. Cross-hazard room relocation potion (walk_loss=50 >= value=40, but relocates into Boss room!) -> MUST SOLVE
+        cells_reloc = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 2, 1), (1, 3, 0), (1, 4, 0), (2, 0, 0)}
+        evs_reloc = [
+            EventIR(1, (1, 2, 1), "hp", 40, "room2_pot"),
+            EventIR(2, (2, 0, 0), "monster", (999, 99, 99, 0, False, False, 1), "snipe_f2"),
+            EventIR(3, (1, 3, 0), "monster", (275, 290, 0, 0, True, False, 1), "boss"),
+        ]
+        init_reloc = IRState(at=(1, 0, 0), hp=300, attack=275, defense=15, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0), done=0)
+        t_reloc = StaticTowerIR(
+            "unit_cross_hazard_reloc",
+            cells_reloc,
+            {(1, 3, 0): (1, 4, 0)},
+            evs_reloc,
+            init_reloc,
+            boss_at=(1, 3, 0),
+            exit_at=(1, 4, 0),
+            objective="reach_goal",
+            cell_hazards={(1, 1, 0): (50, ())},
+            snipe_enemies=[(1, 10, False)],
+        )
+        sol_reloc, _ = solve_tower(t_reloc, seconds=2.0, width=50)
+        self.assertIsNotNone(sol_reloc)
+        self.assertEqual(sol_reloc.state.hp, 15)
+
+        # 3. Non-HP-monotone tower (vamp_add=True) -> NEVER prunes loss potions
+        vamp_add_extra = (0.0, 0.0, 0, 0.0, 0, 0.5, True, False, False)
+        t_vamp_add = StaticTowerIR(
+            "unit_vamp_add_nonmono",
+            cells,
+            {(1, 2, 0): (1, 3, 0)},
+            [
+                EventIR(1, (1, 0, 2), "hp", 30, "pot_dead_end"),
+                EventIR(2, (2, 0, 0), "monster", (999, 99, 99, 0, False, False, 1), "snipe_other_floor"),
+                EventIR(3, (1, 2, 0), "monster", (100, 150, 0, 0, False, False, 1, 0, 0, vamp_add_extra), "boss"),
+            ],
+            init,
+            boss_at=(1, 2, 0),
+            exit_at=(1, 3, 0),
+            objective="reach_goal",
+            cell_hazards={(1, 0, 1): (50, ())},
+            snipe_enemies=[(1, 10, False)],
+        )
+        a_va = TowerAnalysis(t_vamp_add)
+        sv_va, _ = a_va.zero_hazard_reach(init.done, init.at, init.snipe_pos)
         self.assertFalse(
-            s2_should_prune_loss_potion(tower, analysis, ev_hp, 3, 1 << 3, 250, ((5, 1, 2),), ((5, 1, 1),), no_unlock, (1, 0, 0))
+            s2_should_prune_loss_potion(
+                t_vamp_add, a_va, t_vamp_add.events[0], 0, 1, 50,
+                init.snipe_pos, init.snipe_pos, no_unlock, (1, 0, 1),
+                state=init, cur_safe_vis=sv_va,
+            )
         )
-        # Non-hp event -> kept
-        self.assertFalse(
-            s2_should_prune_loss_potion(tower, analysis, ev_stat, 3, 1 << 3, 250, (), (), no_unlock, (1, 0, 0))
+
+    def test_non_dynamic_s2_state_contacts_matches_need_moves(self):
+        from mota.ir import EventIR, StaticTowerIR
+        from mota.lightq_sample import State
+
+        cells_nd = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0)}
+        evs_nd = [EventIR(1, (1, 2, 0), "monster", (50, 20, 5, 0, False, False, 1), "boss")]
+        t_nd = StaticTowerIR(
+            "unit_pure_domain_s2",
+            cells_nd,
+            {(1, 2, 0): (1, 3, 0)},
+            evs_nd,
+            State(at=(1, 0, 0), hp=200, attack=30, defense=10, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0), done=0),
+            boss_at=(1, 2, 0),
+            exit_at=(1, 3, 0),
+            cell_hazards={(1, 1, 0): (15, ())},
         )
+        self.assertTrue(t_nd.uses_s2_spatial)
+        self.assertFalse(t_nd.uses_dynamic_walk)
+        sc_false = t_nd.state_contacts(t_nd.initial, need_moves=False)
+        sc_true = t_nd.state_contacts(t_nd.initial, need_moves=True)
+        self.assertEqual(set(sc_false.keys()), set(sc_true.keys()))
+        self.assertEqual(sc_false[0], ((1, 1, 0), 15, ()))
 
 
 if __name__ == "__main__":

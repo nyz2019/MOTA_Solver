@@ -6003,9 +6003,11 @@ def _expand_node_s2(
             ebit,
             walk_loss,
             arr_snipe,
-            getattr(s, "snipe_pos", ()),
+            cur_snipe0,
             _potion_unlocks,
             origin,
+            state=s,
+            cur_safe_vis=cur_safe_vis,
         ):
             continue
         if e.at == boss_at:

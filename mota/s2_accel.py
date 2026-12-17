@@ -120,10 +120,31 @@ def _get_tower_sc_meta(tower):
     return meta
 
 
+def _s2_non_dynamic_state_contacts(tower, state):
+    """Exact state_contacts(need_moves=False) fallback when uses_dynamic_walk is False."""
+    done = state.done
+    hp0 = state.hp
+    sc_key = ("nd", done, state.at, hp0)
+    sc_cache = tower._state_contacts_cache
+    cached = sc_cache.get(sc_key)
+    if cached is not None:
+        return cached
+    moves_map = tower.state_contacts(state, need_moves=True)
+    out = {
+        idx: (orig, wloss, arr_snipe)
+        for idx, (orig, _, wloss, arr_snipe, _, _) in moves_map.items()
+    }
+    if len(sc_cache) >= 16384:
+        sc_cache.clear()
+    sc_cache[sc_key] = out
+    return out
+
+
 def s2_fast_state_contacts(tower, state, *, max_pops=60, max_pushes=2):
-    """Accelerated exact state_contacts(need_moves=False) for S2 dynamic-walk towers.
+    """Accelerated exact state_contacts(need_moves=False) for S2 spatial towers.
 
     Mathematically identical to StaticTowerIR.state_contacts(..., need_moves=False):
+    - Dispatches non-dynamic-walk S2 towers cleanly so need_moves=False and need_moves=True agree.
     - Uses C99 bitmask BFS (`S2GraphKernel.fill`) when compiled to compute both safe
       visited groups and non-snipe event contact union in one pass.
     - Exploits Dijkstra monotonicity of (-cur_hp, pushes) to maintain a `settled_ns`
@@ -131,6 +152,8 @@ def s2_fast_state_contacts(tower, state, *, max_pops=60, max_pushes=2):
     - Skips already-seen non-snipe dynamic walk targets before hazard evaluation and
       inlines static/zone hazard damage for non-pincer, non-snipe-floor cells.
     """
+    if not getattr(tower, "uses_dynamic_walk", False):
+        return _s2_non_dynamic_state_contacts(tower, state)
     done = state.done
     uses_snipe = tower.uses_snipe_state
     snipe_raw = getattr(state, "snipe_pos", ()) if uses_snipe else ()
@@ -342,26 +365,219 @@ def s2_fast_state_contacts(tower, state, *, max_pops=60, max_pushes=2):
     return best_contacts
 
 
-def s2_should_prune_loss_potion(
-    tower, analysis, e, idx, ebit, walk_loss, arr_snipe, cur_snipe0, potion_unlocks_fn, origin
-):
-    """Prune pure HP-losing, non-unlocking hazard-detour potion pickups.
+def _enemy_is_hp_monotone(val):
+    if not isinstance(val, tuple) or len(val) <= 9 or not val[9]:
+        return True
+    ex = val[9]
+    if len(ex) >= 7 and bool(ex[6]):
+        return False
+    if len(ex) >= 6 and ex[5] and float(ex[5]) > 1.0:
+        return False
+    return True
 
-    Exact and sound: if walking through hazards to drink a potion costs walk_loss >= e.value
-    (net HP <= 0), moves no snipe monster, unlocks no new region/event, and is not a
-    prerequisite/destination/required event, taking it is strictly dominated by not taking it.
+
+def _get_s2_potion_prune_meta(tower):
+    """Precompute exact single-entrance dead-end pocket cuts for HP potions on tower."""
+    meta = getattr(tower, "_s2_pot_prune_meta", None)
+    if meta is not None:
+        return meta
+
+    events = getattr(tower, "events", None)
+    cells = getattr(tower, "cells", None)
+    neighbors = getattr(tower, "neighbors", None)
+    parts = getattr(tower, "parts", None)
+    if not events or not cells or not neighbors or not parts:
+        meta = (False, {}, 0)
+        try:
+            tower._s2_pot_prune_meta = meta
+        except Exception:
+            pass
+        return meta
+
+    for ev in events:
+        if ev.kind == "monster" and not _enemy_is_hp_monotone(ev.value):
+            meta = (False, {}, 0)
+            tower._s2_pot_prune_meta = meta
+            return meta
+    for mut_list in (getattr(tower, "enemy_mutations", None) or {}).values():
+        for _, new_val in mut_list:
+            if not _enemy_is_hp_monotone(new_val):
+                meta = (False, {}, 0)
+                tower._s2_pot_prune_meta = meta
+                return meta
+
+    floor_snipe_mask = {}
+    if getattr(tower, "uses_snipe_state", False):
+        for s_idx in getattr(tower, "snipe_indices", ()):
+            fn = events[s_idx].at[0]
+            floor_snipe_mask[fn] = floor_snipe_mask.get(fn, 0) | (1 << s_idx)
+
+    forbidden_ev = int(getattr(tower, "required", 0)) | int(getattr(tower, "sentries", 0))
+    for req in (getattr(tower, "cell_prereqs", None) or {}).values():
+        forbidden_ev |= int(req)
+    for req in (getattr(tower, "event_prereqs", None) or {}).values():
+        forbidden_ev |= int(req)
+    for req in (getattr(tower, "shop_unlock_mask", None) or {}).values():
+        forbidden_ev |= int(req)
+    for idx_d in (getattr(tower, "event_dests", None) or {}):
+        forbidden_ev |= 1 << int(idx_d)
+    for mut_list in (getattr(tower, "enemy_mutations", None) or {}).values():
+        for trig_bit, _ in mut_list:
+            forbidden_ev |= int(trig_bit)
+
+    portals = getattr(tower, "portals", None) or {}
+    event_dests = getattr(tower, "event_dests", None) or {}
+    special_cells = {
+        getattr(tower, "boss_at", None),
+        getattr(tower, "exit_at", None),
+        getattr(tower, "gate_at", None),
+    }
+    special_cells.update(portals.keys())
+    special_cells.update(portals.values())
+    special_cells.update(event_dests.values())
+    for sh in getattr(tower, "shops", ()) or ():
+        if not getattr(sh, "remote", True) and getattr(sh, "at", None) is not None:
+            special_cells.add(sh.at)
+
+    out_nbrs = {u: {v for v, _ in nbrs} for u, nbrs in neighbors.items()}
+    all_adj = {u: set(vs) for u, vs in out_nbrs.items()}
+    for u, vs in out_nbrs.items():
+        for v in vs:
+            all_adj.setdefault(v, set()).add(u)
+
+    event_at = getattr(tower, "event_at", None) or {}
+    step_into_mask = int(getattr(tower, "step_into_item_mask", 0)) | int(
+        getattr(tower, "step_into_trigger_mask", 0)
+    )
+
+    prunable_potions = {}
+    for idx, ev in enumerate(events):
+        if ev.kind != "hp" or ev.value < 0:
+            continue
+        ebit = 1 << idx
+        if ebit & forbidden_ev:
+            continue
+        p0 = ev.at
+        if p0 not in cells or p0 in special_cells:
+            continue
+        adj0 = all_adj.get(p0, ())
+        if len(adj0) != 1:
+            continue
+        u1 = next(iter(adj0))
+        if u1 not in cells or u1 not in out_nbrs.get(p0, ()) or p0 not in out_nbrs.get(u1, ()):
+            continue
+
+        cuts = []
+        pocket = {p0}
+        req_done = 0
+        prev_c, cur_c = p0, u1
+        for _ in range(16):
+            if cur_c in parts:
+                cuts.append((cur_c, 1 << parts[cur_c], req_done, frozenset(pocket)))
+            if cur_c not in cells or cur_c in special_cells:
+                break
+            adj_c = all_adj.get(cur_c, ())
+            if len(adj_c) != 2 or prev_c not in adj_c:
+                break
+            nxt_c = next(x for x in adj_c if x != prev_c)
+            if (
+                nxt_c in pocket
+                or nxt_c not in cells
+                or prev_c not in out_nbrs.get(cur_c, ())
+                or nxt_c not in out_nbrs.get(cur_c, ())
+                or cur_c not in out_nbrs.get(nxt_c, ())
+            ):
+                break
+            ev_on_cur = event_at.get(cur_c)
+            if ev_on_cur is not None:
+                req_done |= 1 << ev_on_cur
+            pocket.add(cur_c)
+            prev_c, cur_c = cur_c, nxt_c
+
+        if cuts:
+            prunable_potions[idx] = (
+                floor_snipe_mask.get(p0[0], 0),
+                tuple(cuts),
+            )
+
+    meta = (True, prunable_potions, step_into_mask)
+    tower._s2_pot_prune_meta = meta
+    return meta
+
+
+def s2_should_prune_loss_potion(
+    tower,
+    analysis,
+    e,
+    idx,
+    ebit,
+    walk_loss,
+    arr_snipe,
+    cur_snipe0,
+    potion_unlocks_fn,
+    origin,
+    *,
+    state=None,
+    cur_safe_vis=None,
+):
+    """Prune provably dominated single-entrance dead-end pocket net-loss HP potions.
+
+    Fail-closed completeness guarantees:
+    - Never prunes corridor/pass-through potions (requires degree-1 cul-de-sac pocket).
+    - Never prunes when any snipe monster on e.at's floor is still alive (preserves both
+      step-into snipe pushes and vacating snipe retreat cells).
+    - Never prunes cross-hazard room relocations (requires the pocket's sole vertex-cut
+      entrance to be already reachable at 0 HP cost in cur_safe_vis).
+    - Never prunes on non-HP-monotone towers (vamp_add or vamp_ratio > 1.0).
     """
-    if e.kind != "hp" or walk_loss <= 0 or walk_loss < e.value:
+    if e.kind != "hp" or state is None or cur_safe_vis is None:
         return False
     if arr_snipe != cur_snipe0:
         return False
+    hp_mono, prunable_potions, step_into_mask = _get_s2_potion_prune_meta(tower)
+    if not hp_mono:
+        return False
+    pinfo = prunable_potions.get(idx)
+    if pinfo is None:
+        return False
+    f_snipe_mask, cuts = pinfo
+    done = state.done
+    if f_snipe_mask and (done & f_snipe_mask) != f_snipe_mask:
+        return False
     if ebit & (
-        getattr(tower, "required", 0)
-        | getattr(analysis, "prereq_sources", 0)
+        getattr(analysis, "prereq_sources", 0)
         | getattr(analysis, "dest_event_mask", 0)
+        | getattr(analysis, "mutation_trigger_mask", 0)
     ):
         return False
-    if potion_unlocks_fn(idx, ebit, origin, walk_loss, arr_snipe):
+    if walk_loss < e.value:
+        if not (step_into_mask & ebit) or not tower.has_entry_check_block(e.at, done, arr_snipe):
+            return False
+
+    cur_at = state.at
+    event_at = tower.event_at
+    has_zero_cost_cut = False
+    for cut_cell, cut_gbit, req_done, pocket_cells in cuts:
+        if not (cur_safe_vis & cut_gbit):
+            continue
+        if req_done and (done & req_done) != req_done:
+            continue
+        if cur_at in pocket_cells:
+            continue
+        ev_cut = event_at.get(cut_cell)
+        if ev_cut is not None and not (done & (1 << ev_cut)):
+            continue
+        if cut_cell != cur_at and tower.has_entry_check_block(cut_cell, done, cur_snipe0):
+            continue
+        has_zero_cost_cut = True
+        break
+    if not has_zero_cost_cut:
+        return False
+
+    nxt = tower.resolve(state, idx, origin, walk_loss=walk_loss, snipe_pos=arr_snipe)
+    if nxt is None:
+        return False
+    if nxt.hp > state.hp or getattr(nxt, "snipe_pos", ()) != cur_snipe0:
         return False
     return True
 
