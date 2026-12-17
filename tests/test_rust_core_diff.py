@@ -2326,6 +2326,113 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertStateBitExact(sol_c_py.state, sol_c_rs.state, "CE-C pocket coin armor-break")
         self.assertEqual(exp_c_rs, exp_c_py)
 
+    def test_wave2_defer_hp_buys_and_soft_pocket_parity(self):
+        """Wave 2: Rust/Python 1:1 parity for defer_hp_buys (stat-first rescue + boss cashout)
+        and soft leaf-pocket deferral (preserving armor-break completeness)."""
+        # Case 1: defer_hp_buys=True, allow_hp_buys=False pushes ATK then cashes out HP at boss.
+        cells_1 = {(1, 0, 0), (1, -1, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3)}
+        events_1 = [
+            EventIR(1, (1, 0, 1), "monster", (20, 5, 0, 0, 0, False, 1, 0, 20), "Scout"),
+            EventIR(2, (1, 0, 2), "monster", (100, 40, 10, 0, 0, True, 1, 0, 0), "Boss"),
+            EventIR(3, (1, 0, 3), "goal", 1, "Exit"),
+        ]
+        shops_1 = (
+            ShopIR(
+                1, (1, -1, 0), "GoldShop", "gold", ("linear", 20, 0), 0,
+                (
+                    ShopOption("+200 HP", None, hp=200),
+                    ShopOption("+5 ATK", None, attack=5),
+                ),
+                remote=False,
+            ),
+        )
+        init_1 = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=20, shop_counts=(0,))
+        ir_1 = StaticTowerIR("w2_defer_boss_cashout", cells_1, {}, events_1, init_1, (1, 0, 3), (1, 0, 3), shops=shops_1, objective="reach_goal")
+        an_1 = TowerAnalysis(ir_1)
+        self.assertAlmostEqual(an_1.npv_hp_per_stat, 40.0, places=6)
+        h_1 = _shop_exchange_priority(an_1, 2.0, 1.0, 0.33)
+        sol_1_rs, _, exp_1_rs = bucketed_beam_search(
+            ir_1, an_1, 64, an_1.door_indices, h_1,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=False, defer_hp_buys=True,
+        )
+        sol_1_py, _, exp_1_py = bucketed_beam_search(
+            ir_1, an_1, 64, an_1.door_indices, lambda n, sp: h_1(n, sp),
+            enable_macros=False, lazy_hp=True, allow_hp_buys=False, defer_hp_buys=True,
+        )
+        self.assertIsNotNone(sol_1_rs)
+        self.assertIsNotNone(sol_1_py)
+        self.assertStateBitExact(sol_1_py.state, sol_1_rs.state, "W2 defer_hp_buys boss cashout")
+        self.assertEqual(exp_1_rs, exp_1_py)
+        fin_1, _, low_1 = ir_1.verify_records(ir_1.unpack_route(sol_1_rs), require_economy=True)
+        self.assertGreaterEqual(low_1, 1)
+        self.assertEqual(fin_1.hp, sol_1_rs.state.hp)
+
+        # Case 2: defer_hp_buys=True, allow_hp_buys=True prefers Stat Rescue over pure HP Rescue.
+        cells_2 = {(1, 0, 0), (1, -1, 0), (1, 0, 1), (1, 0, 2)}
+        events_2 = [
+            EventIR(1, (1, 0, 1), "monster", (100, 100, 10, 0, 0, False, 1, 0, 0), "GateGuard"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops_2 = (
+            ShopIR(
+                1, (1, -1, 0), "RescueShop", "gold", ("linear", 20, 0), 0,
+                (
+                    ShopOption("+500 HP", None, hp=500),
+                    ShopOption("+40 ATK", None, attack=40),
+                ),
+                remote=False,
+            ),
+        )
+        init_2 = IRState((1, 0, 0), 150, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=20, shop_counts=(0,))
+        ir_2 = StaticTowerIR("w2_defer_stat_rescue", cells_2, {}, events_2, init_2, (1, 0, 2), (1, 0, 2), shops=shops_2, objective="reach_goal")
+        an_2 = TowerAnalysis(ir_2)
+        h_2 = _shop_exchange_priority(an_2, 2.0, 1.0, 0.33)
+        sol_2_rs, _, exp_2_rs = bucketed_beam_search(
+            ir_2, an_2, 64, an_2.door_indices, h_2,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True, defer_hp_buys=True,
+        )
+        sol_2_py, _, exp_2_py = bucketed_beam_search(
+            ir_2, an_2, 64, an_2.door_indices, lambda n, sp: h_2(n, sp),
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True, defer_hp_buys=True,
+        )
+        self.assertIsNotNone(sol_2_rs)
+        self.assertIsNotNone(sol_2_py)
+        self.assertStateBitExact(sol_2_py.state, sol_2_rs.state, "W2 stat-first rescue")
+        self.assertEqual(exp_2_rs, exp_2_py)
+        fin_2, _, low_2 = ir_2.verify_records(ir_2.unpack_route(sol_2_rs), require_economy=True)
+        self.assertGreaterEqual(low_2, 1)
+        self.assertEqual(fin_2.hp, sol_2_rs.state.hp)
+
+        # Case 3: Wave 2(b) soft leaf-pocket deferral preserves armor-break completeness.
+        # SideGuard deals loss=900 > 3 * (5 ATK * 40 HP/stat = 200) to guard a +5 ATK gem,
+        # yet Boss DEF=24 requires that +5 ATK gem to break armor (hero starts at ATK=20, 0 gold).
+        cells_3 = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 2, 0), (1, 0, 1), (1, 0, 2)}
+        events_3 = [
+            EventIR(1, (1, 1, 0), "monster", (200, 100, 0, 0, 0, False, 1, 0, 0), "SideGuard"),
+            EventIR(2, (1, 2, 0), "stat", (2, 5), "AtkGem5"),
+            EventIR(3, (1, 0, 1), "monster", (20, 1, 24, 0, 0, True, 1, 0, 0), "HighDefBoss"),
+            EventIR(4, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        init_3 = IRState((1, 0, 0), 1000, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=(0,))
+        ir_3 = StaticTowerIR("w2_soft_pocket_armor_break", cells_3, {}, events_3, init_3, (1, 0, 2), (1, 0, 2), shops=shops_1, objective="reach_goal")
+        an_3 = TowerAnalysis(ir_3)
+        h_3 = _shop_exchange_priority(an_3, 2.0, 1.0, 0.33)
+        sol_3_rs, _, exp_3_rs = bucketed_beam_search(
+            ir_3, an_3, 64, an_3.door_indices, h_3,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True, defer_hp_buys=True,
+        )
+        sol_3_py, _, exp_3_py = bucketed_beam_search(
+            ir_3, an_3, 64, an_3.door_indices, lambda n, sp: h_3(n, sp),
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True, defer_hp_buys=True,
+        )
+        self.assertIsNotNone(sol_3_rs)
+        self.assertIsNotNone(sol_3_py)
+        self.assertStateBitExact(sol_3_py.state, sol_3_rs.state, "W2 soft pocket armor-break")
+        self.assertEqual(exp_3_rs, exp_3_py)
+        fin_3, _, low_3 = ir_3.verify_records(ir_3.unpack_route(sol_3_rs), require_economy=True)
+        self.assertGreaterEqual(low_3, 1)
+        self.assertEqual(fin_3.hp, sol_3_rs.state.hp)
+
 
 if __name__ == "__main__":
     unittest.main()

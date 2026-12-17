@@ -472,6 +472,7 @@ pub struct TowerCore<B: BitSet> {
     pub dead_end_pocket_xp: Box<[i64]>,
     pub npv_hp_per_gold: f64,
     pub npv_hp_per_xp: f64,
+    pub npv_hp_per_stat: f64,
     pub bucket_mask: B,
 }
 

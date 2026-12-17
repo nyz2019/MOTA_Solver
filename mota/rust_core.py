@@ -1169,6 +1169,7 @@ class RustTowerBridge:
         lazy_hp=True,
         diagnostics=None,
         allow_hp_buys=False,
+        defer_hp_buys=False,
         goal_progress_bonus=0.0,
         unreachable_hp=0,
         macro_cap_frac=None,
@@ -1177,13 +1178,14 @@ class RustTowerBridge:
     ):
         deadline_secs = None if deadline is None else max(0.0, deadline - perf_counter())
         args = self._encode_state(start_node.state)
+        hp_buy_mode = (1 if allow_hp_buys else 0) | (2 if defer_hp_buys else 0)
         opts = (
             int(width),
             int(extra_doors),
             bool(enable_macros),
             bool(stop_on_first),
             bool(lazy_hp),
-            bool(allow_hp_buys),
+            int(hp_buy_mode),
             float(goal_progress_bonus),
             None if hp_bound_gt is None else int(hp_bound_gt),
             deadline_secs,

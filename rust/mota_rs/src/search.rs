@@ -210,6 +210,7 @@ pub struct SearchConfig<B: BitSet> {
     pub macro_cap_frac_override: Option<f64>,
     pub diversity_mode: u8,
     pub score_mode: u8,
+    pub defer_hp_buys: bool,
     pub heur_spec: HeuristicSpec,
 }
 
@@ -2034,6 +2035,7 @@ fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
     traces: &mut T,
     entry: &BeamEntry<B>,
     hp_cap: i64,
+    defer_hp_buys: bool,
     diag: &mut SearchDiag,
     hp_extra: &mut Vec<BeamEntry<B>>,
 ) {
@@ -2048,17 +2050,26 @@ fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
         return;
     }
     let mut has_near_lethal = false;
+    let mut has_affordable = false;
     while let Some(idx) = cm.pop_lsb() {
         if let Some(loss) = core.battle_loss(idx, s.attack, s.defense, s.ward, s.hp, Some(&s.done)) {
-            if s.hp <= loss && loss < s.hp + hp_cap {
+            if loss < s.hp {
+                has_affordable = true;
+                if defer_hp_buys {
+                    return;
+                }
+            } else if loss < s.hp + hp_cap {
                 has_near_lethal = true;
-                break;
+                if !defer_hp_buys {
+                    break;
+                }
             }
         }
     }
-    if !has_near_lethal {
+    if !has_near_lethal || (defer_hp_buys && has_affordable) {
         return;
     }
+    let max_hp_steps = if defer_hp_buys { 2 } else { 4 };
     for si in 0..core.shops.len() {
         if !core.is_shop_avail(&entry.vis, &s.done, si) {
             continue;
@@ -2077,7 +2088,7 @@ fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
             }
             let mut cur_st = s.clone();
             let mut cur_tid = entry.trace_id;
-            for _ in 0..4 {
+            for _ in 0..max_hp_steps {
                 let ocell = if sh.remote { cur_st.at_cell } else { origin };
                 if let Some(nxt) = core.resolve_shop(&cur_st, si, oi, ocell) {
                     cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
@@ -2115,6 +2126,7 @@ fn expand_shop_beam<B: BitSet>(
     goal_progress_bonus: f64,
     diversity_mode: u8,
     score_mode: u8,
+    defer_hp_buys: bool,
     diag: &mut SearchDiag,
 ) -> Vec<BeamEntry<B>> {
     let mut dedup: FxHashMap<ParetoKey<B>, Vec<BeamEntry<B>>> = FxHashMap::default();
@@ -2229,7 +2241,7 @@ fn expand_shop_beam<B: BitSet>(
 
     if allow_hp_buys && core.max_pure_hp_buy > 0 {
         let mut hp_extra: Vec<BeamEntry<B>> = Vec::new();
-        let hp_cap = 4 * core.max_pure_hp_buy;
+        let hp_cap = (if defer_hp_buys { 2 } else { 4 }) * core.max_pure_hp_buy;
         if beam.len() >= PAR_SHOP_THRESHOLD {
             let sub_len = ((beam.len() + PAR_MAX_TASKS - 1) / PAR_MAX_TASKS).max(16);
             let par_hp: Vec<(LocalTraceBuf, SearchDiag, Vec<BeamEntry<B>>)> = beam
@@ -2239,7 +2251,7 @@ fn expand_shop_beam<B: BitSet>(
                     let mut ld = SearchDiag::default();
                     let mut cands = Vec::with_capacity(sub.len());
                     for entry in sub {
-                        expand_shop_hp_for_entry(core, &mut lt, entry, hp_cap, &mut ld, &mut cands);
+                        expand_shop_hp_for_entry(core, &mut lt, entry, hp_cap, defer_hp_buys, &mut ld, &mut cands);
                     }
                     (lt, ld, cands)
                 })
@@ -2258,7 +2270,7 @@ fn expand_shop_beam<B: BitSet>(
             let mut local_hp = Vec::new();
             for entry in beam.iter() {
                 local_hp.clear();
-                expand_shop_hp_for_entry(core, traces, entry, hp_cap, diag, &mut local_hp);
+                expand_shop_hp_for_entry(core, traces, entry, hp_cap, defer_hp_buys, diag, &mut local_hp);
                 for mut c in local_hp.drain(..) {
                     *next_seq += 1;
                     c.seq_id = *next_seq;
@@ -3139,6 +3151,44 @@ fn classify_reach<B: BitSet, T: TraceSink>(
             }
             return;
         }
+    } else if !core.is_full_clear
+        && core.has_shops
+        && core.npv_hp_per_stat > 0.0
+        && xp_val >= 0
+        && loss > 0
+        && !opened_gate
+        && !opened_shop
+    {
+        let after_new_any = crc
+            .words()
+            .iter()
+            .zip(cst.done.words())
+            .zip(contact_mask.words())
+            .any(|((&a, &b), &c)| (a & !b & !c) != 0);
+        if !after_new_any {
+            let after_gate = core
+                .gate_grp
+                .map_or(false, |gg| cv.test(gg) && !vis.test(gg));
+            let after_shop = (0..core.shops.len())
+                .any(|si| core.is_shop_avail(&cv, &cst.done, si) && !core.is_shop_avail(vis, &s.done, si));
+            let gained_key = (0..core.num_keys).any(|k| cst.keys.get(k) > s.keys.get(k));
+            if !after_gate && !after_shop && !gained_key && cst.hp < s.hp {
+                let d_hp = ((cst.hp - s.hp) + loss).max(0) as f64;
+                let d_stat = ((cst.attack - s.attack).max(0)
+                    + (cst.defense - s.defense).max(0)
+                    + (cst.ward - s.ward).max(0)) as f64;
+                let d_gold = (cst.gold - s.gold).max(0) as f64;
+                let d_xp = (cst.xp - s.xp).max(0) as f64;
+                let imm_val = d_hp
+                    + d_stat * core.npv_hp_per_stat
+                    + if core.npv_hp_per_gold > 0.0 { d_gold * core.npv_hp_per_gold } else { 0.0 }
+                    + if core.npv_hp_per_xp > 0.0 { d_xp * core.npv_hp_per_xp } else { 0.0 };
+                if (loss as f64) > 3.0 * imm_val {
+                    hp_pocket_doors.push((ctid, cst, cv, crc, cblk));
+                    return;
+                }
+            }
+        }
     }
 
     if loss > *max_unlocking_loss {
@@ -3294,7 +3344,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                             idx,
                             origin,
                             cfg.score_mode,
-                            cfg.allow_hp_buys,
+                            cfg.allow_hp_buys || cfg.defer_hp_buys,
                             true,
                             diag,
                         ) {
@@ -3500,7 +3550,7 @@ fn expand_node<B: BitSet, T: TraceSink>(
                                         idx,
                                         origin,
                                         cfg.score_mode,
-                                        cfg.allow_hp_buys,
+                                        cfg.allow_hp_buys || cfg.defer_hp_buys,
                                         false,
                                         diag,
                                     ) {
@@ -3665,8 +3715,12 @@ fn expand_node<B: BitSet, T: TraceSink>(
     let mut has_unlocking = !unlocking_out.is_empty();
     out.extend(unlocking_out);
 
+    for try_hp_rescue in if cfg.defer_hp_buys { [false, true] } else { [true, false] } {
+    if has_unlocking || !core.has_shops || !core.has_shop_funds(s) {
+        break;
+    }
     // Shop Rescue 1: buy HP to pass minimum-loss unaffordable unlocking monster.
-    if !strict_no_hp && core.has_shops && !has_unlocking && !unaffordable_unlock_monsters.is_empty() && core.has_shop_funds(s) {
+    if try_hp_rescue && !strict_no_hp && (!cfg.defer_hp_buys || cfg.allow_hp_buys) && !unaffordable_unlock_monsters.is_empty() {
         let &(_, m_idx) = unaffordable_unlock_monsters
             .iter()
             .min_by_key(|&&(l, _)| l)
@@ -3731,10 +3785,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
     }
 
     // Shop Rescue 2a & 2b: buy stat upgrades to reduce loss or break armor.
-    if core.has_shops
-        && !has_unlocking
+    if !try_hp_rescue
         && (!unaffordable_unlock_monsters.is_empty() || !unbreakable_unlock_monsters.is_empty())
-        && core.has_shop_funds(s)
     {
         let (r_best_atk, r_best_def) = if strict_no_hp {
             best_pure_fixed_rates(core, vis, &s.done, &s.shop_counts)
@@ -3957,6 +4009,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
             }
         }
     }
+
+    } // end rescue_order
 
     if cfg.enable_macros
         && (!rem_gems_cur.is_zero() || core.key_mask.intersects_not(&s.done))
@@ -4683,6 +4737,7 @@ pub fn bucketed_beam_search<B: BitSet>(
                     cfg.goal_progress_bonus,
                     cfg.diversity_mode,
                     cfg.score_mode,
+                    cfg.defer_hp_buys,
                     &mut diag,
                 );
                 diag.shop_beam_ns += t_sh.elapsed().as_nanos() as u64;

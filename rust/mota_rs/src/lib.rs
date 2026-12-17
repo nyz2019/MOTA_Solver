@@ -120,7 +120,7 @@ mod py_bridge {
         bool,        // enable_macros
         bool,        // stop_on_first
         bool,        // lazy_hp
-        bool,        // allow_hp_buys
+        u8,          // hp_buy_mode (bit0=allow_hp_buys, bit1=defer_hp_buys)
         f64,         // goal_progress_bonus
         Option<i64>, // hp_bound_gt
         Option<f64>, // deadline_secs
@@ -596,6 +596,35 @@ mod py_bridge {
         }
         let leaf_hp_sum = ChunkSumTable::from_values(&leaf_hp_vals);
 
+        let npv_hp_per_stat = {
+            let mut best_ratio = 0.0f64;
+            for sh in &shops {
+                let mut sh_max_hp = 0i64;
+                let mut sh_min_stat = i64::MAX;
+                for opt in &sh.options {
+                    if !opt.keys.is_empty() {
+                        continue;
+                    }
+                    if opt.hp > 0 && opt.attack == 0 && opt.defense == 0 && opt.ward == 0 {
+                        if opt.hp > sh_max_hp {
+                            sh_max_hp = opt.hp;
+                        }
+                    }
+                    let st_sum = opt.attack + opt.defense + opt.ward;
+                    if st_sum > 0 && st_sum < sh_min_stat {
+                        sh_min_stat = st_sum;
+                    }
+                }
+                if sh_max_hp > 0 && sh_min_stat < i64::MAX {
+                    let r = (sh_max_hp as f64) / (sh_min_stat as f64);
+                    if r > best_ratio {
+                        best_ratio = r;
+                    }
+                }
+            }
+            best_ratio
+        };
+
         TowerCore {
             num_events,
             num_groups,
@@ -711,6 +740,7 @@ mod py_bridge {
             dead_end_pocket_xp: r2_npv.3.clone().into_boxed_slice(),
             npv_hp_per_gold: r2_npv.4,
             npv_hp_per_xp: r2_npv.5,
+            npv_hp_per_stat,
             bucket_mask: B::from_le_bytes(&r2_npv.6, words),
         }
     }
@@ -1291,7 +1321,7 @@ mod py_bridge {
                 enable_macros,
                 stop_on_first,
                 lazy_hp,
-                allow_hp_buys,
+                hp_buy_mode,
                 goal_progress_bonus,
                 hp_bound_gt,
                 deadline_secs,
@@ -1299,6 +1329,8 @@ mod py_bridge {
                 diversity_mode,
                 score_mode,
             ) = opts;
+            let allow_hp_buys = (hp_buy_mode & 1) != 0;
+            let defer_hp_buys = (hp_buy_mode & 2) != 0;
             let (adm_b, edm_b, aem_b, td_b, tc_b, uhp_b) = masks;
 
             macro_rules! run_tier {
@@ -1322,6 +1354,7 @@ mod py_bridge {
                         macro_cap_frac_override,
                         diversity_mode,
                         score_mode,
+                        defer_hp_buys,
                         heur_spec: hs,
                     };
                     let uhp = BitSet::from_le_bytes(&uhp_b, $core.words);
