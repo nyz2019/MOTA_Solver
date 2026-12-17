@@ -2147,6 +2147,65 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertEqual(sol_k_rs.state.hp, sol_k_py.state.hp)
         self.assertEqual(sol_k_rs.state.done, sol_k_py.state.done)
 
+    def test_wave2_s1_bucket_mask_decoupling_rust_python_parity(self):
+        """Wave 2: s1_bucket_mask decouples dead-end optional monsters from bucket progression while preserving work_mask."""
+        from mota.static_solver import _SearchDiagnostics
+
+        # Dead-end leaf monster m_opt (idx=1) is profitable (loss=20 <= 10G * 10 HP/G = 100),
+        # so it is NOT pruned by NPV, yet it must be excluded from s1_bucket_mask while remaining in work_mask.
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0),
+            (1, 0, -1),  # shop
+            (1, 1, 1),   # dead-end optional monster
+        }
+        events = [
+            EventIR(1, (1, 2, 0), "monster", (30, 15, 10, 0, 0, False, 1, 0, 0), "m_mand"),
+            # m_opt: hp=30, atk=20, def=10, gold=10; hero atk=20,def=10 -> 2 hits -> loss = 2*(20-10) = 20
+            EventIR(2, (1, 1, 1), "monster", (30, 20, 10, 0, 0, False, 1, 0, 10), "m_opt"),
+            EventIR(3, (1, 3, 0), "goal", 0, "Goal"),
+        ]
+        shops = (
+            ShopIR(
+                0, (1, 0, -1), "Shop", "gold", ("linear", 20, 10), 0,
+                (
+                    ShopOption("+200HP", None, hp=200),
+                    ShopOption("+2ATK", None, attack=2),
+                ),
+            ),
+        )
+        init = IRState((1, 0, 0), 500, 20, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=10, shop_counts=(0,))
+        ir = StaticTowerIR(
+            "w2_bucket_mask", cells, {}, events, init,
+            (1, 3, 0), (1, 3, 0), shops=shops, objective="reach_goal",
+        )
+        an = TowerAnalysis(ir)
+        self.assertTrue(bool(an.dead_end_opt_mask & (1 << 1)))
+        self.assertTrue(bool(an.work_mask & (1 << 1)))
+        self.assertFalse(bool(an.s1_bucket_mask & (1 << 1)))
+        self.assertTrue(bool(an.s1_bucket_mask & (1 << 0)))
+
+        h = _shop_exchange_priority(an, 1.5, 1.0, 0.33)
+        diag_rs = _SearchDiagnostics([], [])
+        sol_rs, _, exp_rs = bucketed_beam_search(
+            ir, an, 32, an.door_indices, h,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_rs,
+        )
+        diag_py = _SearchDiagnostics([], [])
+        sol_py, _, exp_py = bucketed_beam_search(
+            ir, an, 32, an.door_indices, lambda n, sp: h(n, sp),
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_py,
+        )
+        self.assertIsNotNone(sol_rs)
+        self.assertIsNotNone(sol_py)
+        self.assertStateBitExact(sol_py.state, sol_rs.state, "w2 s1_bucket_mask decoupling")
+        self.assertEqual(exp_rs, exp_py)
+        recs = ir.unpack_route(sol_rs)
+        fin, _, lowest = ir.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(lowest, 1)
+        self.assertEqual(fin.hp, sol_rs.state.hp)
+
 
 if __name__ == "__main__":
     unittest.main()

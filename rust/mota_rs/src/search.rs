@@ -4398,7 +4398,7 @@ pub fn bucketed_beam_search<B: BitSet>(
         prog_mask.assign_or(&core.work_mask, &core.gem_mask);
     }
 
-    let b0 = core.work_mask.count_and(&root_st.done) as usize;
+    let b0 = core.bucket_mask.count_and(&root_st.done) as usize;
     let mut best: Option<(u32, i64, (i64, i64))> = None;
     let mut best_near_tid = root_tid;
     let mut best_near_state = root_st.clone();
@@ -4558,7 +4558,7 @@ pub fn bucketed_beam_search<B: BitSet>(
                 }
             };
 
-            let mut dest_b = core.work_mask.count_and(&new_st.done) as usize;
+            let mut dest_b = core.bucket_mask.count_and(&new_st.done) as usize;
             if dest_b <= b {
                 dest_b = b + 1;
             }
@@ -4864,7 +4864,7 @@ pub fn bucketed_beam_search<B: BitSet>(
                                     }
                                 };
 
-                                let mut dest_b = core.work_mask.count_and(&new_st.done) as usize;
+                                let mut dest_b = core.bucket_mask.count_and(&new_st.done) as usize;
                                 if dest_b <= b {
                                     dest_b = b + 1;
                                 }

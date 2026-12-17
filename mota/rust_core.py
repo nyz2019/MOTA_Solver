@@ -947,6 +947,7 @@ class RustTowerBridge:
             [int(x) for x in getattr(analysis, "dead_end_pocket_xp", (0,) * num_events)],
             float(getattr(analysis, "npv_hp_per_gold", -1.0)),
             float(getattr(analysis, "npv_hp_per_xp", -1.0)),
+            int_to_le_bytes(getattr(analysis, "s1_bucket_mask", getattr(analysis, "work_mask", 0)), event_bytes),
         )
 
         raw = _EXT.PyRustTowerCore(

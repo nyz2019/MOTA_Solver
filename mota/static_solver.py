@@ -1399,6 +1399,11 @@ class TowerAnalysis:
                         pocket_xp[m] = p_x
 
         self.dead_end_opt_mask = dead_mask
+        self.s1_bucket_mask = (
+            (self.work_mask & ~self.dead_end_opt_mask)
+            if (not self.uses_s2_spatial and not self.is_full_clear and self.dead_end_opt_mask)
+            else self.work_mask
+        )
         self.dead_end_pocket_hp = tuple(pocket_hp)
         self.dead_end_pocket_gold = tuple(pocket_gold)
         self.dead_end_pocket_xp = tuple(pocket_xp)
@@ -8187,7 +8192,7 @@ def bucketed_beam_search(
             and has_hazards
             and (getattr(tower, "uses_dynamic_walk", False) or getattr(analysis, "has_hp_punish", False))
         )
-        else work_mask
+        else getattr(analysis, "s1_bucket_mask", work_mask)
     )
     gem_prog = analysis.gem_mask & ~(analysis.ward_gem_mask if getattr(analysis, "high_purge_mask", 0) else 0)
     prog_mask = tower.required if getattr(analysis, "is_full_clear", True) else (work_mask | gem_prog)

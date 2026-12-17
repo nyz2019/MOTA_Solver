@@ -111,7 +111,7 @@ mod py_bridge {
         i32,
         Vec<(usize, Vec<(usize, PyEnemyTuple)>)>,
     );
-    type PyR2Npv = (Vec<u8>, Vec<i64>, Vec<i64>, Vec<i64>, f64, f64);
+    type PyR2Npv = (Vec<u8>, Vec<i64>, Vec<i64>, Vec<i64>, f64, f64, Vec<u8>);
 
     type PyHeurSpecTuple = (u8, (f64, f64, f64, f64), bool, Option<Vec<f64>>);
     type PySearchOptsTuple = (
@@ -711,6 +711,7 @@ mod py_bridge {
             dead_end_pocket_xp: r2_npv.3.clone().into_boxed_slice(),
             npv_hp_per_gold: r2_npv.4,
             npv_hp_per_xp: r2_npv.5,
+            bucket_mask: B::from_le_bytes(&r2_npv.6, words),
         }
     }
 
