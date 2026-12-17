@@ -111,6 +111,7 @@ mod py_bridge {
         i32,
         Vec<(usize, Vec<(usize, PyEnemyTuple)>)>,
     );
+    type PyR2Npv = (Vec<u8>, Vec<i64>, Vec<i64>, Vec<i64>, f64, f64);
 
     type PyHeurSpecTuple = (u8, (f64, f64, f64, f64), bool, Option<Vec<f64>>);
     type PySearchOptsTuple = (
@@ -316,6 +317,7 @@ mod py_bridge {
         r2_masks_b: &PyR2EvMasksB,
         r2_cuts: &PyR2CutsTables,
         r2_mg: &(Vec<(EnemyData, Vec<u8>, u32, i64, Vec<i64>, bool)>, u32, bool, Vec<(i32, Vec<u8>)>, i32, i32, PyEnemyMutationsList),
+        r2_npv: &PyR2Npv,
     ) -> TowerCore<B> {
         let words = num_events.max(num_groups).max(1).div_ceil(64);
         let mut event_prereqs = vec![None; num_events].into_boxed_slice();
@@ -703,6 +705,12 @@ mod py_bridge {
             goal_dist_tiers,
             goal_d0: r2_mg.4,
             goal_fallback_d: r2_mg.5,
+            dead_end_opt_mask: B::from_le_bytes(&r2_npv.0, words),
+            dead_end_pocket_hp: r2_npv.1.clone().into_boxed_slice(),
+            dead_end_pocket_gold: r2_npv.2.clone().into_boxed_slice(),
+            dead_end_pocket_xp: r2_npv.3.clone().into_boxed_slice(),
+            npv_hp_per_gold: r2_npv.4,
+            npv_hp_per_xp: r2_npv.5,
         }
     }
 
@@ -845,6 +853,7 @@ mod py_bridge {
             r2_masks_b: PyR2EvMasksB,
             r2_cuts: PyR2CutsTables,
             r2_monsters_goal: PyR2MonstersGoal,
+            r2_npv: PyR2Npv,
         ) -> PyResult<Self> {
             let events: Box<[EventKindData]> = event_specs
                 .into_iter()
@@ -1017,6 +1026,7 @@ mod py_bridge {
                         &r2_masks_b,
                         &r2_cuts,
                         &r2_mg,
+                        &r2_npv,
                     )
                 };
             }

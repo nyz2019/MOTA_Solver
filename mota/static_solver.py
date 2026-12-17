@@ -1185,6 +1185,223 @@ class TowerAnalysis:
             if (rc_wo_sen & self.scale_mask) == self.scale_mask:
                 self.defer_sentries_until_scales = True
         self.defer_vampire_mask = (self.vampire_mask & self.mandatory_monsters) or self.vampire_mask
+        self._compute_dead_end_opt_pockets()
+
+    def _compute_dead_end_opt_pockets(self):
+        """Identify pure optional dead-end monster pockets and conservative NPV shop rates (S1)."""
+        n = self.num_events
+        tower = self.tower
+        # First pass: derive conservative HP-per-stat parity across shops that offer both HP and stats
+        # (used to credit combo HP+ATK/DEF shop options without undervaluing their stat component).
+        max_hp_per_stat = 0.0
+        for sh in self.shops:
+            if sh.pricing[0] == "linear" and len(sh.pricing) >= 3 and sh.pricing[2] < 0:
+                continue
+            sh_hp_rate = 0.0
+            sh_stat_rate = 0.0
+            for opt in sh.options:
+                if opt.keys:
+                    continue
+                min_c = opt.cost if opt.cost is not None else (sh.pricing[1] if len(sh.pricing) >= 2 else 0)
+                if min_c <= 0:
+                    continue
+                st_sum = max(0, opt.attack) + max(0, opt.defense) + max(0, opt.ward)
+                if opt.hp > 0 and st_sum == 0:
+                    sh_hp_rate = max(sh_hp_rate, opt.hp / min_c)
+                elif st_sum > 0 and opt.hp == 0:
+                    sh_stat_rate = max(sh_stat_rate, st_sum / min_c)
+            if sh_hp_rate > 0.0 and sh_stat_rate > 0.0:
+                max_hp_per_stat = max(max_hp_per_stat, sh_hp_rate / sh_stat_rate)
+
+        has_gold_sink = self.has_gold_shops or self.has_tolls or bool(self.paid_trade_mask)
+        if not has_gold_sink:
+            npv_g = 0.0
+        elif self.has_tolls or bool(self.paid_trade_mask):
+            npv_g = -1.0
+        else:
+            max_g = 0.0
+            unbounded_g = False
+            for sh in self.shops:
+                if sh.currency != "gold":
+                    continue
+                if sh.pricing[0] == "linear" and len(sh.pricing) >= 3 and sh.pricing[2] < 0:
+                    unbounded_g = True
+                    break
+                for opt in sh.options:
+                    min_c = opt.cost if opt.cost is not None else (sh.pricing[1] if len(sh.pricing) >= 2 else 0)
+                    if min_c <= 0:
+                        unbounded_g = True
+                        break
+                    if opt.hp > 0 and not opt.keys:
+                        st_sum = max(0, opt.attack) + max(0, opt.defense) + max(0, opt.ward)
+                        if st_sum > 0 and max_hp_per_stat <= 0.0:
+                            unbounded_g = True
+                            break
+                        rate = (opt.hp + st_sum * max_hp_per_stat) / min_c
+                        if rate > max_g:
+                            max_g = rate
+                if unbounded_g:
+                    break
+            npv_g = -1.0 if (unbounded_g or max_g <= 0.0) else max_g
+
+        if not self.has_xp_shops:
+            npv_x = 0.0
+        else:
+            max_x = 0.0
+            unbounded_x = False
+            for sh in self.shops:
+                if sh.currency != "xp":
+                    continue
+                if sh.pricing[0] == "linear" and len(sh.pricing) >= 3 and sh.pricing[2] < 0:
+                    unbounded_x = True
+                    break
+                for opt in sh.options:
+                    min_c = opt.cost if opt.cost is not None else (sh.pricing[1] if len(sh.pricing) >= 2 else 0)
+                    if min_c <= 0:
+                        unbounded_x = True
+                        break
+                    if opt.hp > 0 and not opt.keys:
+                        st_sum = max(0, opt.attack) + max(0, opt.defense) + max(0, opt.ward)
+                        if st_sum > 0 and max_hp_per_stat <= 0.0:
+                            unbounded_x = True
+                            break
+                        rate = (opt.hp + st_sum * max_hp_per_stat) / min_c
+                        if rate > max_x:
+                            max_x = rate
+                if unbounded_x:
+                    break
+            npv_x = -1.0 if (unbounded_x or max_x <= 0.0) else max_x
+
+        self.npv_hp_per_gold = float(npv_g)
+        self.npv_hp_per_xp = float(npv_x)
+        pocket_hp = [0] * n
+        pocket_gold = [0] * n
+        pocket_xp = [0] * n
+        dead_mask = 0
+
+        if (
+            not self.uses_s2_spatial
+            and not self.is_full_clear
+            and self.is_symmetric
+            and not getattr(tower, "growth", ())
+            and not getattr(tower, "enemy_mutations", None)
+        ):
+            start_grp = self._parts.get(tower.initial.at, -1)
+            edges = self._edges
+            n_grp = len(edges)
+            if start_grp >= 0 and n_grp > 0:
+                imp_g_mask = 1 << start_grp
+                for sm in self.shop_vis_mask:
+                    imp_g_mask |= sm
+                if self.gate_grp >= 0:
+                    imp_g_mask |= 1 << self.gate_grp
+
+                structural_ev = (
+                    self.gem_mask
+                    | self.key_mask
+                    | self.door_mask
+                    | self.mandatory_monsters
+                    | self.prereq_sources
+                    | self.scale_mask
+                    | self.toll_mask
+                    | self.paid_trade_mask
+                    | self.goal_guard_mask
+                    | self.boss_mask
+                    | self.mutated_monster_mask
+                    | tower.sentries
+                    | self.vampire_mask
+                )
+                events = tower.events
+                grp_evs = [[] for _ in range(n_grp)]
+                for i, ev in enumerate(events):
+                    if ev.kind in ("goal", "tool", "equip", "stat"):
+                        structural_ev |= 1 << i
+                    eg = self.event_group[i]
+                    if 0 <= eg < n_grp:
+                        grp_evs[eg].append(i)
+
+                opt_m = self.monster_mask & ~structural_ev
+                rem_m = opt_m
+                while rem_m:
+                    mb = rem_m & -rem_m
+                    rem_m ^= mb
+                    m = mb.bit_length() - 1
+                    g = self.event_group[m]
+                    if g < 0 or (imp_g_mask & (1 << g)):
+                        continue
+                    gbit = 1 << g
+                    nbrs = edges[g] & ~gbit
+                    if nbrs.bit_count() <= 1:
+                        pocket_g = 0
+                    else:
+                        vis = 1 << start_grp
+                        fr = vis
+                        while fr:
+                            b = fr & -fr
+                            fr ^= b
+                            nxt = edges[b.bit_length() - 1] & ~(vis | gbit)
+                            if nxt:
+                                vis |= nxt
+                                fr |= nxt
+                        unreach = nbrs & ~vis
+                        if not unreach:
+                            continue
+                        pocket_g = unreach
+                        fr2 = unreach
+                        while fr2:
+                            b = fr2 & -fr2
+                            fr2 ^= b
+                            nxt = edges[b.bit_length() - 1] & ~(vis | gbit | pocket_g)
+                            if nxt:
+                                pocket_g |= nxt
+                                fr2 |= nxt
+                    if pocket_g & imp_g_mask:
+                        continue
+                    ok = True
+                    p_hp = 0
+                    mv = events[m].value
+                    p_g = mv[8] if len(mv) > 8 and mv[8] > 0 else 0
+                    p_x = mv[3] if mv[3] > 0 else 0
+                    rem_pg = pocket_g
+                    while rem_pg:
+                        gb = rem_pg & -rem_pg
+                        rem_pg ^= gb
+                        for ei in grp_evs[gb.bit_length() - 1]:
+                            if structural_ev & (1 << ei):
+                                ok = False
+                                break
+                            ev = events[ei]
+                            ek = ev.kind
+                            if ek == "hp":
+                                if ev.value > 0:
+                                    p_hp += ev.value
+                            elif ek == "gold":
+                                if ev.value > 0:
+                                    p_g += ev.value
+                            elif ek == "xp":
+                                if ev.value > 0:
+                                    p_x += ev.value
+                            elif ek == "monster":
+                                ev_v = ev.value
+                                if len(ev_v) > 8 and ev_v[8] > 0:
+                                    p_g += ev_v[8]
+                                if ev_v[3] > 0:
+                                    p_x += ev_v[3]
+                            else:
+                                ok = False
+                                break
+                        if not ok:
+                            break
+                    if ok:
+                        dead_mask |= mb
+                        pocket_hp[m] = p_hp
+                        pocket_gold[m] = p_g
+                        pocket_xp[m] = p_x
+
+        self.dead_end_opt_mask = dead_mask
+        self.dead_end_pocket_hp = tuple(pocket_hp)
+        self.dead_end_pocket_gold = tuple(pocket_gold)
+        self.dead_end_pocket_xp = tuple(pocket_xp)
 
     def zero_loss_mask(self, attack, defense, ward):
         """Cached bitmask of all non-boss monsters taking 0 HP loss at given stats."""
@@ -6635,6 +6852,24 @@ def _expand_node_s2(
                     )
 
 
+def _npv_exceeds_bound(
+    loss, direct_hp, gain_gold, gain_xp, has_gold_sink, has_xp_shops, npv_g, npv_x
+):
+    """True when fight loss strictly exceeds the optimistic shop-equivalent HP value."""
+    if loss <= 0:
+        return False
+    eq = float(direct_hp)
+    if has_gold_sink and gain_gold > 0:
+        if npv_g < 0.0:
+            return False
+        eq += float(gain_gold) * npv_g
+    if has_xp_shops and gain_xp > 0:
+        if npv_x < 0.0:
+            return False
+        eq += float(gain_xp) * npv_x
+    return float(loss) > eq
+
+
 def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
                 extra_door_mask, extra_doors=0, allowed_event_mask=None,
                 enable_macros=False, lazy_hp=True, diagnostics=None, score_mode="hp",
@@ -6668,6 +6903,14 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     gate_bit = getattr(analysis, "gate_group_bit", 0)
     has_shops = getattr(analysis, "has_shops", False)
     has_key_sell_shops = getattr(analysis, "has_key_sell_shops", False)
+    has_buyable_keys = bool(getattr(analysis, "buyable_key_colors", ()))
+    dead_end_opt_mask = getattr(analysis, "dead_end_opt_mask", 0)
+    dead_end_pocket_hp = getattr(analysis, "dead_end_pocket_hp", ())
+    dead_end_pocket_gold = getattr(analysis, "dead_end_pocket_gold", ())
+    dead_end_pocket_xp = getattr(analysis, "dead_end_pocket_xp", ())
+    npv_hp_per_gold = getattr(analysis, "npv_hp_per_gold", -1.0)
+    npv_hp_per_xp = getattr(analysis, "npv_hp_per_xp", -1.0)
+    npv_active = (not getattr(analysis, "is_full_clear", True)) and (not can_rank) and (allowed_event_mask is None)
     has_tolls = getattr(analysis, "has_tolls", False)
     toll_mask = getattr(analysis, "toll_mask", 0)
     has_xp_shops = getattr(analysis, "has_xp_shops", False)
@@ -7062,6 +7305,23 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                     if has_shops:
                         unaffordable_unlock_monsters.append((loss, idx))
                 continue
+            if npv_active and (dead_end_opt_mask & ebit) and loss > 0:
+                if _npv_exceeds_bound(
+                    loss,
+                    dead_end_pocket_hp[idx],
+                    dead_end_pocket_gold[idx],
+                    dead_end_pocket_xp[idx],
+                    has_gold_sink,
+                    has_xp_shops,
+                    npv_hp_per_gold,
+                    npv_hp_per_xp,
+                ):
+                    if has_buyable_keys and dead_end_pocket_gold[idx] > 0:
+                        non_unlocking_monsters.append((loss / max(e.value[3], 1), loss, idx))
+                    else:
+                        if diagnostics is not None:
+                            diagnostics.dead_end_pruned += 1
+                    continue
             if analysis.is_unlocking(s.done, vis, contact_mask, idx):
                 origin = analysis.pick_origin(vis, idx)
                 if origin is None:
@@ -7317,6 +7577,24 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             earns_currency = ((has_gold_sink and gold_val > 0)
                               or (has_xp_shops and cand.state.xp > s.xp))
             if not is_full_clear and net_hp <= 0 and not can_rank and not earns_currency:
+                continue
+            if (
+                npv_active
+                and net_hp <= 0
+                and not (has_buyable_keys and gold_val > 0)
+                and _npv_exceeds_bound(
+                    loss,
+                    max(0, net_hp + loss),
+                    gold_val,
+                    max(0, cand.state.xp - s.xp),
+                    has_gold_sink,
+                    has_xp_shops,
+                    npv_hp_per_gold,
+                    npv_hp_per_xp,
+                )
+            ):
+                if diagnostics is not None:
+                    diagnostics.dead_end_pruned += 1
                 continue
             if need_hp or (net_hp > 0 and s.hp <= max_unlocking_loss + loss):
                 yielded_any = True

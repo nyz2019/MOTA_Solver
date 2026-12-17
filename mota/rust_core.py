@@ -940,6 +940,15 @@ class RustTowerBridge:
             enemy_mutations_spec,
         )
 
+        r2_npv = (
+            int_to_le_bytes(getattr(analysis, "dead_end_opt_mask", 0), event_bytes),
+            [int(x) for x in getattr(analysis, "dead_end_pocket_hp", (0,) * num_events)],
+            [int(x) for x in getattr(analysis, "dead_end_pocket_gold", (0,) * num_events)],
+            [int(x) for x in getattr(analysis, "dead_end_pocket_xp", (0,) * num_events)],
+            float(getattr(analysis, "npv_hp_per_gold", -1.0)),
+            float(getattr(analysis, "npv_hp_per_xp", -1.0)),
+        )
+
         raw = _EXT.PyRustTowerCore(
             num_events,
             num_groups,
@@ -984,6 +993,7 @@ class RustTowerBridge:
             r2_masks_b,
             r2_cuts,
             r2_monsters_goal,
+            r2_npv,
         )
         return cls(
             raw,

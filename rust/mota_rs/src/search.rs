@@ -3147,6 +3147,36 @@ fn classify_reach<B: BitSet, T: TraceSink>(
     unlocking_out.push((ctid, cst, cv, crc, cblk));
 }
 
+#[inline]
+fn npv_exceeds_bound(
+    loss: i64,
+    direct_hp: i64,
+    gain_gold: i64,
+    gain_xp: i64,
+    has_gold_sink: bool,
+    has_xp_shops: bool,
+    npv_g: f64,
+    npv_x: f64,
+) -> bool {
+    if loss <= 0 {
+        return false;
+    }
+    let mut eq = direct_hp as f64;
+    if has_gold_sink && gain_gold > 0 {
+        if npv_g < 0.0 {
+            return false;
+        }
+        eq += gain_gold as f64 * npv_g;
+    }
+    if has_xp_shops && gain_xp > 0 {
+        if npv_x < 0.0 {
+            return false;
+        }
+        eq += gain_xp as f64 * npv_x;
+    }
+    (loss as f64) > eq
+}
+
 #[allow(clippy::too_many_arguments)]
 fn expand_node<B: BitSet, T: TraceSink>(
     core: &TowerCore<B>,
@@ -3183,6 +3213,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
 
     let has_gold_sink = core.has_gold_shops || core.has_tolls;
     let can_spend_gold = has_gold_sink || core.has_xp_shops;
+    let has_buyable_keys = core.buyable_key_colors.iter().any(|&b| b);
+    let npv_active = !core.is_full_clear && !can_rank && cfg.allowed_event_mask.is_none();
     let use_lazy = cfg.lazy_hp
         && core.is_symmetric
         && (!rem_gems_cur.is_zero() || core.has_shops)
@@ -3571,6 +3603,28 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         }
                     }
                     continue;
+                }
+                if npv_active && core.dead_end_opt_mask.test(idx) && loss > 0 {
+                    let de_hp = core.dead_end_pocket_hp[idx];
+                    let de_g = core.dead_end_pocket_gold[idx];
+                    let de_x = core.dead_end_pocket_xp[idx];
+                    if npv_exceeds_bound(
+                        loss,
+                        de_hp,
+                        de_g,
+                        de_x,
+                        has_gold_sink,
+                        core.has_xp_shops,
+                        core.npv_hp_per_gold,
+                        core.npv_hp_per_xp,
+                    ) {
+                        if has_buyable_keys && de_g > 0 {
+                            non_unlocking_monsters.push((loss as f64 / en.xp.max(1) as f64, loss, idx));
+                        } else {
+                            diag.dead_end_pruned += 1;
+                        }
+                        continue;
+                    }
                 }
                 if core.is_unlocking(&s.done, vis, &contact_mask, idx) {
                     if let Some(origin) = core.pick_origin(vis, idx) {
@@ -3976,6 +4030,23 @@ fn expand_node<B: BitSet, T: TraceSink>(
             let earns_currency =
                 (has_gold_sink && gold_val > 0) || (core.has_xp_shops && cst.xp > s.xp);
             if !core.is_full_clear && net_hp <= 0 && !can_rank && !earns_currency {
+                continue;
+            }
+            if npv_active
+                && net_hp <= 0
+                && !(has_buyable_keys && gold_val > 0)
+                && npv_exceeds_bound(
+                    loss,
+                    (net_hp + loss).max(0),
+                    gold_val,
+                    (cst.xp - s.xp).max(0),
+                    has_gold_sink,
+                    core.has_xp_shops,
+                    core.npv_hp_per_gold,
+                    core.npv_hp_per_xp,
+                )
+            {
+                diag.dead_end_pruned += 1;
                 continue;
             }
             if need_hp || (net_hp > 0 && s.hp <= max_unlocking_loss + loss) {

@@ -2015,6 +2015,138 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertEqual(sol_rs.state.attack, sol_py.state.attack)
         self.assertEqual(sol_rs.state.defense, sol_py.state.defense)
 
+    def test_dead_end_opt_npv_pruning_rust_python_parity(self):
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.static_solver import (
+            _SearchDiagnostics,
+            TowerAnalysis,
+            _shop_exchange_priority,
+            bucketed_beam_search,
+        )
+
+        # Case 1: Pure optional multi-monster dead-end pocket (neg-NPV) + positive-NPV pocket
+        # Layout:
+        #   (1,0,0) start -- (1,1,0) shop -- (1,2,0) hub -- (1,3,0) goal_guard -- (1,4,0) goal
+        #   Neg-NPV multi-monster pocket north of hub: (1,2,1) m_bad -> (1,2,2) m_inner -> (1,2,3) pot(+100)
+        #   Pos-NPV pocket south of hub: (1,2,-1) m_good -> (1,2,-2) pot(+400)
+        cells = {
+            (1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0), (1, 3, 0), (1, 4, 0),
+            (1, 2, 1), (1, 2, 2), (1, 2, 3),
+            (1, 2, -1), (1, 2, -2),
+        }
+        events = [
+            EventIR(1, (1, 3, 0), "monster", (60, 20, 10, 0, 0, False, 1, 0, 0), "guard"),
+            EventIR(2, (1, 4, 0), "goal", 0, "goal"),
+            # m_bad: atk=25, def=10, hp=200 => at hero(20/10) takes 19*15=285? Wait: hero(25/10): 14 hits => 13*15=195?
+            # Make hero(20/10) vs m_bad(hp=300, atk=60, def=10, gold=5, xp=0): 30 hits => 29*50 = 1450 loss!
+            # Pocket has m_inner(gold=5) + pot(+100); shop gives +200 HP / 20G => 10 HP/G.
+            # Max pocket eqHP = 100 + 10*10 = 200 << 1450 => strictly negative NPV!
+            EventIR(3, (1, 2, 1), "monster", (300, 60, 10, 0, 0, False, 1, 0, 5), "m_bad"),
+            EventIR(4, (1, 2, 2), "monster", (20, 15, 5, 0, 0, False, 1, 0, 5), "m_inner"),
+            EventIR(5, (1, 2, 3), "hp", 100, "pot_bad"),
+            # m_good: hp=40, atk=25, def=10, gold=10 => at hero(20/10): 4 hits => 3*15 = 45 loss << 400 + 100 = 500 eqHP!
+            EventIR(6, (1, 2, -1), "monster", (40, 25, 10, 0, 0, False, 1, 0, 10), "m_good"),
+            EventIR(7, (1, 2, -2), "hp", 400, "pot_good"),
+        ]
+        shops = (
+            ShopIR(
+                0, (1, 0, 1), "GoldShop", "gold", ("linear", 20, 5), 0,
+                (
+                    ShopOption("+2ATK", None, attack=2),
+                    ShopOption("+200HP", None, hp=200),
+                ),
+            ),
+        )
+        init = IRState(
+            at=(1, 0, 0), hp=2000, attack=20, defense=10, ward=0, xp=0, rank=0,
+            keys=(0, 0, 0, 0), done=0, gold=0, shop_counts=(0,),
+        )
+        ir = StaticTowerIR("npv_dead_end_parity", cells, {}, events, init, (1, 4, 0), (1, 4, 0), shops=shops, objective="reach_goal")
+        an = TowerAnalysis(ir)
+        # m_bad (idx=2) and m_good (idx=5) must both be detected as pure dead-end optional pockets
+        self.assertTrue(bool(an.dead_end_opt_mask & (1 << 2)))
+        self.assertTrue(bool(an.dead_end_opt_mask & (1 << 5)))
+        self.assertEqual(an.dead_end_pocket_hp[2], 100)
+        self.assertEqual(an.dead_end_pocket_gold[2], 10)
+        self.assertEqual(an.dead_end_pocket_hp[5], 400)
+        self.assertEqual(an.dead_end_pocket_gold[5], 10)
+        self.assertAlmostEqual(an.npv_hp_per_gold, 10.0, places=6)
+
+        h = _shop_exchange_priority(an, 1.5, 1.0, 0.33)
+        diag_rs = _SearchDiagnostics([], [])
+        sol_rs, _, _ = bucketed_beam_search(
+            ir, an, 32, an.door_indices, h,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_rs,
+        )
+        self.assertIsNotNone(sol_rs)
+        self.assertGreater(diag_rs.dead_end_pruned, 0)
+        # Must NOT fight m_bad (idx=2), MUST take m_good (idx=5) + pot_good (idx=6)
+        self.assertFalse(bool(sol_rs.state.done & (1 << 2)))
+        self.assertTrue(bool(sol_rs.state.done & (1 << 5)))
+
+        def h_py(node, spares):
+            return h(node, spares)
+
+        diag_py = _SearchDiagnostics([], [])
+        sol_py, _, _ = bucketed_beam_search(
+            ir, an, 32, an.door_indices, h_py,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_py,
+        )
+        self.assertIsNotNone(sol_py)
+        self.assertEqual(sol_rs.state.hp, sol_py.state.hp)
+        self.assertEqual(sol_rs.state.done, sol_py.state.done)
+        self.assertEqual(diag_rs.dead_end_pruned, diag_py.dead_end_pruned)
+
+        # Case 2: Stat-only shop (no HP option) => npv_hp_per_gold == -1.0 (unbounded, never falsely prunes)
+        shops_stat_only = (
+            ShopIR(
+                0, (1, 0, 1), "StatOnlyShop", "gold", ("fixed",), -1,
+                (ShopOption("+5ATK", 10, attack=5),),
+            ),
+        )
+        ir_stat = StaticTowerIR(
+            "npv_stat_only", cells, {}, events,
+            IRState((1, 0, 0), 2000, 20, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=()),
+            (1, 4, 0), (1, 4, 0), shops=shops_stat_only, objective="reach_goal",
+        )
+        an_stat = TowerAnalysis(ir_stat)
+        self.assertEqual(an_stat.npv_hp_per_gold, -1.0)
+
+        # Case 3: Key-shop deadlock fallback: must fight negative-NPV dead-end monster in stuck_mode to buy yellow key!
+        cells_k = {(1, 0, 0), (1, 1, 0), (1, 1, -1), (1, 2, 0), (1, 3, 0), (1, 1, 1)}
+        events_k = [
+            EventIR(1, (1, 2, 0), "door", 0, "YDoor"),
+            EventIR(2, (1, 3, 0), "goal", 0, "Goal"),
+            # Dead-end leaf monster: loss = 5*50 = 250 > 20G * 5 HP/G = 100 eqHP,
+            # but hero has 0 keys & 0 gold and MUST fight it to buy the 20G yellow key!
+            EventIR(3, (1, 1, 1), "monster", (60, 60, 10, 0, 0, False, 1, 0, 20), "m_key_fund"),
+        ]
+        shops_k = (
+            ShopIR(
+                0, (1, 1, -1), "KeyAndHpShop", "gold", ("fixed",), -1,
+                (
+                    ShopOption("+100HP", 20, hp=100),
+                    ShopOption("YKey", 20, keys=((0, 1),)),
+                ),
+            ),
+        )
+        init_k = IRState((1, 0, 0), 500, 20, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=())
+        ir_k = StaticTowerIR("npv_key_fallback", cells_k, {}, events_k, init_k, (1, 3, 0), (1, 3, 0), shops=shops_k, objective="reach_goal")
+        an_k = TowerAnalysis(ir_k)
+        self.assertTrue(bool(an_k.dead_end_opt_mask & (1 << 2)))
+        self.assertAlmostEqual(an_k.npv_hp_per_gold, 5.0, places=6)
+        hk = _shop_exchange_priority(an_k, 1.0, 1.0, 0.33)
+        sol_k_rs, _, _ = bucketed_beam_search(ir_k, an_k, 32, an_k.door_indices, hk, lazy_hp=True, allow_hp_buys=True)
+        self.assertIsNotNone(sol_k_rs)
+        sol_k_py, _, _ = bucketed_beam_search(
+            ir_k, an_k, 32, an_k.door_indices, lambda n, sp: hk(n, sp), lazy_hp=True, allow_hp_buys=True
+        )
+        self.assertIsNotNone(sol_k_py)
+        self.assertEqual(sol_k_rs.state.hp, sol_k_py.state.hp)
+        self.assertEqual(sol_k_rs.state.done, sol_k_py.state.done)
+
 
 if __name__ == "__main__":
     unittest.main()

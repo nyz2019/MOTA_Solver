@@ -465,6 +465,13 @@ pub struct TowerCore<B: BitSet> {
     pub goal_dist_tiers: Box<[(i32, B)]>,
     pub goal_d0: i32,
     pub goal_fallback_d: i32,
+
+    pub dead_end_opt_mask: B,
+    pub dead_end_pocket_hp: Box<[i64]>,
+    pub dead_end_pocket_gold: Box<[i64]>,
+    pub dead_end_pocket_xp: Box<[i64]>,
+    pub npv_hp_per_gold: f64,
+    pub npv_hp_per_xp: f64,
 }
 
 impl<B: BitSet> TowerCore<B> {
