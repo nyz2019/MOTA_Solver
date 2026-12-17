@@ -10125,7 +10125,11 @@ def solve_tower(
     ):
         rem_r3 = fallback_end - perf_counter()
         if analysis.has_shops:
-            rescue_reserve = min(4.5, rem_r3 * 0.36) if rem_r3 >= 1.8 else 0.0
+            rescue_reserve = (
+                min(5.6, rem_r3 * 0.48)
+                if (rem_r3 >= 1.8 and len(analysis.shops) > 1 and len(tower.events) >= 500)
+                else (min(4.5, rem_r3 * 0.36) if rem_r3 >= 1.8 else 0.0)
+            )
             wide_end = min(fallback_end, perf_counter() + max(0.0, rem_r3 - rescue_reserve))
             if getattr(analysis, "unbuyable_scarce_keys", ()):
                 base_ks_w = min(max(width * 2, 480), 600) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1600)
@@ -10158,8 +10162,8 @@ def solve_tower(
                         )
                     else:
                         r3_wide_runs = (
-                            ("rust_wide_ex_bal_d1_nohp", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 1, 0.35, 0.62),
-                            ("rust_wide_ex_bal_d2", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), min(base_bal_w + 100, 700), True, 2, 0.35, 0.38),
+                            ("rust_wide_ex_bal_d1_nohp", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), base_bal_w, False, 1, 0.35, 0.88),
+                            ("rust_wide_ex_bal_d2", _shop_exchange_priority(analysis, 1.6, 1.4, 0.33), min(base_bal_w, 600), True, 2, 0.35, 0.12),
                         )
                 else:
                     r3_wide_runs = (
@@ -10311,7 +10315,7 @@ def solve_tower(
                 cp_cash_heur = _shop_exchange_priority(analysis, 1.25, 1.0, 0.5, gold_mult=1.35, horizon_decay=cp_hd)
                 cp_cash_nohp_heur = _shop_exchange_priority(analysis, 1.15, 0.9, 0.5, gold_mult=1.45, horizon_decay=cp_hd)
                 cp_dmode = 2 if len(analysis.shops) > 1 else 1
-                cp_w = min(max(width * 2, 550), 700) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
+                cp_w = min(max(width * 2, 700), 750) if len(tower.events) >= 500 else min(max(width * 5, 1500), 1500)
                 rescue_specs = [
                     (0.78, cp_cash_heur, True, 0.0, 0.35, cp_dmode, "78_cash"),
                     (0.85, cp_cash_nohp_heur, False, 0.0, 0.35, cp_dmode, "85_cash_nohp"),

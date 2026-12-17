@@ -2010,6 +2010,57 @@ class AuditH4Rmxp7630Tests(unittest.TestCase):
             )
         )
 
+    def test_h4_rejects_stat_drain_troll_shop_and_autorun_levelup_events(self):
+        from mota.adapters import rmxp_7630 as rx
+        init_info = {"item_names": {}, "gold_var": 0, "ce11_mode": "v1"}
+        # Troll shop that deducts gold and subtracts ATK/DEF (op=1 on 317) or pure gold drain
+        troll_cmds = [
+            _cmd(102, ["-10的攻", "-10的防", "-100000的钱"], 3),
+            _cmd(402, 0, "-10的攻"),
+            _cmd(125, 1, 0, 1000, indent=1),
+            _cmd(317, 1, 2, 1, 0, 10, indent=1),
+            _cmd(402, 1, "-10的防"),
+            _cmd(125, 1, 0, 1000, indent=1),
+            _cmd(317, 1, 3, 1, 0, 10, indent=1),
+            _cmd(402, 2, "-100000的钱"),
+            _cmd(125, 1, 0, 1000000, indent=1),
+            _cmd(404),
+        ]
+        self.assertIsNone(
+            rx._parse_hand_gold_shop([self._page(troll_cmds)], {}, init_info, self._counter(), 301, (1, 8, 12), "商店")
+        )
+        # One-shot autorun level-up gated by variable + gold bonus + self-switch A must not become repeatable exp shop
+        cond_var = SimpleNamespace(
+            switch1_valid=False, switch2_valid=False, variable_valid=True,
+            self_switch_valid=False, switch1_id=1, switch2_id=1,
+            variable_id=27, variable_value=30, self_switch_ch="A",
+        )
+        cond_ssw = SimpleNamespace(
+            switch1_valid=False, switch2_valid=False, variable_valid=False,
+            self_switch_valid=True, switch1_id=1, switch2_id=1,
+            variable_id=1, variable_value=0, self_switch_ch="A",
+        )
+        pg_auto = SimpleNamespace(
+            condition=cond_var, graphic=SimpleNamespace(character_name="", tile_id=0),
+            trigger=3, through=False,
+            list=[
+                _cmd(316, 0, 0, 0, 1),
+                _cmd(311, 0, 0, 0, 320, False),
+                _cmd(317, 1, 2, 0, 0, 2),
+                _cmd(315, 0, 1, 0, 30),
+                _cmd(125, 0, 0, 30),
+                _cmd(123, "A", 0),
+                _cmd(0),
+            ],
+        )
+        pg_blank = SimpleNamespace(
+            condition=cond_ssw, graphic=SimpleNamespace(character_name="", tile_id=0),
+            trigger=0, through=False, list=[_cmd(0)],
+        )
+        self.assertIsNone(
+            rx._parse_exp_shop([pg_auto, pg_blank], True, {0, 1}, 302, (1, 3, 1), "EV079")
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
