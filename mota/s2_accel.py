@@ -943,6 +943,24 @@ def s2_merge_diverse_anchors(anchor_pools, analysis, *, hp_scale_prod=1.0, limit
     return picked
 
 
+def _s2_stat_or_equip_gain(ev):
+    """Return total absolute combat stat gain for a StaticTowerIR stat/equip event."""
+    val = ev.value
+    if not isinstance(val, tuple) or not val:
+        return 0
+    if ev.kind == "stat":
+        if isinstance(val[0], int):
+            return abs(val[1]) if len(val) >= 2 and isinstance(val[1], (int, float)) else 0
+        total = 0
+        for pair in val:
+            if isinstance(pair, tuple) and len(pair) >= 2 and isinstance(pair[1], (int, float)):
+                total += abs(pair[1])
+        return total
+    if ev.kind == "equip" and len(val) >= 4:
+        return sum(abs(v) for v in val[1:4] if isinstance(v, (int, float)))
+    return 0
+
+
 def s2_lns_window_specs(chain, tower, analysis, *, win_size=14, stride=5):
     """Return prioritized (i, j) chain index windows for S2 LNS re-optimization.
 
@@ -968,9 +986,8 @@ def s2_lns_window_specs(chain, tower, analysis, *, win_size=14, stride=5):
             scale_steps.append(k)
         is_big_stat = (
             isinstance(ev, int)
-            and events[ev].kind == "stat"
-            and isinstance(events[ev].value, tuple)
-            and sum(abs(v) for v in events[ev].value[:3]) >= 4
+            and events[ev].kind in ("stat", "equip")
+            and _s2_stat_or_equip_gain(events[ev]) >= 4
         )
         if (
             is_scale

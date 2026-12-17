@@ -410,13 +410,26 @@ class TestS2Accel(unittest.TestCase):
 
     def test_s2_lns_window_specs_prioritizes_scale_windows(self):
         from mota.ir import EventIR
-        from mota.s2_accel import s2_lns_window_specs
+        from mota.s2_accel import _s2_stat_or_equip_gain, s2_lns_window_specs
+
+        # Small single-stat gems (stat_id=3 gain=1, stat_id=5 gain=2) must NOT be miscounted via stat_id
+        self.assertEqual(_s2_stat_or_equip_gain(EventIR(0, (1, 0, 0), "stat", (3, 1), "blue_gem")), 1)
+        self.assertEqual(_s2_stat_or_equip_gain(EventIR(0, (1, 0, 0), "stat", (5, 2), "green_gem")), 2)
+        self.assertEqual(_s2_stat_or_equip_gain(EventIR(0, (1, 0, 0), "stat", (2, 4), "sword_gem")), 4)
+        self.assertEqual(
+            _s2_stat_or_equip_gain(EventIR(0, (1, 0, 0), "stat", ((2, 6), (3, 4)), "compound_gem")),
+            10,
+        )
+        self.assertEqual(
+            _s2_stat_or_equip_gain(EventIR(0, (1, 0, 0), "equip", (0, 6, 2, 0), "iron_sword")),
+            8,
+        )
 
         evs = [
             EventIR(0, (1, 0, 0), "monster", (10, 5, 0, 0, False, False, 1), "m0"),
-            EventIR(1, (1, 1, 0), "hp", 100, "p1"),
+            EventIR(1, (1, 1, 0), "stat", (3, 1), "small_blue_gem"),
             EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "water"),
-            EventIR(3, (1, 3, 0), "stat", (4, 0, 0), "sword"),
+            EventIR(3, (1, 3, 0), "stat", ((2, 4), (3, 2)), "compound_sword"),
             EventIR(4, (1, 4, 0), "monster", (50, 20, 5, 0, False, False, 1), "boss"),
         ]
         tower = SimpleNamespace(events=evs)
@@ -424,15 +437,80 @@ class TestS2Accel(unittest.TestCase):
         chain = [
             SimpleNamespace(event=None, state=SimpleNamespace(hp=100, done=0)),
             SimpleNamespace(event=0, state=SimpleNamespace(hp=90, done=1)),
-            SimpleNamespace(event=1, state=SimpleNamespace(hp=190, done=3)),
-            SimpleNamespace(event=2, state=SimpleNamespace(hp=380, done=7)),
-            SimpleNamespace(event=3, state=SimpleNamespace(hp=380, done=15)),
-            SimpleNamespace(event=4, state=SimpleNamespace(hp=300, done=31)),
+            SimpleNamespace(event=1, state=SimpleNamespace(hp=90, done=3)),
+            SimpleNamespace(event=2, state=SimpleNamespace(hp=180, done=7)),
+            SimpleNamespace(event=3, state=SimpleNamespace(hp=180, done=15)),
+            SimpleNamespace(event=4, state=SimpleNamespace(hp=140, done=31)),
         ]
         wins = s2_lns_window_specs(chain, tower, analysis, win_size=6, stride=2)
         self.assertTrue(len(wins) >= 1)
         # First window must bracket the scale event at index 3
         self.assertTrue(wins[0][0] < 3 <= wins[0][1])
+
+        # Verify small (3, 1) and (5, 2) gems alone do not create spurious big-stat work_indices
+        evs_small = [
+            EventIR(0, (1, 0, 0), "stat", (3, 1), "b1"),
+            EventIR(1, (1, 1, 0), "stat", (5, 2), "g1"),
+            EventIR(2, (1, 2, 0), "stat", ((2, 1), (3, 1)), "c_small"),
+            EventIR(3, (1, 3, 0), "stat", (3, 1), "b2"),
+            EventIR(4, (1, 4, 0), "monster", (50, 20, 5, 0, False, False, 1), "boss"),
+        ]
+        chain_small = [
+            SimpleNamespace(event=None, state=SimpleNamespace(hp=100, done=0)),
+            SimpleNamespace(event=0, state=SimpleNamespace(hp=100, done=1)),
+            SimpleNamespace(event=1, state=SimpleNamespace(hp=100, done=3)),
+            SimpleNamespace(event=2, state=SimpleNamespace(hp=100, done=7)),
+            SimpleNamespace(event=3, state=SimpleNamespace(hp=100, done=15)),
+            SimpleNamespace(event=4, state=SimpleNamespace(hp=60, done=31)),
+        ]
+        self.assertEqual(
+            s2_lns_window_specs(
+                chain_small,
+                SimpleNamespace(events=evs_small),
+                SimpleNamespace(boss_index=4, scale_mask=0),
+                win_size=4,
+                stride=1,
+            ),
+            [],
+        )
+
+    def test_s2_lns_compound_and_single_stat_end_to_end(self):
+        from time import perf_counter
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import TowerAnalysis, lns_optimize, solve_tower
+
+        cells = {(1, x, 0) for x in range(8)}
+        evs = [
+            EventIR(0, (1, 1, 0), "hp", 100, "pot"),
+            EventIR(1, (1, 2, 0), "stat", (3, 1), "small_blue_gem"),
+            EventIR(2, (1, 3, 0), "stat", (5, 2), "small_green_gem"),
+            EventIR(3, (1, 4, 0), "stat", ((2, 6), (3, 4)), "compound_gem"),
+            EventIR(4, (1, 5, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "water"),
+            EventIR(5, (1, 6, 0), "monster", (50, 20, 5, 0, False, False, 1), "boss"),
+        ]
+        tower = StaticTowerIR(
+            "s2_lns_compound_stat_e2e",
+            cells,
+            {(1, 6, 0): (1, 7, 0)},
+            evs,
+            IRState(
+                at=(1, 0, 0), hp=200, attack=20, defense=10, ward=0,
+                xp=0, rank=0, keys=(0, 0, 0, 0), done=0,
+            ),
+            boss_at=(1, 6, 0),
+            exit_at=(1, 7, 0),
+            objective="reach_goal",
+            cell_hazards={(1, 1, 0): (10, ())},
+        )
+        sol, _ = solve_tower(tower, seconds=3.0, width=40)
+        self.assertIsNotNone(sol)
+        analysis = TowerAnalysis(tower)
+        improved = lns_optimize(tower, analysis, sol, perf_counter() + 0.8, width=20)
+        self.assertGreaterEqual(improved.state.hp, sol.state.hp)
+        recs = tower.unpack_route(improved)
+        final_st, _, lowest_hp = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(final_st.hp, improved.state.hp)
+        self.assertGreater(lowest_hp, 0)
 
 
 if __name__ == "__main__":
