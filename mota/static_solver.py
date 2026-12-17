@@ -6908,7 +6908,6 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     gate_bit = getattr(analysis, "gate_group_bit", 0)
     has_shops = getattr(analysis, "has_shops", False)
     has_key_sell_shops = getattr(analysis, "has_key_sell_shops", False)
-    has_buyable_keys = bool(getattr(analysis, "buyable_key_colors", ()))
     dead_end_opt_mask = getattr(analysis, "dead_end_opt_mask", 0)
     dead_end_pocket_hp = getattr(analysis, "dead_end_pocket_hp", ())
     dead_end_pocket_gold = getattr(analysis, "dead_end_pocket_gold", ())
@@ -7311,21 +7310,22 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                         unaffordable_unlock_monsters.append((loss, idx))
                 continue
             if npv_active and (dead_end_opt_mask & ebit) and loss > 0:
+                de_g = dead_end_pocket_gold[idx]
+                de_x = dead_end_pocket_xp[idx]
                 if _npv_exceeds_bound(
                     loss,
                     dead_end_pocket_hp[idx],
-                    dead_end_pocket_gold[idx],
-                    dead_end_pocket_xp[idx],
+                    de_g,
+                    de_x,
                     has_gold_sink,
                     has_xp_shops,
                     npv_hp_per_gold,
                     npv_hp_per_xp,
                 ):
-                    if has_buyable_keys and dead_end_pocket_gold[idx] > 0:
+                    if diagnostics is not None:
+                        diagnostics.dead_end_pruned += 1
+                    if (has_gold_sink and de_g > 0) or (has_xp_shops and de_x > 0):
                         non_unlocking_monsters.append((loss / max(e.value[3], 1), loss, idx))
-                    else:
-                        if diagnostics is not None:
-                            diagnostics.dead_end_pruned += 1
                     continue
             if analysis.is_unlocking(s.done, vis, contact_mask, idx):
                 origin = analysis.pick_origin(vis, idx)
@@ -7586,7 +7586,6 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             if (
                 npv_active
                 and net_hp <= 0
-                and not (has_buyable_keys and gold_val > 0)
                 and _npv_exceeds_bound(
                     loss,
                     max(0, net_hp + loss),
@@ -7600,6 +7599,8 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             ):
                 if diagnostics is not None:
                     diagnostics.dead_end_pruned += 1
+                if earns_currency:
+                    extra_non_unlock.append((ratio, loss, gold_val, cand, cv, crc, cblk))
                 continue
             if need_hp or (net_hp > 0 and s.hp <= max_unlocking_loss + loss):
                 yielded_any = True
@@ -7651,7 +7652,13 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             for _, loss, idx in non_unlocking_monsters:
                 ev = events[idx].value
                 g_drop = ev[8] if len(ev) > 8 else 0
-                reward = max(g_drop if has_gold_sink else 0, ev[3] if has_xp_shops else 0)
+                x_drop = ev[3]
+                if dead_end_opt_mask & (1 << idx):
+                    if dead_end_pocket_gold[idx] > g_drop:
+                        g_drop = dead_end_pocket_gold[idx]
+                    if dead_end_pocket_xp[idx] > x_drop:
+                        x_drop = dead_end_pocket_xp[idx]
+                reward = max(g_drop if has_gold_sink else 0, x_drop if has_xp_shops else 0)
                 if reward <= 0:
                     continue
                 if stuck_mode or loss == 0 or loss <= low_hp_cap:

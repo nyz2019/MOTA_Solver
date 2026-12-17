@@ -2206,6 +2206,126 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertGreaterEqual(lowest, 1)
         self.assertEqual(fin.hp, sol_rs.state.hp)
 
+    def test_dead_end_opt_npv_armor_break_completeness_rust_python_parity(self):
+        """Critic regression: NPV-exceeding dead-end currency monsters must demote (not hard-prune) for ATK/DEF armor-break."""
+        from mota.static_solver import _SearchDiagnostics
+
+        # Case A (Gold shop ATK threshold): OptSlime loss=60 > 10G * 5.0 HP/G = 50 eqHP,
+        # but +10G is mandatory to buy +5 ATK at the Gold shop to break Boss DEF=14.
+        cells_a = {(1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2), (1, -1, 0)}
+        events_a = [
+            EventIR(1, (1, 1, 0), "monster", (40, 20, 0, 0, 0, False, 1, 0, 10), "OptSlime"),
+            EventIR(2, (1, 0, 1), "monster", (100, 1, 14, 0, 0, True, 1, 0, 0), "Boss"),
+            EventIR(3, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops_a = (
+            ShopIR(
+                1, (1, -1, 0), "MixedGoldShop", "gold", ("fixed", 20, 0), -1,
+                (
+                    ShopOption("+100 HP", 20, hp=100),
+                    ShopOption("+5 ATK", 20, attack=5),
+                ),
+                remote=False,
+            ),
+        )
+        init_a = IRState((1, 0, 0), 200, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, gold=10, shop_counts=(0,))
+        ir_a = StaticTowerIR("ce_gold_atk_threshold", cells_a, {}, events_a, init_a, (1, 0, 2), (1, 0, 2), shops=shops_a, objective="reach_goal")
+        an_a = TowerAnalysis(ir_a)
+        self.assertTrue(bool(an_a.dead_end_opt_mask & (1 << 0)))
+        self.assertAlmostEqual(an_a.npv_hp_per_gold, 5.0, places=6)
+
+        h_a = _shop_exchange_priority(an_a, 1.5, 1.0, 0.33)
+        diag_a_rs = _SearchDiagnostics([], [])
+        sol_a_rs, _, exp_a_rs = bucketed_beam_search(
+            ir_a, an_a, 64, an_a.door_indices, h_a,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_a_rs,
+        )
+        diag_a_py = _SearchDiagnostics([], [])
+        sol_a_py, _, exp_a_py = bucketed_beam_search(
+            ir_a, an_a, 64, an_a.door_indices, lambda n, sp: h_a(n, sp),
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_a_py,
+        )
+        self.assertIsNotNone(sol_a_rs)
+        self.assertIsNotNone(sol_a_py)
+        self.assertEqual(sol_a_rs.state.hp, 41)
+        self.assertStateBitExact(sol_a_py.state, sol_a_rs.state, "CE-A gold armor-break")
+        self.assertEqual(exp_a_rs, exp_a_py)
+        self.assertEqual(diag_a_rs.dead_end_pruned, diag_a_py.dead_end_pruned)
+        self.assertGreater(diag_a_rs.dead_end_pruned, 0)
+        fin_a, _, low_a = ir_a.verify_records(ir_a.unpack_route(sol_a_rs), require_economy=True)
+        self.assertGreaterEqual(low_a, 1)
+        self.assertEqual(fin_a.hp, 41)
+
+        # Case B (XP shop ATK threshold): OptXpSlime loss=60 > 10XP * 5.0 HP/XP = 50 eqHP,
+        # but +10XP is mandatory to buy +5 ATK at the XP shop to break Boss DEF=14.
+        events_b = [
+            EventIR(1, (1, 1, 0), "monster", (40, 20, 0, 10, 0, False, 1, 0, 0), "OptXpSlime"),
+            EventIR(2, (1, 0, 1), "monster", (100, 1, 14, 0, 0, True, 1, 0, 0), "Boss"),
+            EventIR(3, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops_b = (
+            ShopIR(
+                1, (1, -1, 0), "MixedXpShop", "xp", ("linear", 20, 10), -1,
+                (
+                    ShopOption("+100 HP", None, hp=100),
+                    ShopOption("+5 ATK", None, attack=5),
+                ),
+                remote=False,
+            ),
+        )
+        init_b = IRState((1, 0, 0), 200, 10, 0, 0, 10, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=(0,))
+        ir_b = StaticTowerIR("ce_xp_atk_threshold", cells_a, {}, events_b, init_b, (1, 0, 2), (1, 0, 2), shops=shops_b, objective="reach_goal")
+        an_b = TowerAnalysis(ir_b)
+        self.assertTrue(bool(an_b.dead_end_opt_mask & (1 << 0)))
+        self.assertAlmostEqual(an_b.npv_hp_per_xp, 5.0, places=6)
+
+        h_b = _shop_exchange_priority(an_b, 1.5, 1.0, 0.33)
+        diag_b_rs = _SearchDiagnostics([], [])
+        sol_b_rs, _, exp_b_rs = bucketed_beam_search(
+            ir_b, an_b, 64, an_b.door_indices, h_b,
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_b_rs,
+        )
+        diag_b_py = _SearchDiagnostics([], [])
+        sol_b_py, _, exp_b_py = bucketed_beam_search(
+            ir_b, an_b, 64, an_b.door_indices, lambda n, sp: h_b(n, sp),
+            enable_macros=False, lazy_hp=True, allow_hp_buys=True,
+            diagnostics=diag_b_py,
+        )
+        self.assertIsNotNone(sol_b_rs)
+        self.assertIsNotNone(sol_b_py)
+        self.assertEqual(sol_b_rs.state.hp, 41)
+        self.assertStateBitExact(sol_b_py.state, sol_b_rs.state, "CE-B xp armor-break")
+        self.assertEqual(exp_b_rs, exp_b_py)
+        self.assertEqual(diag_b_rs.dead_end_pruned, diag_b_py.dead_end_pruned)
+        self.assertGreater(diag_b_rs.dead_end_pruned, 0)
+        fin_b, _, low_b = ir_b.verify_records(ir_b.unpack_route(sol_b_rs), require_economy=True)
+        self.assertGreaterEqual(low_b, 1)
+        self.assertEqual(fin_b.hp, 41)
+
+        # Case C (Dead-end monster with 0 gold drop guarding a +10G coin behind it):
+        cells_c = {(1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 0, 1), (1, 0, 2), (1, -1, 0)}
+        events_c = [
+            EventIR(1, (1, 1, 0), "monster", (40, 20, 0, 0, 0, False, 1, 0, 0), "GuardSlime"),
+            EventIR(2, (1, 2, 0), "gold", 10, "Coin10"),
+            EventIR(3, (1, 0, 1), "monster", (100, 1, 14, 0, 0, True, 1, 0, 0), "Boss"),
+            EventIR(4, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        ir_c = StaticTowerIR("ce_pocket_coin_atk_threshold", cells_c, {}, events_c, init_a, (1, 0, 2), (1, 0, 2), shops=shops_a, objective="reach_goal")
+        an_c = TowerAnalysis(ir_c)
+        self.assertTrue(bool(an_c.dead_end_opt_mask & (1 << 0)))
+        self.assertEqual(an_c.dead_end_pocket_gold[0], 10)
+        h_c = _shop_exchange_priority(an_c, 1.5, 1.0, 0.33)
+        sol_c_rs, _, exp_c_rs = bucketed_beam_search(ir_c, an_c, 64, an_c.door_indices, h_c, enable_macros=False, lazy_hp=True, allow_hp_buys=True)
+        sol_c_py, _, exp_c_py = bucketed_beam_search(ir_c, an_c, 64, an_c.door_indices, lambda n, sp: h_c(n, sp), enable_macros=False, lazy_hp=True, allow_hp_buys=True)
+        self.assertIsNotNone(sol_c_rs)
+        self.assertIsNotNone(sol_c_py)
+        self.assertEqual(sol_c_rs.state.hp, 41)
+        self.assertStateBitExact(sol_c_py.state, sol_c_rs.state, "CE-C pocket coin armor-break")
+        self.assertEqual(exp_c_rs, exp_c_py)
+
 
 if __name__ == "__main__":
     unittest.main()

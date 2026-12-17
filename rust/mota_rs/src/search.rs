@@ -3213,7 +3213,6 @@ fn expand_node<B: BitSet, T: TraceSink>(
 
     let has_gold_sink = core.has_gold_shops || core.has_tolls;
     let can_spend_gold = has_gold_sink || core.has_xp_shops;
-    let has_buyable_keys = core.buyable_key_colors.iter().any(|&b| b);
     let npv_active = !core.is_full_clear && !can_rank && cfg.allowed_event_mask.is_none();
     let use_lazy = cfg.lazy_hp
         && core.is_symmetric
@@ -3618,10 +3617,9 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         core.npv_hp_per_gold,
                         core.npv_hp_per_xp,
                     ) {
-                        if has_buyable_keys && de_g > 0 {
+                        diag.dead_end_pruned += 1;
+                        if (has_gold_sink && de_g > 0) || (core.has_xp_shops && de_x > 0) {
                             non_unlocking_monsters.push((loss as f64 / en.xp.max(1) as f64, loss, idx));
-                        } else {
-                            diag.dead_end_pruned += 1;
                         }
                         continue;
                     }
@@ -4034,7 +4032,6 @@ fn expand_node<B: BitSet, T: TraceSink>(
             }
             if npv_active
                 && net_hp <= 0
-                && !(has_buyable_keys && gold_val > 0)
                 && npv_exceeds_bound(
                     loss,
                     (net_hp + loss).max(0),
@@ -4047,6 +4044,9 @@ fn expand_node<B: BitSet, T: TraceSink>(
                 )
             {
                 diag.dead_end_pruned += 1;
+                if earns_currency {
+                    extra_non_unlock.push((ratio, loss, gold_val, ctid, cst, cv, crc, cblk));
+                }
                 continue;
             }
             if need_hp || (net_hp > 0 && s.hp <= max_unlocking_loss + loss) {
@@ -4147,10 +4147,18 @@ fn expand_node<B: BitSet, T: TraceSink>(
             let low_hp_cap = s.hp.div_euclid(4);
             let stuck_mode = !has_unlocking || !unaffordable_unlock_monsters.is_empty();
             for (ord, (_, loss, idx)) in non_unlocking_monsters.into_iter().enumerate() {
-                let (g_drop, xp_drop) = match &core.events[idx] {
+                let (mut g_drop, mut xp_drop) = match &core.events[idx] {
                     EventKindData::Monster(en) => (en.gold, en.xp),
                     _ => (0, 0),
                 };
+                if core.dead_end_opt_mask.test(idx) {
+                    if core.dead_end_pocket_gold[idx] > g_drop {
+                        g_drop = core.dead_end_pocket_gold[idx];
+                    }
+                    if core.dead_end_pocket_xp[idx] > xp_drop {
+                        xp_drop = core.dead_end_pocket_xp[idx];
+                    }
+                }
                 let reward = (if has_gold_sink { g_drop } else { 0 })
                     .max(if core.has_xp_shops { xp_drop } else { 0 });
                 if reward <= 0 {
