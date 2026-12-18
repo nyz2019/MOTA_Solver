@@ -11041,6 +11041,8 @@ def solve_tower(
             "after_hp": best.state.hp,
         }, new_diagnostics())
     elif analysis.has_shops and score_mode == "hp" and best is None and best_near is not None and deadline - perf_counter() >= 0.25:
+        rem_res = deadline - perf_counter()
+        tail_dl = min(deadline, perf_counter() + rem_res * 0.50) if rem_res >= 1.5 else deadline
         rescue_start = perf_counter()
         rescue_diag = new_diagnostics()
         sol, near, expanded = _shop_tail_window_rescue(
@@ -11048,7 +11050,7 @@ def solve_tower(
             analysis,
             best_near,
             all_doors,
-            deadline,
+            tail_dl,
             width=min(max(width, 160), 320),
             enable_macros=enable_macros,
             diagnostics=rescue_diag,
@@ -11069,6 +11071,29 @@ def solve_tower(
             "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
             "near_hp": near.state.hp if near else None,
         }, rescue_diag)
+        if best is None and best_near is not None and deadline - perf_counter() >= 0.45:
+            from .macro_skeleton import macro_skeleton_rescue
+
+            ms_diag = new_diagnostics()
+            ms_sol, ms_near, ms_exp, ms_logs = macro_skeleton_rescue(
+                tower,
+                analysis,
+                all_doors,
+                best_near,
+                deadline,
+                width=min(max(width, 220), 320),
+                enable_macros=enable_macros,
+                diagnostics=ms_diag,
+            )
+            total_expanded += ms_exp
+            if ms_sol is not None:
+                best = ms_sol
+                best_heur = best_near_heur or _shop_exchange_priority(analysis, 1.5, 1.4, 0.5)
+            best_near, best_near_key, best_near_heur = _update_near(
+                tower, analysis, ms_near, best_near, best_near_key, best_near_heur, best_near_heur, req_complete_nears
+            )
+            for mlog in ms_logs:
+                log_run(mlog, ms_diag)
     elif not analysis.has_shops and best is not None and perf_counter() < deadline:
         from .lns_polish import cross_milestone_polish, scarce_tool_polish
 
@@ -11141,44 +11166,95 @@ def solve_tower(
         and analysis.scale_mask
         and deadline - perf_counter() >= 0.4
     ):
-        lns_start = perf_counter()
-        before_hp = best_near.state.hp
-        run_diagnostics = new_diagnostics()
-        from .s2_accel import s2_prescale_defer_polish
-        best_near = s2_prescale_defer_polish(tower, analysis, best_near)
-        improved_near = lns_optimize(
-            tower,
-            analysis,
-            best_near,
-            deadline,
-            width=min(width, 16),
-            enable_macros=enable_macros,
-            diagnostics=run_diagnostics,
-            priority_fn=best_near_heur,
-        )
-        improved_flag = improved_near is not best_near
-        best_near = improved_near
-        if improved_flag and deadline - perf_counter() >= 0.15:
-            exit_try, _, _ = bucketed_beam_search(
+        if analysis.scale_mask.bit_count() >= 2 and deadline - perf_counter() >= 0.9:
+            from .macro_skeleton import macro_skeleton_rescue
+
+            ms_diag = new_diagnostics()
+            ms_dl = min(deadline, perf_counter() + (deadline - perf_counter()) * 0.55)
+            ms_sol, ms_near, ms_exp, ms_logs = macro_skeleton_rescue(
                 tower,
                 analysis,
-                min(width, 16),
                 all_doors,
-                _hp_only_priority,
-                start_node=improved_near,
-                deadline=deadline,
-                enable_macros=False,
-                diagnostics=run_diagnostics,
+                best_near,
+                ms_dl,
+                width=width,
+                enable_macros=enable_macros,
+                diagnostics=ms_diag,
             )
-            if exit_try is not None:
-                best = exit_try
-        log_run({
-            "run": "lns_s2_scale_near",
-            "seconds": round(perf_counter() - lns_start, 2),
-            "before_hp": before_hp,
-            "after_near_hp": improved_near.state.hp,
-            "exit_hp": best.state.hp if best is not None else None,
-        }, run_diagnostics)
+            total_expanded += ms_exp
+            if ms_sol is not None:
+                best = ms_sol
+            best_near, best_near_key, best_near_heur = _update_near(
+                tower, analysis, ms_near, best_near, best_near_key, best_near_heur, best_near_heur, req_complete_nears
+            )
+            for mlog in ms_logs:
+                log_run(mlog, ms_diag)
+        if best is None and deadline - perf_counter() >= 0.35:
+            lns_start = perf_counter()
+            before_hp = best_near.state.hp
+            run_diagnostics = new_diagnostics()
+            from .s2_accel import s2_prescale_defer_polish
+            best_near = s2_prescale_defer_polish(tower, analysis, best_near)
+            improved_near = lns_optimize(
+                tower,
+                analysis,
+                best_near,
+                deadline,
+                width=min(width, 16),
+                enable_macros=enable_macros,
+                diagnostics=run_diagnostics,
+                priority_fn=best_near_heur,
+            )
+            improved_flag = improved_near is not best_near
+            best_near = improved_near
+            if improved_flag and deadline - perf_counter() >= 0.15:
+                exit_try, _, _ = bucketed_beam_search(
+                    tower,
+                    analysis,
+                    min(width, 16),
+                    all_doors,
+                    _hp_only_priority,
+                    start_node=improved_near,
+                    deadline=deadline,
+                    enable_macros=False,
+                    diagnostics=run_diagnostics,
+                )
+                if exit_try is not None:
+                    best = exit_try
+            log_run({
+                "run": "lns_s2_scale_near",
+                "seconds": round(perf_counter() - lns_start, 2),
+                "before_hp": before_hp,
+                "after_near_hp": improved_near.state.hp,
+                "exit_hp": best.state.hp if best is not None else None,
+            }, run_diagnostics)
+    elif (
+        not analysis.has_shops
+        and best is None
+        and best_near is not None
+        and deadline - perf_counter() >= 0.45
+    ):
+        from .macro_skeleton import macro_skeleton_rescue
+
+        ms_diag = new_diagnostics()
+        ms_sol, ms_near, ms_exp, ms_logs = macro_skeleton_rescue(
+            tower,
+            analysis,
+            all_doors,
+            best_near,
+            deadline,
+            width=width,
+            enable_macros=enable_macros,
+            diagnostics=ms_diag,
+        )
+        total_expanded += ms_exp
+        if ms_sol is not None:
+            best = ms_sol
+        best_near, best_near_key, best_near_heur = _update_near(
+            tower, analysis, ms_near, best_near, best_near_key, best_near_heur, best_near_heur, req_complete_nears
+        )
+        for mlog in ms_logs:
+            log_run(mlog, ms_diag)
 
     elapsed = perf_counter() - start_time
     prog_mask = tower.required if analysis.is_full_clear else (analysis.work_mask | analysis.gem_mask)

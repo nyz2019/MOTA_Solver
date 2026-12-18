@@ -720,9 +720,135 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(an_dec.min_buyable_key_gold(init), 0)
         self.assertTrue(an_dec.gold_feasible_for_keys(init))
 
+    def test_macro_skeleton_bottleneck_analysis_and_armor_break_pivot(self):
+        from mota.macro_skeleton import (
+            analyze_frontier_bottleneck,
+            extract_macro_milestones,
+            macro_skeleton_rescue,
+        )
+
+        # Two-regime shop tower:
+        # Early monsters drop 40G each (ATK=15, DEF=20 -> 0 dmg once ATK=120).
+        # Late mandatory Guard has HP=2400, ATK=70, DEF=0:
+        # - At ATK=120, DEF=10: 20 hits (19 taken) * 60 = 1140 dmg (lethal with 300 HP).
+        # - +1 DEF saves 19 HP while +1 ATK saves ~7.5 HP -> clear DEF-deficit regime!
+        # - Pivoting 120G into +60 DEF (DEF=70) reduces Guard damage to 0!
+        cells = {(1, x, 0) for x in range(10)} | {(1, 0, 1)}
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early1"),
+            EventIR(2, (1, 2, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early2"),
+            EventIR(3, (1, 3, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early3"),
+            EventIR(4, (1, 4, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early4"),
+            EventIR(5, (1, 5, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early5"),
+            EventIR(6, (1, 6, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early6"),
+            EventIR(7, (1, 7, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early7"),
+            EventIR(8, (1, 8, 0), "monster", (2400, 70, 0, 0, 0, False, 1), "EndGuard"),
+            EventIR(9, (1, 9, 0), "goal", 0, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "StatShop",
+                "gold",
+                ("linear", 20, 0),
+                0,
+                (
+                    ShopOption("HP", None, hp=60),
+                    ShopOption("ATK", None, attack=5),
+                    ShopOption("DEF", None, defense=10),
+                ),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 300, 120, 10, 0, 0, 0, (0, 0, 0, 0), 0, shop_counts=(0,))
+        tower = StaticTowerIR(
+            "ratchet_macro_armor_break",
+            cells,
+            {},
+            events,
+            init,
+            (1, 9, 0),
+            (1, 9, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+
+        # Simulate a pure-ATK trajectory that cleared Early1..Early7 and stalled before EndGuard
+        cur = Node(tower.initial)
+        for ev_i in range(7):
+            cur = _step_resolve(tower, cur, ev_i)
+        bn = analyze_frontier_bottleneck(tower, an, cur)
+        self.assertIn(7, bn.guard_indices)
+        self.assertEqual(bn.unbreakable_count, 0)
+        self.assertGreater(bn.def_marginal_saving, bn.atk_marginal_saving)
+        self.assertEqual(bn.regime, "armor_break_def")
+
+        milestones = extract_macro_milestones(tower, an, cur)
+        self.assertGreaterEqual(len(milestones), 1)
+
+        all_doors = {i for i in range(len(tower.events)) if (an.door_mask >> i) & 1}
+        sol, _, _, logs = macro_skeleton_rescue(
+            tower, an, all_doors, cur, deadline=perf_counter() + 4.0, width=80
+        )
+        self.assertIsNotNone(sol, f"macro_skeleton_rescue failed to solve; logs={logs}")
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_macro_skeleton_sequential_scale_tiers(self):
+        from mota.macro_skeleton import compute_scale_tiers, macro_skeleton_rescue
+
+        # Floor 1: Pot(+300 HP) -> Scale1 (x2 HP) -> Portal to Floor 2
+        # Floor 2: MidGuard (deals 600 dmg) -> Scale2 (x2 HP) -> Boss (deals 1000 dmg)
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0),
+            (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 3, 0),
+        }
+        portals = {(1, 3, 0): (2, 0, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "hp", 300, "Pot1"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "Scale1"),
+            EventIR(3, (2, 1, 0), "monster", (100, 70, 0, 0, 0, False, 1), "MidGuard"),
+            EventIR(4, (2, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "Scale2"),
+            EventIR(5, (2, 3, 0), "monster", (100, 120, 0, 0, 0, False, 1), "Boss"),
+        ]
+        # Init HP=200, ATK=10, DEF=10:
+        # Take Pot1 -> 500 -> Scale1 -> 1000 -> MidGuard (9 hits * 60 = 540 dmg) -> 460
+        # -> Scale2 -> 920 -> wait: Boss (9 hits * 110 = 990 dmg), so make init HP=300:
+        # 300+300=600 -> x2=1200 -> -540=660 -> x2=1320 -> -990=330 HP!
+        init = IRState((1, 0, 0), 300, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_seq_scales",
+            cells,
+            portals,
+            events,
+            init,
+            (2, 3, 0),
+            (2, 3, 0),
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        tiers = compute_scale_tiers(tower, an)
+        self.assertEqual(tiers, [(1,), (3,)])
+
+        # Start from pre-scale near node (only Pot1 taken)
+        cur = _step_resolve(tower, Node(tower.initial), 0)
+        all_doors = {i for i in range(len(tower.events)) if (an.door_mask >> i) & 1}
+        sol, _, _, logs = macro_skeleton_rescue(
+            tower, an, all_doors, cur, deadline=perf_counter() + 4.0, width=60
+        )
+        self.assertIsNotNone(sol, f"sequential scale macro skeleton failed; logs={logs}")
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
-        for rel in ("mota/lns_polish.py", "mota/s2_accel.py"):
+        for rel in ("mota/lns_polish.py", "mota/s2_accel.py", "mota/macro_skeleton.py"):
             src = (root / rel).read_text(encoding="utf-8")
             for forbidden in (
                 "h5_oracle",
