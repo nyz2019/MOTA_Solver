@@ -66,6 +66,8 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
     # v2.6.6-release (verified identical specials 1-11 & 20 combat/event semantics).
     "a40fa2678d7f4799a722a797b12f3fc3c666cea49aef118b6929dee89bcfed2c",
+    # h5mota 51F classic (verified identical combat/event semantics; UI/sound/flyTo wrappers).
+    "1b50f43b86b19d8ea0a94faf9093d1e32a44d774091342d9ae865f8c3e0f0519",
 })
 _V28_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
@@ -148,8 +150,9 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
         (4383, "a97d9ae8c36ee2d81e30aa7d8611fbb8c9fa70a784e6ad6922f5df6291a38f54"),
     ),
     "drawHero": ((1516, "f75642fd70fe5c2009bd504e713207eea95c10940adeef93a3e98c2b256ad7fd"),),
-    # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
+    # h5mota.com/games/51/project/plugins.js: audited UI/FX/statusBar & 11x11 viewport entries.
     "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
+    "statusBar": ((204052, "68e9c207382b94ebeb021bf0fc3bf9a31b42a99ecbf8a49c9eff25297784e5e8"),),
     # Audited pure UI/FX/UX convenience plugins (non-combat, deterministic).
     "函数覆写": ((37036, "32cf0ccf938fbb7263d323568463081e5ce4663ade7c514026e0a463317f79e2"),),
     "animate": ((23513, "5414e151625663cd39bdd16797aa29e0f8a6d4c9a544fbc8e3c8513bdb641730"),),
@@ -2536,7 +2539,7 @@ class _Project:
         raw_ratio = floor.get("ratio")
         if raw_ratio is None:
             raw_ratio = floor.get("item_ratio", 1)
-        ratio = _number(raw_ratio, f"{where} ratio", 1)
+        ratio = _number(raw_ratio, f"{where} ratio", 0)
         floor_num = self.floor_numbers[floor_id]
         self.floor_dims[floor_num] = (width, height)
         self.can_fly_floor[floor_num] = (bool(floor.get("canFlyFrom")), floor.get("canFlyTo") is not False)

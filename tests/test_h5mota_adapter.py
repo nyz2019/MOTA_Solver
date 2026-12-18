@@ -2653,6 +2653,36 @@ class H5motaAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             plain_tower.verify_records(forged_plain, require_economy=True)
 
+    def test_h5mota_51_plugins_and_functions_pass_full_screening_fail_closed(self):
+        root51 = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "51"
+        if not root51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        audit = screen_h5mota_project(root51)
+        self.assertIsNone(audit["parse_error"])
+        self.assertIsNone(audit["custom_combat_formula"])
+        self.assertEqual(audit["total_maps"], 51)
+        self.assertGreaterEqual(audit["playable_maps"], 1)
+        self.assertIn("MT1.js firstArrive", audit["nonstandard_gimmick"] or "")
+        # Verify all 9 spatial tools of classic 50F extract without ID hardcoding.
+        from mota.adapters.h5mota import _Project
+        from mota.h5_spatial_tools import extract_spatial_tool_spec
+        proj = _Project(root51)
+        data = proj.read("data")
+        items = proj.read("items")
+        extracted = {
+            iid: extract_spatial_tool_spec(iid, item, flags=data.get("flags", {}), values=data.get("values", {}))
+            for iid, item in items.items()
+            if isinstance(item, dict)
+        }
+        for req_id in ("snow", "pickaxe", "icePickaxe", "bomb", "centerFly", "upFly", "downFly", "earthquake", "centerFly3"):
+            self.assertIsNotNone(extracted.get(req_id), f"missing spatial spec for {req_id}")
+        # Verify combat-formula plugin override remains strictly Fail-Closed.
+        root_hell = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "OneStepToHell" / "如沐东风一夜登天"
+        if root_hell.is_dir():
+            hell_audit = screen_h5mota_project(root_hell)
+            self.assertIn("getDamage", hell_audit["custom_combat_formula"] or "")
+
+
 
 
 
