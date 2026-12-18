@@ -182,6 +182,14 @@ def is_valid_fly_can_use(js_src):
         return True
     if _FORBIDDEN_JS_TOKENS.search(code):
         return False
+    if re.search(r"\bhero\b", code):
+        return False
+    if re.search(r"\b(?:core|status)\s*\[", code):
+        return False
+    if re.search(r"\bcore\.status(?!\.(?:maps|floorId|thisMap|played)\b)", code):
+        return False
+    if re.search(r"[+\-*/%]=", code):
+        return False
     if "core.nearStair()" not in code and "core.canMoveDirectly" not in code and "canFlyFrom" not in code and "canFlyTo" not in code:
         return False
     allowed = {
@@ -915,9 +923,11 @@ def _extract_gauntlet_coords(js_src, at_x, at_y):
         code,
     ):
         return None
-    if re.search(r"\b(?:hero|flags|items)\b", code):
+    if re.search(r"\b(?:hero|flags|items|setValue|addValue)\b", code):
         return None
-    if re.search(r"\bcore\s*\[", code):
+    if re.search(r"\b(?:status|item|flag):", code):
+        return None
+    if re.search(r"\b(?:core\s*\[|todo\.push\b)", code):
         return None
     # Verify targetX/targetY match trigger cell
     m_tx = re.search(r"\btargetX\s*=\s*(\d+)", code)
@@ -938,12 +948,43 @@ def _extract_gauntlet_coords(js_src, at_x, at_y):
     for m_c in re.finditer(r"\bcore\.([A-Za-z_$][\w$]*)", code):
         if m_c.group(1) not in ("getBlockId", "push", "insertAction"):
             return None
-    # Verify loop pushes battle on [targetX, targetY] and calls core.insertAction(todo)
-    if '"type": "battle"' not in code and "'type': 'battle'" not in code:
+    # Verify every pushed action type in code is strictly in gauntlet allowlist
+    pushed_types = [m.group(3) for m in re.finditer(r"(['\"])type\1\s*:\s*(['\"])([^'\"]+)\2", code)]
+    if not pushed_types or "battle" not in pushed_types:
+        return None
+    if any(t not in ("sleep", "move", "battle", "waitAsync", "setBlock") for t in pushed_types):
         return None
     if "core.insertAction(todo)" not in code:
         return None
     return coords
+
+
+def _is_impassable_wall_setblock(act_obj, maps_data):
+    """Return True iff act_obj is a setBlock placing an impassable terrain/wall tile."""
+    if not isinstance(act_obj, dict) or act_obj.get("type") != "setBlock":
+        return False
+    num = act_obj.get("number")
+    if num is None:
+        return False
+    snum = str(num)
+    meta = None
+    if isinstance(maps_data, dict):
+        if snum in maps_data and isinstance(maps_data[snum], dict):
+            meta = maps_data[snum]
+        else:
+            for v in maps_data.values():
+                if isinstance(v, dict) and v.get("id") == snum:
+                    meta = v
+                    break
+    if not isinstance(meta, dict):
+        return False
+    if meta.get("cls") not in ("terrains", "animates", "autotile"):
+        return False
+    if meta.get("noPass") is False or meta.get("canPass"):
+        return False
+    if meta.get("trigger") or meta.get("event"):
+        return False
+    return True
 
 
 def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data, where, init_flags=None):
@@ -1698,6 +1739,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
         reverted = set()
         battle_eid = None
         hide_cells = []
+        sb_set_blocks = []
         hides_self = False
         ok_sb = True
         for a in non_cos:
@@ -1729,7 +1771,10 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                             ok_sb = False
                             break
                         hide_cells.append((floor_num, int(loc[0]), int(loc[1])))
-            elif at_t in ("setBlock", "move"):
+            elif at_t == "setBlock":
+                sb_set_blocks.append((str(a.get("number")), a.get("loc")))
+                continue
+            elif at_t == "move":
                 continue
             elif at_t == "if":
                 c_b = _strip_outer_parens(re.sub(r"\s+", "", str(a.get("condition", ""))))
@@ -1760,7 +1805,13 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
             else:
                 ok_sb = False
                 break
-        if ok_sb and battle_eid is not None and hides_self and set(overrides.keys()) == reverted:
+        if (
+            ok_sb
+            and battle_eid is not None
+            and hides_self
+            and set(overrides.keys()) == reverted
+            and all(num == battle_eid for num, _ in sb_set_blocks)
+        ):
             return {
                 "kind": "scripted_battle",
                 "enemy_id": battle_eid,
@@ -1774,7 +1825,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
         len(non_cos) >= 1
         and isinstance(non_cos[-1], dict)
         and non_cos[-1].get("type") == "if"
-        and all(isinstance(x, dict) and x.get("type") == "setBlock" for x in non_cos[:-1])
+        and all(_is_impassable_wall_setblock(x, maps_data) for x in non_cos[:-1])
     ):
         cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[-1].get("condition", ""))))
         clauses = _split_and_clauses(cond)
@@ -1905,10 +1956,26 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
         and not [x for x in _normalize_action_list(non_cos[0].get("false")) if not _is_cosmetic_action(x)]
     ):
         cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[0].get("condition", ""))))
-        m_csf = re.search(r"flag:([\w$\u4e00-\u9fff]+)==1", cond)
         t_sub = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
-        if m_csf and len(t_sub) == 2:
-            fname = m_csf.group(1)
+        csf_fnames = []
+        ok_csf_cond = "||" not in cond
+        if ok_csf_cond:
+            csf_clauses = _split_and_clauses(cond)
+            if not csf_clauses:
+                ok_csf_cond = False
+            for cl in csf_clauses:
+                m_f1 = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)===?1", cl)
+                if m_f1:
+                    csf_fnames.append(m_f1.group(1))
+                elif re.fullmatch(r"status:[xy]===?\d+", cl):
+                    continue
+                elif re.fullmatch(r"core\.hasVisitedFloor\(['\"][\w$]+['\"]\)", cl):
+                    continue
+                else:
+                    ok_csf_cond = False
+                    break
+        if ok_csf_cond and len(csf_fnames) == 1 and len(t_sub) == 2:
+            fname = csf_fnames[0]
             a0, a1 = t_sub[0], t_sub[1]
             if (
                 isinstance(a0, dict) and a0.get("type") == "setBlock" and not a0.get("loc")
@@ -2003,11 +2070,57 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                 cf = _strip_outer_parens(re.sub(r"\s+", "", str(f_sub[0].get("condition", ""))))
                 m_ge = re.fullmatch(r"blockId:(\d+),(\d+)===['\"]([\w$]+)['\"]", cf)
                 if m_ge and not [x for x in _normalize_action_list(f_sub[0].get("false")) if not _is_cosmetic_action(x)]:
-                    return {
-                        "kind": "conditional_door_trap",
-                        "door_id": m_dt.group(1),
-                        "guard_enemy": (floor_num, int(m_ge.group(1)), int(m_ge.group(2))),
-                    }
+                    door_id = m_dt.group(1)
+                    key_id = door_id.replace("Door", "Key")
+                    ct = _strip_outer_parens(re.sub(r"\s+", "", str(t_sub[0].get("condition", ""))))
+                    at_xy = [at[1], at[2]]
+                    ok_dt = (
+                        bool(re.fullmatch(rf"item:{key_id}(?:>=1|>0)", ct))
+                        and not [x for x in _normalize_action_list(t_sub[0].get("false")) if not _is_cosmetic_action(x)]
+                    )
+                    has_open_door = False
+                    if ok_dt:
+                        for ta in _normalize_action_list(t_sub[0].get("true")):
+                            if _is_cosmetic_action(ta):
+                                continue
+                            if not isinstance(ta, dict):
+                                ok_dt = False
+                                break
+                            tt = ta.get("type")
+                            tloc = ta.get("loc")
+                            if tt == "openDoor" and ta.get("needKey") is True and (not tloc or tloc == at_xy):
+                                has_open_door = True
+                            elif tt == "setBlock" and str(ta.get("number")) == "0" and (not tloc or tloc == at_xy or tloc == [at_xy]):
+                                continue
+                            elif tt == "show" and (not tloc or tloc == at_xy or tloc == [at_xy]):
+                                continue
+                            else:
+                                ok_dt = False
+                                break
+                    has_hide_self = False
+                    if ok_dt and has_open_door:
+                        for fa in _normalize_action_list(f_sub[0].get("true")):
+                            if _is_cosmetic_action(fa):
+                                continue
+                            if not isinstance(fa, dict):
+                                ok_dt = False
+                                break
+                            ft = fa.get("type")
+                            if _is_impassable_wall_setblock(fa, maps_data):
+                                continue
+                            elif ft in ("closeDoor", "move"):
+                                continue
+                            elif ft == "hide" and not fa.get("loc"):
+                                has_hide_self = True
+                            else:
+                                ok_dt = False
+                                break
+                    if ok_dt and has_open_door and has_hide_self:
+                        return {
+                            "kind": "conditional_door_trap",
+                            "door_id": door_id,
+                            "guard_enemy": (floor_num, int(m_ge.group(1)), int(m_ge.group(2))),
+                        }
 
     # 19. Boss spawn talk (MT50 (6,5)): hide(self), setEnemy(eid, field=val)*, setBlock(eid, self), show(self), setValue(flag=true)?
     if any(isinstance(a, dict) and a.get("type") == "setEnemy" for a in non_cos) and any(
@@ -2306,6 +2419,51 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where, 
     }
 
 
+def _is_valid_ranking_alt_actions(actions, depth=0):
+    """Recursively validate alternate ranking choices in MT50 win menu (no stat/item mutations)."""
+    if depth > 4:
+        return False
+    for a in _normalize_action_list(actions):
+        if _is_cosmetic_action(a):
+            continue
+        if not isinstance(a, dict):
+            return False
+        t = a.get("type")
+        if t == "break":
+            continue
+        if t == "setValue":
+            name = str(a.get("name", ""))
+            op = a.get("operator")
+            if name.startswith("flag:") and op in (None, "", "="):
+                continue
+            if name == "status:hp" and op in (None, "", "=") and a.get("norefresh") is True:
+                continue
+            return False
+        if t == "choices":
+            sub_chs = a.get("choices") or []
+            if not sub_chs or not all(
+                isinstance(sc, dict) and _is_valid_ranking_alt_actions(sc.get("action"), depth + 1)
+                for sc in sub_chs
+            ):
+                return False
+            continue
+        if t == "function":
+            fn_s = strip_js_comments(str(a.get("function", "")))
+            if re.search(
+                r"\b(?:setStatus|addStatus|setItem|addItem|removeItem|useItem|openDoor|closeDoor|"
+                r"setBlock|changeFloor|setEnemy|eval|Function|Math\.random|win|lose|restart)\b",
+                fn_s,
+            ):
+                return False
+            if re.search(r"\bhero\.(?:hpmax|atk|def|mdef|money|exp|lv)\s*[+\-*/%]?=", fn_s):
+                return False
+            if re.search(r"\bhero\.hp\s*[+\-*/%]=", fn_s):
+                return False
+            continue
+        return False
+    return True
+
+
 def is_ranking_win_after_battle(raw_actions, init_flags=None):
     """Return True if afterBattle is a deterministic win sequence with a UI ranking-choice menu."""
     init_f = init_flags or {}
@@ -2357,9 +2515,12 @@ def is_ranking_win_after_battle(raw_actions, init_flags=None):
                     return False
                 if oa.get("type") == "break":
                     continue
-                if oa.get("type") == "setValue" and str(oa.get("name", "")).startswith("flag:"):
+                if oa.get("type") == "setValue" and str(oa.get("name", "")).startswith("flag:") and oa.get("operator") in (None, "", "="):
                     continue
                 return False
+            for alt_ch in chs[1:]:
+                if not isinstance(alt_ch, dict) or not _is_valid_ranking_alt_actions(alt_ch.get("action")):
+                    return False
             continue
         return False
     return has_win

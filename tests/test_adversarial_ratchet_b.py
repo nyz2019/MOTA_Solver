@@ -866,6 +866,179 @@ class AdversarialRatchetBTests(unittest.TestCase):
                     with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
                         load_h5mota(pdir)
 
+    def test_wave2_critic_reject_dc67f78_ten_fail_closed_poisons(self):
+        """CRITIC_REJECT @ dc67f78 (Axis 3): all 10 Wave 2 real-disk poisons MUST Fail-Closed."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _load_js_obj(path: Path):
+            raw = path.read_text(encoding="utf-8-sig")
+            eq = raw.index("=")
+            prefix = raw[: eq + 1]
+            body = raw[eq + 1 :].strip()
+            semi = ";" if body.endswith(";") else ""
+            if semi:
+                body = body[:-1].strip()
+            return prefix, json.loads(body), semi
+
+        def _save_js_obj(path: Path, prefix: str, obj, semi: str):
+            path.write_text(
+                f"{prefix}\n{json.dumps(obj, ensure_ascii=False, indent=2)}{semi}\n",
+                encoding="utf-8",
+            )
+
+        # W2_P1..W2_P4: real-disk jumpShoes & fly canUseItemEffect poisons
+        grid_jump = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 2, 0, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        valid_jump_can = (
+            "(function () { var nx = core.nextX(2), ny = core.nextY(2); "
+            "return nx >= 0 && nx < core.bigmap.width && ny >= 0 && ny < core.bigmap.height "
+            "&& core.getBlockId(nx, ny) == null; })();"
+        )
+        valid_jump_use = 'core.playSound("跳跃"); core.insertAction({"type":"jumpHero","loc":[core.nextX(2),core.nextY(2)]});'
+
+        def _build_jump_proj(dst: Path, jump_can: str, fly_can: str | None = None) -> Path:
+            proj = _write_h5_project(
+                dst,
+                grid=grid_jump,
+                start=(1, 1),
+                exit_pos=(5, 1),
+                hero_hp=100,
+                hero_tools={"jumpShoes": 1} if fly_can is None else {"fly": 1},
+            )
+            ip = proj / "items.js"
+            pre, obj, semi = _load_js_obj(ip)
+            obj["jumpShoes"] = {
+                "cls": "tools",
+                "name": "跳跃靴",
+                "useItemEffect": valid_jump_use,
+                "canUseItemEffect": jump_can,
+            }
+            if fly_can is not None:
+                obj["fly"] = {
+                    "cls": "constants",
+                    "name": "楼层传送器",
+                    "useItemEffect": "core.ui.drawFly(core.floorIds.indexOf(core.status.floorId));",
+                    "canUseItemEffect": fly_can,
+                }
+            _save_js_obj(ip, pre, obj, semi)
+            return proj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl_proj = _build_jump_proj(Path(tmp) / "ctrl", valid_jump_can)
+            ctrl_t = load_h5mota(ctrl_proj)
+            self.assertGreaterEqual(len(ctrl_t.events), 1)
+
+        item_poisons = [
+            (
+                "W2_P1_jump_canUse_true_or_oob",
+                valid_jump_can.replace(");", " || true);"),
+                None,
+            ),
+            (
+                "W2_P2_jump_canUse_math_random",
+                valid_jump_can.replace("== null;", "== null && Math.random() < 0.5;"),
+                None,
+            ),
+            (
+                "W2_P3_jump_canUse_dynamic_flag",
+                valid_jump_can.replace("== null;", "== null && core.getFlag('allow_jump');"),
+                None,
+            ),
+            (
+                "W2_P4_fly_canUse_hero_alias",
+                valid_jump_can,
+                "(function(){ var s = core.status; s.hero.atk += 999; return core.nearStair(); })();",
+            ),
+        ]
+        for label, jcan, fcan in item_poisons:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = _build_jump_proj(Path(tmp) / label, jcan, fcan)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir)
+
+        # W2_P5..W2_P10 (+ non-random || variant for W2_P8): real-disk h5mota_51 poisons
+        def _mut_w2_p5(pdir: Path):
+            p = pdir / "floors" / "MT40.js"
+            pre, obj, semi = _load_js_obj(p)
+            for a in obj["events"]["6,7"]:
+                if isinstance(a, dict) and a.get("type") == "function":
+                    a["function"] = a["function"].replace(
+                        "core.insertAction(todo);",
+                        'core.push(todo, {"type":"setValue","name":"status:atk","operator":"+=","value":"999"}); core.insertAction(todo);',
+                        1,
+                    )
+                    break
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p6(pdir: Path):
+            p = pdir / "floors" / "MT43.js"
+            pre, obj, semi = _load_js_obj(p)
+            raw_ev = obj["events"]["8,1"]
+            ev_list = raw_ev["data"] if isinstance(raw_ev, dict) else raw_ev
+            outer_if = next(a for a in ev_list if isinstance(a, dict) and a.get("type") == "if")
+            inner_if = next(a for a in outer_if["true"] if isinstance(a, dict) and a.get("type") == "if")
+            inner_if["true"].append({"type": "setValue", "name": "status:atk", "operator": "+=", "value": "500"})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p7(pdir: Path):
+            p = pdir / "floors" / "MT50.js"
+            pre, obj, semi = _load_js_obj(p)
+            w_act = next(a for a in obj["afterBattle"]["6,5"] if isinstance(a, dict) and a.get("type") == "while")
+            ch_act = next(a for a in w_act["data"] if isinstance(a, dict) and a.get("type") == "choices")
+            ch_act["choices"][1]["action"].insert(
+                0, {"type": "setValue", "name": "status:hp", "operator": "+=", "value": "99999"}
+            )
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p8_rand(pdir: Path):
+            p = pdir / "floors" / "MT41.js"
+            pre, obj, semi = _load_js_obj(p)
+            ev = obj["events"]["10,2"]
+            ev[0]["condition"] = f"({ev[0]['condition']}) || Math.random() < 0.5"
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p8_or_flag(pdir: Path):
+            p = pdir / "floors" / "MT41.js"
+            pre, obj, semi = _load_js_obj(p)
+            ev = obj["events"]["10,2"]
+            ev[0]["condition"] = f"({ev[0]['condition']}) || flag:extra==1"
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p9(pdir: Path):
+            p = pdir / "floors" / "MT32.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["events"]["6,10"].insert(0, {"type": "setBlock", "number": "redKey", "loc": [[5, 10]]})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p10(pdir: Path):
+            p = pdir / "floors" / "MT33.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["events"]["10,5"].insert(0, {"type": "setBlock", "number": "redGem", "loc": [[9, 5]]})
+            _save_js_obj(p, pre, obj, semi)
+
+        for label, mut_fn in [
+            ("W2_P5_mt40_gauntlet_todo_setValue", _mut_w2_p5),
+            ("W2_P6_mt43_door_trap_inner_setValue", _mut_w2_p6),
+            ("W2_P7_mt50_ranking_choices1_hp_poison", _mut_w2_p7),
+            ("W2_P8_mt41_cond_spawn_random_or", _mut_w2_p8_rand),
+            ("W2_P8b_mt41_cond_spawn_flag_or", _mut_w2_p8_or_flag),
+            ("W2_P9_mt32_scripted_battle_setBlock_key", _mut_w2_p9),
+            ("W2_P10_mt33_cond_arena_leading_setBlock", _mut_w2_p10),
+        ]:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    shutil.copytree(src51, pdir)
+                    mut_fn(pdir)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir)
+
 
 if __name__ == "__main__":
     unittest.main()

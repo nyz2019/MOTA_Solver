@@ -108,7 +108,11 @@ _FORBIDDEN_TOKENS = (
     "core.addStatus(",
     "core.setStatus(",
     "core.addFlag(",
+    "core.getFlag(",
+    "core.hasFlag(",
     "core.removeFlag(",
+    "flag:",
+    "Math.random",
     "core.setBuff(",
     "core.addBuff(",
     "core.setGlobalFlag(",
@@ -589,13 +593,62 @@ def _extract_jump_spec(
     rest = rest.replace(";", "").strip()
     if rest or _has_forbidden_side_effects(rest):
         return None
-    if (
-        f"core.nextX({dx_d})" not in can_norm
-        or f"core.nextY({dx_d})" not in can_norm
-        or "core.bigmap.width" not in can_norm
-        or "core.bigmap.height" not in can_norm
-        or not (("getBlockId(" in can_norm or "getBlock(" in can_norm) and ("==null" in can_norm or "===null" in can_norm))
-    ):
+    if "||" in can_norm:
+        return None
+    # Strictly parse jump canUseItemEffect: optional IIFE + optional var nx/ny + 5 exact && clauses
+    body = can_norm.strip()
+    m_iife = re.fullmatch(r"\(function\(\)\{(.*)\}\)\(\);?", body)
+    if m_iife:
+        body = m_iife.group(1).strip()
+    nx_tok = f"core.nextX({dx_d})"
+    ny_tok = f"core.nextY({dx_d})"
+    m_var = re.match(
+        rf"var\s*([A-Za-z_$][\w$]*)=core\.nextX\({dx_d}\),([A-Za-z_$][\w$]*)=core\.nextY\({dx_d}\);(.*)",
+        body,
+    )
+    if m_var:
+        nx_tok, ny_tok, body = m_var.group(1), m_var.group(2), m_var.group(3).strip()
+    if body.startswith("return"):
+        body = body[6:].strip()
+    body = body.rstrip(";").strip()
+    while body.startswith("(") and body.endswith(")"):
+        depth = 0
+        wraps = True
+        for i, ch in enumerate(body):
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0 and i < len(body) - 1:
+                    wraps = False
+                    break
+        if wraps and depth == 0:
+            body = body[1:-1].strip()
+        else:
+            break
+    clauses = [c.strip() for c in body.split("&&") if c.strip()]
+    if len(clauses) != 5:
+        return None
+    nx_e = re.escape(nx_tok)
+    ny_e = re.escape(ny_tok)
+    expected_pats = [
+        rf"(?:{nx_e}>=0|0<={nx_e})",
+        rf"(?:{nx_e}<core\.bigmap\.width|core\.bigmap\.width>{nx_e})",
+        rf"(?:{ny_e}>=0|0<={ny_e})",
+        rf"(?:{ny_e}<core\.bigmap\.height|core\.bigmap\.height>{ny_e})",
+        rf"(?:core\.getBlock(?:Id)?\({nx_e},{ny_e}\)===?null|null===?core\.getBlock(?:Id)?\({nx_e},{ny_e}\))",
+    ]
+    matched_idx: set[int] = set()
+    for cl in clauses:
+        hit = None
+        for idx, pat in enumerate(expected_pats):
+            if idx not in matched_idx and re.fullmatch(pat, cl):
+                hit = idx
+                break
+        if hit is None:
+            return None
+        matched_idx.add(hit)
+    if len(matched_idx) != 5:
         return None
     return JumpSpec(
         item_id=item_id,
