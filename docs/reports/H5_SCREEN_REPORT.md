@@ -33,4 +33,4 @@
 | `h5mota_Hedgehogqinmin1` | `full` | `S0_pure_static` | 5 | 55 | 0 | — | `verified`（预算 15s），难度 Blind，出塔 HP 119，最低 HP 100，110 条回放记录 |
 | `h5mota_point_practice` | `full` | `S2_spatial_or_tool_static` | 4 | 53 | 0 | afterBattle_teleport=3，addPoint=49，lifeWand=99 | `verified`（预算 15s），出塔 HP 35000000065，最低 HP 2，178 条回放记录 |
 | `h5mota_zhlx10` | `full` | `S1_classic_static` | 12 | 134 | 2 | shops=2 | `verified`（预算 15s），出塔 HP 6116，最低 HP 35，438 条回放记录 |
-| `h5mota_jdst` | `full` | `S2_spatial_or_tool_static` | 1 | 40 | 0 | lavaNet=4，zone=1，bombs=1 | `verified`（预算 15s），难度 Easy，出塔 HP 1362，最低 HP 24，101 条回放记录 |
+| `h5mota_jdst` | `full` | `S2_spatial_or_tool_static` | 1 | 40 | 0 | lavaNet=4，zone=1，bombs=1 | `verified`（预算 15s），难度 Easy，出塔 HP 1211，最低 HP 24，99 条回放记录 |
