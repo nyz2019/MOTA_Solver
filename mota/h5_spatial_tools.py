@@ -71,13 +71,27 @@ SpatialToolSpec = BreakSpec | BombSpec | FlySpec | PickupGrantSpec
 
 _FORBIDDEN_TOKENS = (
     "hero.hp",
+    "hero.hpmax",
     "hero.atk",
     "hero.def",
     "hero.mdef",
+    "hero.mana",
     "hero.lv",
+    "hero.items",
+    "hero.flags",
+    "core.addItem(",
+    "core.setItem(",
+    "core.removeItem(",
+    "core.useItem(",
+    "core.getItem(",
     "core.addStatus(",
     "core.setStatus(",
     "core.addFlag(",
+    "core.removeFlag(",
+    "core.setBuff(",
+    "core.addBuff(",
+    "core.setGlobalFlag(",
+    "core.setGlobalAttribute(",
     "core.eval(",
     "eval(",
     "Function(",
@@ -85,9 +99,20 @@ _FORBIDDEN_TOKENS = (
     "core.lose(",
     "core.triggerDebuff(",
     "core.insertCommonEvent(",
+    "core.insertAction(",
+    "core.doAction(",
+    "core.trigger(",
+    "core.setBlock(",
+    "core.showBlock(",
+    "core.hideBlock(",
+    "core.openDoor(",
+    "core.loadEquip(",
+    "core.unloadEquip(",
+    "core.battle(",
     "core.jumpHero(",
     "jumpHero",
     "core.ui.draw",
+    "core.plugin.",
 )
 
 
@@ -135,11 +160,34 @@ def _norm_js(source: str | None) -> str:
     return re.sub(r"\s+", "", strip_js_comments(source))
 
 
-def _has_forbidden_side_effects(norm: str, *, allow_talking_flag: bool = False) -> bool:
-    for tok in _FORBIDDEN_TOKENS:
-        if tok in norm:
-            return True
+def _has_forbidden_side_effects(
+    norm: str,
+    *,
+    allow_talking_flag: bool = False,
+    allow_money_exp: bool = False,
+    allow_modeled_insert_action: bool = False,
+) -> bool:
     cleaned = norm
+    # Authentic mota-js snow/pickaxe/bomb refund themselves via core.addItem(itemId, 1) on failure;
+    # any literal item id (e.g. core.addItem('yellowKey', 5)) remains strictly forbidden.
+    cleaned = cleaned.replace("core.addItem(itemId,1)", "")
+    if allow_modeled_insert_action:
+        cleaned = re.sub(r"core\.insertAction\((?:todo|actions|ab|afterBattle)\)", "", cleaned)
+        cleaned = re.sub(
+            r'core\.insertAction\(\{"type":"openDoor","loc":\[[^\]]*\]\}\)',
+            "",
+            cleaned,
+        )
+        cleaned = re.sub(
+            r'core\.insertAction\(\[\{"type":"changeFloor","loc":\[[^\]]*\],"floorId":floorId\},\{"type":"tip","text":[^}]*\}\]\)',
+            "",
+            cleaned,
+        )
+    for tok in _FORBIDDEN_TOKENS:
+        if tok in cleaned:
+            return True
+    if not allow_money_exp and ("hero.money" in cleaned or "hero.exp" in cleaned):
+        return True
     if allow_talking_flag:
         cleaned = cleaned.replace("core.setFlag('talking',0)", "").replace('core.setFlag("talking",0)', "")
     if "setFlag(" in cleaned:
@@ -182,7 +230,9 @@ def _extract_break_spec(
     reusable: bool,
     flags: dict,
 ) -> BreakSpec | None:
-    if _has_forbidden_side_effects(use_norm) or _has_forbidden_side_effects(can_norm):
+    if _has_forbidden_side_effects(
+        use_norm, allow_modeled_insert_action=True
+    ) or _has_forbidden_side_effects(can_norm):
         return None
     if "hero.money+=" in use_norm or "hero.exp+=" in use_norm or "changeFloor(" in use_norm:
         return None
@@ -326,7 +376,9 @@ def _extract_bomb_spec(
     reusable: bool,
     flags: dict,
 ) -> BombSpec | None:
-    if _has_forbidden_side_effects(use_norm) or _has_forbidden_side_effects(can_norm):
+    if _has_forbidden_side_effects(
+        use_norm, allow_money_exp=True, allow_modeled_insert_action=True
+    ) or _has_forbidden_side_effects(can_norm):
         return None
     if "changeFloor(" in use_norm:
         return None
@@ -414,7 +466,9 @@ def _extract_fly_spec(
     can_norm: str,
     reusable: bool,
 ) -> FlySpec | None:
-    if _has_forbidden_side_effects(use_norm, allow_talking_flag=True) or _has_forbidden_side_effects(can_norm):
+    if _has_forbidden_side_effects(
+        use_norm, allow_talking_flag=True, allow_modeled_insert_action=True
+    ) or _has_forbidden_side_effects(can_norm):
         return None
     if "hero.money+=" in use_norm or "hero.exp+=" in use_norm:
         return None
@@ -558,6 +612,58 @@ def _floor_components(cells_on_floor: set[tuple[int, int, int]]) -> dict[tuple[i
     return comp
 
 
+def _add_shortest_multi_bridges(
+    ftiles: set[tuple[int, int, int]],
+    comp_map: dict[tuple[int, int, int], int],
+    fnum: int,
+    filt: str,
+    max_half_depth: int,
+    selected: dict[tuple[int, int, int], str],
+) -> None:
+    if len(set(comp_map.values())) < 2:
+        return
+    dist: dict[tuple[int, int, int], tuple[int, int, tuple[int, int, int] | None]] = {}
+    q: deque[tuple[int, int, int]] = deque()
+    for pos in sorted(ftiles):
+        _, x, y = pos
+        adj_c = sorted({
+            comp_map[(fnum, x + dx, y + dy)]
+            for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0))
+            if (fnum, x + dx, y + dy) in comp_map
+        })
+        if len(adj_c) == 1:
+            dist[pos] = (1, adj_c[0], None)
+            q.append(pos)
+    best_pair: dict[tuple[int, int], tuple[int, tuple[int, int, int], tuple[int, int, int]]] = {}
+    while q:
+        cur = q.popleft()
+        cd, cc, _ = dist[cur]
+        if cd >= max_half_depth:
+            continue
+        _, cx, cy = cur
+        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            nb = (fnum, cx + dx, cy + dy)
+            if nb not in ftiles:
+                continue
+            if nb not in dist:
+                dist[nb] = (cd + 1, cc, cur)
+                q.append(nb)
+            else:
+                nd, nc, _ = dist[nb]
+                if nc != cc:
+                    pair = (min(cc, nc), max(cc, nc))
+                    total_len = cd + nd
+                    prev = best_pair.get(pair)
+                    if prev is None or total_len < prev[0]:
+                        best_pair[pair] = (total_len, cur, nb)
+    for _, u, v in best_pair.values():
+        for end in (u, v):
+            p = end
+            while p is not None:
+                selected[p] = filt
+                p = dist[p][2]
+
+
 def select_tactical_break_targets(
     walkable_cells: set[tuple[int, int, int]],
     event_positions: set[tuple[int, int, int]],
@@ -566,14 +672,17 @@ def select_tactical_break_targets(
     active_break_specs: list[BreakSpec] | tuple[BreakSpec, ...],
     *,
     hazard_cells: set[tuple[int, int, int]] | None = None,
+    blocking_cells: set[tuple[int, int, int]] | None = None,
 ) -> dict[tuple[int, int, int], str]:
     """Select only sparse tactically valuable breakable tiles for graph pre-compilation.
 
     A breakable tile is kept iff clearing it either:
     1. Directly bridges >= 2 distinct connected components of traversable/event cells, or
-    2. Directly bridges >= 2 distinct zero-hazard components (damage-reduction bypass), or
+    2. Directly bridges >= 2 distinct free-walk components (bypassing locked doors,
+       strong monsters, tolls, or hazards), or
     3. Lies on a shortest same-filter tile bridge connecting two distinct components
-       (needed for multi-tile lava/ice corridors or thick walls cleared by FLOOR_ALL).
+       (handles multi-tile lava/ice strips, thick canBreak walls for multiple pickaxes,
+       or thick walls cleared by FLOOR_ALL).
     """
     if not active_break_specs:
         return {}
@@ -581,6 +690,11 @@ def select_tactical_break_targets(
     active_filters = {spec.target_filter for spec in active_break_specs}
     floor_all_filters = {spec.target_filter for spec in active_break_specs if spec.scope == "FLOOR_ALL"}
     hazard_set = set(hazard_cells or ())
+    blocking_set = (
+        (set(blocking_cells) | hazard_set)
+        if blocking_cells is not None
+        else (set(event_positions) | hazard_set)
+    )
 
     # Group traversable/interaction nodes per floor
     nodes_by_floor: dict[int, set[tuple[int, int, int]]] = {}
@@ -597,76 +711,36 @@ def select_tactical_break_targets(
         for pos in raw_tiles:
             by_floor.setdefault(pos[0], set()).add(pos)
 
-        allow_multi_bridge = filt in ("lava", "ice") or filt in floor_all_filters
+        max_half_depth = 6 if (filt in ("lava", "ice") or filt in floor_all_filters) else 3
 
         for fnum, ftiles in by_floor.items():
             fnodes = nodes_by_floor.get(fnum, set())
             if not fnodes:
                 continue
             comp_all = _floor_components(fnodes)
-            safe_nodes = fnodes - hazard_set if hazard_set else fnodes
-            comp_safe = _floor_components(safe_nodes) if hazard_set else comp_all
+            free_nodes = fnodes - blocking_set
+            comp_free = _floor_components(free_nodes) if free_nodes else {}
 
-            # Pass 1: 1-tile direct bridges (connectivity or hazard bypass)
+            # Pass 1: 1-tile direct bridges (connectivity or door/monster/hazard bypass)
             for pos in sorted(ftiles):
                 _, x, y = pos
                 adj_all = set()
-                adj_safe = set()
+                adj_free = set()
                 for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
                     nb = (fnum, x + dx, y + dy)
                     c1 = comp_all.get(nb)
                     if c1 is not None:
                         adj_all.add(c1)
-                    c2 = comp_safe.get(nb)
+                    c2 = comp_free.get(nb)
                     if c2 is not None:
-                        adj_safe.add(c2)
-                if len(adj_all) >= 2 or len(adj_safe) >= 2:
+                        adj_free.add(c2)
+                if len(adj_all) >= 2 or len(adj_free) >= 2:
                     selected[pos] = filt
 
             # Pass 2: sparse shortest multi-tile bridge between distinct components
-            # (handles 2+ tile ice/lava strips or thick walls for earthquake)
-            if allow_multi_bridge and len(set(comp_all.values())) >= 2:
-                # Multi-source BFS from every component across `ftiles` to find shortest
-                # bridge paths between pairs of distinct components.
-                dist: dict[tuple[int, int, int], tuple[int, int, tuple[int, int, int] | None]] = {}
-                q: deque[tuple[int, int, int]] = deque()
-                for pos in sorted(ftiles):
-                    _, x, y = pos
-                    adj_c = sorted({
-                        comp_all[(fnum, x + dx, y + dy)]
-                        for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0))
-                        if (fnum, x + dx, y + dy) in comp_all
-                    })
-                    if len(adj_c) == 1:
-                        dist[pos] = (1, adj_c[0], None)
-                        q.append(pos)
-                best_pair: dict[tuple[int, int], tuple[int, tuple[int, int, int], tuple[int, int, int]]] = {}
-                while q:
-                    cur = q.popleft()
-                    cd, cc, _ = dist[cur]
-                    if cd >= 6:
-                        continue
-                    _, cx, cy = cur
-                    for dx, dy in ((0, -1), (0, 1), (-1, 0), (1, 0)):
-                        nb = (fnum, cx + dx, cy + dy)
-                        if nb not in ftiles:
-                            continue
-                        if nb not in dist:
-                            dist[nb] = (cd + 1, cc, cur)
-                            q.append(nb)
-                        else:
-                            nd, nc, _ = dist[nb]
-                            if nc != cc:
-                                pair = (min(cc, nc), max(cc, nc))
-                                total_len = cd + nd
-                                prev = best_pair.get(pair)
-                                if prev is None or total_len < prev[0]:
-                                    best_pair[pair] = (total_len, cur, nb)
-                for _, u, v in best_pair.values():
-                    for end in (u, v):
-                        p = end
-                        while p is not None:
-                            selected[p] = filt
-                            p = dist[p][2]
+            # (handles 2+ tile ice/lava strips, multi-pickaxe thick walls, and earthquake)
+            _add_shortest_multi_bridges(ftiles, comp_all, fnum, filt, max_half_depth, selected)
+            if comp_free:
+                _add_shortest_multi_bridges(ftiles, comp_free, fnum, filt, min(max_half_depth, 2), selected)
 
     return selected

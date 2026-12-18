@@ -310,6 +310,7 @@ class StaticTowerIR:
             self._spatial_slot_by_id[s_spec.item_id] = slot_idx
         self.total_tool_slots = len(self.tool_defs) + len(self.spatial_tool_defs)
         self.uses_spatial_tools = bool(self.spatial_tool_defs)
+        self.uses_fly_tools = any(type(s).__name__ == "FlySpec" for s in self.spatial_tool_defs)
         self.breakable_mask = sum(
             1 << i for i, e in enumerate(self.events) if e.kind == "breakable"
         )

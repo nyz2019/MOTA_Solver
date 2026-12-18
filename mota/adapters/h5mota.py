@@ -2079,6 +2079,10 @@ class _Project:
         active_breaks = [s for s in self.spatial_tool_defs if isinstance(s, BreakSpec)]
         if active_breaks:
             shop_pos = {s.at for s in self.shops if not s.remote}
+            blocking_cells = {
+                pos for pos, ev in self.events.items()
+                if ev.kind in ("door", "monster", "toll", "trap", "trade")
+            } | set(self.cell_hazards.keys()) | set(self.special_doors)
             tactical = select_tactical_break_targets(
                 self.cells,
                 set(self.events.keys()),
@@ -2086,6 +2090,7 @@ class _Project:
                 self.breakable_tiles,
                 active_breaks,
                 hazard_cells=set(self.cell_hazards.keys()),
+                blocking_cells=blocking_cells,
             )
             for pos, filt in sorted(tactical.items()):
                 if pos not in self.events and pos not in self.free_doors and pos not in self.special_doors:

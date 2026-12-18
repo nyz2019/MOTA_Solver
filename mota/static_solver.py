@@ -456,7 +456,7 @@ class TowerAnalysis:
 
     def __init__(self, tower, relaxed_keys=False):
         self.tower = tower
-        self.relaxed_keys = relaxed_keys
+        self.relaxed_keys = relaxed_keys or bool(getattr(tower, "uses_fly_tools", False))
         self.is_full_clear = getattr(tower, "objective", "full_clear") == "full_clear"
         self.use_ward = getattr(tower, "use_ward", True)
         self.num_events = len(tower.events)
