@@ -10735,10 +10735,10 @@ def solve_tower(
         if deadline - perf_counter() >= 0.25:
             st_dl = min(deadline, perf_counter() + min(1.0, (deadline - perf_counter()) * 0.25))
             best = scarce_tool_polish(tower, analysis, best, st_dl, priority_fn=polish_heur)
-        # 3b: Windowed exact DP + adaptive-width LNS
+        # 3b: Windowed exact DP + full-width sliding-window LNS
         if perf_counter() < deadline:
             has_opt_doors = bool(analysis.door_mask & ~analysis.mandatory_doors)
-            lns_frac = 0.55 if has_opt_doors else 1.0
+            lns_frac = 0.75 if has_opt_doors else 1.0
             lns_dl = min(deadline, perf_counter() + max(0.35, (deadline - perf_counter()) * lns_frac))
             best = lns_optimize(
                 tower, analysis, best, lns_dl, width=min(width, 500), enable_macros=enable_macros,

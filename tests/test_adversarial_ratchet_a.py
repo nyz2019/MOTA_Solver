@@ -428,6 +428,57 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin_s.hp, 175)
         self.assertGreater(low_s, 0)
 
+    def test_windowed_exact_polish_nondynamic_s2_full_width_and_window(self):
+        """Critic Wave 2 Fix ratchet: non-dynamic S2 towers must use full width & wide windows in Pass 2."""
+        from mota.lns_polish import windowed_exact_polish
+        from mota.static_solver import Node
+
+        # Build a real non-dynamic S2 tower (cell_hazards -> uses_s2_spatial=True, uses_dynamic_walk=False)
+        # with 16 work events (> _EXACT_MAX_WINDOW_EVENTS=14) so Pass 2 wide sliding window must optimize it.
+        cells = {(1, 0, x) for x in range(18)} | {(1, 1, 0), (1, 2, 0)}
+        events = []
+        # 15 monsters on row 0 (cols 1..15), each takes 20 dmg at ATK=10, 0 dmg at ATK=15
+        for i in range(15):
+            events.append(EventIR(i + 1, (1, 0, i + 1), "monster", (15, 20, 0, 0, 0, False, 1), f"M{i}"))
+        # ATK +5 gem on (1, 2, 0) behind 5-dmg lava cell (1, 1, 0)
+        events.append(EventIR(100, (1, 2, 0), "stat", (2, 5), "AtkGem"))
+        # Goal boss on (1, 0, 17)
+        events.append(EventIR(200, (1, 0, 17), "monster", (10, 10, 0, 0, 0, False, 1), "Boss"))
+        init = IRState((1, 0, 0), 500, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_nondyn_s2_wide_window",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 17),
+            (1, 0, 17),
+            objective="reach_goal",
+            cell_hazards={(1, 1, 0): (5, ())},
+        )
+        analysis = TowerAnalysis(tower)
+        self.assertTrue(analysis.uses_s2_spatial)
+        self.assertFalse(tower.uses_dynamic_walk)
+
+        # Suboptimal route: fight all 15 monsters first (300 dmg), grab AtkGem (+5 lava), walk back (+5 lava), Boss (0) -> 190 HP
+        cur = Node(tower.initial)
+        for ev_idx in list(range(15)) + [15, 16]:
+            contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+            orig, _ = contacts[ev_idx]
+            wloss = dist[orig]
+            nxt = tower.resolve(cur.state, ev_idx, orig, walk_loss=wloss)
+            self.assertIsNotNone(nxt)
+            cur = Node(nxt, cur, ev_idx)
+        self.assertEqual(cur.state.hp, 195)
+
+        polished = windowed_exact_polish(tower, analysis, cur, perf_counter() + 2.0, width=200)
+        recs = tower.unpack_route(polished)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        # Wide window moves AtkGem ahead of the 15 monsters -> saves ~300 HP (490 HP vs 195 HP)
+        self.assertEqual(polished.state.hp, fin.hp)
+        self.assertGreater(fin.hp, 400)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
         for rel in ("mota/lns_polish.py", "mota/s2_accel.py"):

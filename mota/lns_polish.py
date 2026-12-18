@@ -15,7 +15,7 @@ from .s2_accel import s2_lns_window_specs
 # At most 2 empirical constants per mechanism:
 _EXACT_MAX_WINDOW_EVENTS = 14
 _EXACT_LAYER_CAP = 192
-_S2_LNS_WIDTH_CAP = 64
+_S2_LNS_WIDTH_CAP = 20
 _S2_LNS_WIN_SEC = 0.45
 _NEAR_ACCEPT_RATIO = 0.70
 _CROSS_MILESTONE_STEP_BACK = 10
@@ -304,20 +304,18 @@ def windowed_exact_polish(
     s2_dyn = bool(s2_sp and getattr(tower, "uses_dynamic_walk", False))
     s2_hat = bool(s2_sp and getattr(tower, "uses_hatred_state", False))
 
-    # Adaptive beam width so Python S2 finishes multiple windows instead of stalling on window 1
+    # Only cap width/per-window time for dynamic-walk S2 (slow per-state Dijkstra);
+    # non-dynamic S2 and S1 use full width and full window configs.
     if s2_dyn:
-        eff_width = min(width, 20)
-        window_configs = ((10, 4), (16, 6))
-    elif s2_sp:
         eff_width = min(width, _S2_LNS_WIDTH_CAP)
-        window_configs = ((12, 4), (18, 6), (26, 9))
+        window_configs = ((10, 4), (16, 6))
     else:
         eff_width = width
         window_configs = ((14, 5), (22, 7), (30, 10))
 
     # Pass 1: Compact exact DP windows first for fast provably-optimal local reordering
     if perf_counter() < deadline and not getattr(analysis, "has_shops", False):
-        exact_dl = min(deadline, perf_counter() + max(0.25, (deadline - perf_counter()) * 0.30))
+        exact_dl = min(deadline, perf_counter() + min(0.6, max(0.20, (deadline - perf_counter()) * 0.20)))
         while perf_counter() < exact_dl:
             improved_exact = False
             chain = _chain_nodes(best)
@@ -368,7 +366,7 @@ def windowed_exact_polish(
                 }
                 win_deadline = (
                     min(deadline, perf_counter() + _S2_LNS_WIN_SEC)
-                    if s2_sp
+                    if s2_dyn
                     else deadline
                 )
                 new_end, _, _ = bucketed_beam_search(
