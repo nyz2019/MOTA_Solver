@@ -567,6 +567,213 @@ class AdversarialRatchetBTests(unittest.TestCase):
                     with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
                         load_h5mota(pdir, max_floor_id="MT10")
 
+    def test_wave1_critic_reject_f6d1e5b_six_fail_closed_poisons(self):
+        """CRITIC_REJECT @ f6d1e5b (Blockers 3.1-3.6): all 6 AST/script bypasses MUST Fail-Closed."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _load_js_obj(path: Path):
+            raw = path.read_text(encoding="utf-8-sig")
+            eq = raw.index("=")
+            prefix = raw[: eq + 1]
+            body = raw[eq + 1 :].strip()
+            semi = ";" if body.endswith(";") else ""
+            if semi:
+                body = body[:-1].strip()
+            return prefix, json.loads(body), semi
+
+        def _save_js_obj(path: Path, prefix: str, obj, semi: str):
+            path.write_text(
+                f"{prefix}\n{json.dumps(obj, ensure_ascii=False, indent=2)}{semi}\n",
+                encoding="utf-8",
+            )
+
+        def _walk_mutate(obj, pred, mutator) -> bool:
+            if isinstance(obj, dict):
+                if pred(obj):
+                    mutator(obj)
+                    return True
+                return any(_walk_mutate(v, pred, mutator) for v in obj.values())
+            if isinstance(obj, list):
+                return any(_walk_mutate(item, pred, mutator) for item in obj)
+            return False
+
+        def _mut_p1_oldman_additem(pdir: Path):
+            p = pdir / "events.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["commonEvent"]["对话"].insert(
+                0,
+                {"type": "function", "function": "function(){ core.addItem('yellowKey', 99); }"},
+            )
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p2_trader_additem(pdir: Path):
+            p = pdir / "events.js"
+            pre, obj, semi = _load_js_obj(p)
+            hit = _walk_mutate(
+                obj["commonEvent"],
+                lambda d: d.get("type") == "function" and "core.setFlag(name, 1)" in str(d.get("function", "")),
+                lambda d: d.__setitem__(
+                    "function",
+                    str(d["function"]).replace(
+                        "core.setFlag(name, 1)",
+                        "core.addItem('redKey', 5); core.setFlag(name, 1)",
+                        1,
+                    ),
+                ),
+            )
+            self.assertTrue(hit)
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p3_pct_stat_second_choice(pdir: Path):
+            p = pdir / "floors" / "MT2.js"
+            pre, obj, semi = _load_js_obj(p)
+            hit = _walk_mutate(
+                obj.get("events", {}),
+                lambda d: d.get("type") == "choices" and "Math.round" in json.dumps(d, ensure_ascii=False),
+                lambda d: d["choices"].append(
+                    {
+                        "text": "暗箱加攻",
+                        "action": [
+                            {"type": "setValue", "name": "status:atk", "operator": "+=", "value": "999"},
+                            {"type": "hide"},
+                        ],
+                    }
+                ),
+            )
+            self.assertTrue(hit)
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p4_afterbattle_setblock_zero(pdir: Path):
+            p = pdir / "floors" / "MT10.js"
+            pre, obj, semi = _load_js_obj(p)
+            coord = next(iter(obj["afterBattle"].keys()))
+            obj["afterBattle"][coord].append({"type": "setBlock", "number": 0, "loc": [[1, 1]]})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p5_firstarrive_alias_mutation(pdir: Path):
+            p = pdir / "floors" / "MT1.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["firstArrive"].insert(
+                0,
+                {
+                    "type": "function",
+                    "function": "function(){ var h = core.status.hero; h.atk += 999; }",
+                },
+            )
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p6_arena_if_false_poison(pdir: Path):
+            p = pdir / "floors" / "MT10.js"
+            pre, obj, semi = _load_js_obj(p)
+            hit = _walk_mutate(
+                obj.get("events", {}),
+                lambda d: d.get("type") == "if" and "blockId:" in str(d.get("condition", "")),
+                lambda d: d.__setitem__(
+                    "false",
+                    [{"type": "setValue", "name": "status:atk", "operator": "+=", "value": "500"}],
+                ),
+            )
+            self.assertTrue(hit)
+            _save_js_obj(p, pre, obj, semi)
+
+        poisons = [
+            ("P1_oldman_direct_common_addItem", _mut_p1_oldman_additem),
+            ("P2_trader_switch_common_addItem", _mut_p2_trader_additem),
+            ("P3_pct_stat_second_choice_poison", _mut_p3_pct_stat_second_choice),
+            ("P4_afterBattle_setBlock_zero_drop", _mut_p4_afterbattle_setblock_zero),
+            ("P5_firstArrive_pure_ui_alias_mutation", _mut_p5_firstarrive_alias_mutation),
+            ("P6_arena_trigger_if_false_poison", _mut_p6_arena_if_false_poison),
+        ]
+        for label, mut_fn in poisons:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    shutil.copytree(src51, pdir)
+                    mut_fn(pdir)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir, max_floor_id="MT10")
+
+    def test_wave1_critic_reject_f6d1e5b_single_sentry_gate_solves_and_replays_native_js(self):
+        """CRITIC_REJECT @ f6d1e5b (Blocker 4.1): single sentry_gate must add gate_pos to cells and pass JS replay."""
+        grid = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 201, 2, 0, 0, 2],
+            [2, 0, 0, 85, 0, 0, 2],
+            [2, 0, 201, 2, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        ab_script = [
+            {
+                "type": "if",
+                "condition": "flag:gdoor",
+                "true": [{"type": "openDoor", "loc": [3, 2]}],
+                "false": [{"type": "setValue", "name": "flag:gdoor", "operator": "+=", "value": "1"}],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _write_h5_project(
+                Path(tmp),
+                grid=grid,
+                start=(1, 1),
+                exit_pos=(5, 3),
+                hero_hp=100,
+                hero_atk=15,
+                hero_def=5,
+            )
+            # Add specialDoor (85, trigger=openDoor) and greenSlime (201) to maps.js / enemys.js / MT0.js
+            maps_p = proj / "maps.js"
+            maps_raw = maps_p.read_text(encoding="utf-8-sig")
+            maps_eq = maps_raw.index("=")
+            maps_obj = json.loads(maps_raw[maps_eq + 1 :].strip().rstrip(";"))
+            maps_obj["85"] = {
+                "cls": "animates",
+                "id": "specialDoor",
+                "trigger": "openDoor",
+                "doorInfo": {"time": 160, "openSound": "door.mp3", "keys": {}},
+            }
+            maps_obj["201"] = {"cls": "enemys", "id": "greenSlime"}
+            maps_p.write_text(
+                maps_raw[: maps_eq + 1] + "\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            en_p = proj / "enemys.js"
+            en_raw = en_p.read_text(encoding="utf-8-sig")
+            en_eq = en_raw.index("=")
+            en_obj = json.loads(en_raw[en_eq + 1 :].strip().rstrip(";"))
+            en_obj["greenSlime"] = {
+                "name": "绿史莱姆",
+                "hp": 30,
+                "atk": 15,
+                "def": 5,
+                "money": 1,
+                "exp": 0,
+                "special": 0,
+            }
+            en_p.write_text(
+                en_raw[: en_eq + 1] + "\n" + json.dumps(en_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            mt0_p = proj / "floors" / "MT0.js"
+            mt0_raw = mt0_p.read_text(encoding="utf-8-sig")
+            mt0_eq = mt0_raw.index("=")
+            mt0_obj = json.loads(mt0_raw[mt0_eq + 1 :].strip().rstrip(";"))
+            mt0_obj["afterBattle"] = {"2,1": ab_script, "2,3": ab_script}
+            mt0_p.write_text(
+                mt0_raw[: mt0_eq + 1] + "\n" + json.dumps(mt0_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            tower = load_h5mota(proj)
+            sol, _ = solve_tower(tower, width=128, seconds=5.0)
+            self.assertIsNotNone(sol, "Single sentry_gate tower must be solvable")
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertGreaterEqual(min_hp, 1)
+            self.assertEqual(int(fin.hp), 60)
+            self._verify_native_if_available(tower, recs, proj)
+
 
 if __name__ == "__main__":
     unittest.main()

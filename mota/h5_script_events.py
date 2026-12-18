@@ -129,8 +129,14 @@ def is_pure_ui_function(js_src):
     code = strip_js_comments(js_src).strip()
     if _FORBIDDEN_JS_TOKENS.search(code):
         return False, set()
-    # Reject assignments to core.status.hero.* or flags.* directly
-    if re.search(r"\b(?:hero|flags)\s*(?:\.|\[)[^=]*=(?!=)", code):
+    # Reject any reference to hero/flags/items (prevents aliasing e.g. var h = core.status.hero; h.atk += 999)
+    if re.search(r"\b(?:hero|flags|items)\b", code):
+        return False, set()
+    # Reject computed bracket indexing on core/status (prevents core['addItem'] or core.status['hero'])
+    if re.search(r"\b(?:core|status)\s*\[", code):
+        return False, set()
+    # Restrict core.status.* reads strictly to known read-only UI/map metadata fields (never bare core.status alias)
+    if re.search(r"\bcore\.status\b(?!\.(?:floorId|thisMap|played|event|heroCenter|automaticRoute)\b)", code):
         return False, set()
     if re.search(r"\bcore\.setFlag\s*\(", code):
         return False, set()
@@ -148,6 +154,18 @@ def is_pure_ui_function(js_src):
             return False, set()
         telemetry.add(static_part)
     return True, telemetry
+
+
+def _is_pure_leave_choice(choice):
+    """Return True if a choices entry is a pure no-op / cancel / leave option with zero gameplay effects."""
+    if not isinstance(choice, dict):
+        return False
+    c_acts = [a for a in _normalize_action_list(choice.get("action")) if not _is_cosmetic_action(a)]
+    for ca in c_acts:
+        if isinstance(ca, dict) and ca.get("type") in ("exit", "break"):
+            continue
+        return False
+    return True
 
 
 def is_valid_fly_can_use(js_src):
@@ -809,7 +827,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
     non_cos = [a for a in acts if not _is_cosmetic_action(a)]
     if len(non_cos) == 1 and isinstance(non_cos[0], dict) and non_cos[0].get("type") == "choices":
         ch_list = non_cos[0].get("choices", [])
-        if len(ch_list) >= 1:
+        if len(ch_list) >= 1 and all(_is_pure_leave_choice(c) for c in ch_list[1:]):
             opt0 = ch_list[0]
             o_acts = [a for a in _normalize_action_list(opt0.get("action")) if not _is_cosmetic_action(a)]
             atk_pct = None
@@ -1099,6 +1117,29 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                 if len(t_sub) != 1 or not isinstance(t_sub[0], dict) or t_sub[0].get("type") != "move":
                     ok = False
                     break
+                t_loc = t_sub[0].get("loc")
+                t_dst = (
+                    _apply_move_steps(int(t_loc[0]), int(t_loc[1]), t_sub[0].get("steps"))
+                    if isinstance(t_loc, list) and len(t_loc) == 2
+                    else None
+                )
+                f_sub = [x for x in _normalize_action_list(a.get("false")) if not _is_cosmetic_action(x)]
+                if f_sub:
+                    if len(f_sub) != 1 or not isinstance(f_sub[0], dict) or f_sub[0].get("type") not in ("move", "generateMove"):
+                        ok = False
+                        break
+                    f_act = f_sub[0]
+                    f_loc = f_act.get("loc")
+                    if not isinstance(f_loc, list) or len(f_loc) != 2:
+                        ok = False
+                        break
+                    f_dst = _apply_move_steps(int(f_loc[0]), int(f_loc[1]), f_act.get("steps"))
+                    if f_dst is None or f_dst != t_dst or bool(f_act.get("keep", False)) != bool(t_sub[0].get("keep", False)):
+                        ok = False
+                        break
+                    if f_act.get("type") == "generateMove" and f_act.get("keep") and f_act.get("id") != bid:
+                        ok = False
+                        break
                 if not _process_move_act(t_sub[0], expected_id=bid):
                     ok = False
                     break
@@ -1196,6 +1237,7 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
         return None
     open_doors = []
     spawn_blocks = {}  # (f, x, y) -> block_num_or_id
+    clear_blocks = []  # (f, x, y) setBlock(0) targets for Fail-Closed verification
     show_cells = []
     hide_cells = []
     set_flags = {}
@@ -1298,7 +1340,9 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
                 if not isinstance(loc, list) or len(loc) != 2:
                     return None
                 pos = (fnum, int(loc[0]), int(loc[1]))
-                if str(num) != "0":
+                if str(num) == "0":
+                    clear_blocks.append(pos)
+                else:
                     spawn_blocks[pos] = num
             continue
         if at_t == "show":
@@ -1332,6 +1376,7 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
     return {
         "open_doors": open_doors,
         "spawn_blocks": spawn_blocks,
+        "clear_blocks": clear_blocks,
         "show_cells": show_cells,
         "hide_cells": hide_cells,
         "set_flags": set_flags,
@@ -1612,16 +1657,30 @@ def compile_system_event_common(spec, common_events, floor_id, x, y, benign_item
                     chs = a.get("choices")
                     if not isinstance(chs, list) or not chs:
                         return False
+                    if not all(_is_pure_leave_choice(c) for c in chs[1:]):
+                        return False
                     choice_idx = 0
                     if not _exec_seq(_normalize_action_list(chs[0].get("action"))):
                         return False
                     continue
                 if at_t == "function":
                     fn_str = str(a.get("function", ""))
-                    if is_pure_ui_function(fn_str):
+                    ok_ui, pats = is_pure_ui_function(fn_str)
+                    if ok_ui:
+                        ui_flag_patterns.update(pats)
                         continue
                     # Allow dialogue-log flag setter: let f = `对话${core.getFlag('arg1')}`; ... core.setFlag(f, true)
-                    if re.search(r"core\.setFlag\([^)]*,\s*true\s*\)", fn_str) and "status" not in fn_str and "item" not in fn_str:
+                    code_fn = strip_js_comments(fn_str).strip()
+                    if (
+                        not _FORBIDDEN_JS_TOKENS.search(code_fn)
+                        and not re.search(r"\b(?:hero|flags|items|status)\b", code_fn)
+                        and not re.search(r"\bcore\s*\[", code_fn)
+                        and re.search(r"\bcore\.setFlag\s*\([^)]*,\s*true\s*\)", code_fn)
+                        and all(
+                            m.group(1) in ("getFlag", "setFlag", "addFlag", "hasFlag")
+                            for m in re.finditer(r"\bcore\.([A-Za-z_$][\w$]*)", code_fn)
+                        )
+                    ):
                         ui_flag_patterns.add(r"^对话\d+(?:02)?$")
                         continue
                     return False
@@ -1770,7 +1829,18 @@ def compile_system_event_common(spec, common_events, floor_id, x, y, benign_item
                 continue
             if tt == "function":
                 fn_s = str(ta.get("function", ""))
-                if "core.setFlag(name, 1)" in fn_s and "status" not in fn_s.replace("core.status.floorId", ""):
+                code_fn = strip_js_comments(fn_s).strip()
+                if (
+                    "core.setFlag(name, 1)" in code_fn
+                    and not _FORBIDDEN_JS_TOKENS.search(code_fn)
+                    and not re.search(r"\b(?:hero|flags|items)\b", code_fn)
+                    and not re.search(r"\b(?:core|status)\s*\[", code_fn)
+                    and not re.search(r"\bcore\.status\b(?!\.floorId\b)", code_fn)
+                    and all(
+                        m.group(1) in ("getFlag", "setFlag", "hasFlag", "status")
+                        for m in re.finditer(r"\bcore\.([A-Za-z_$][\w$]*)", code_fn)
+                    )
+                ):
                     set_sw = True
                     continue
             return None

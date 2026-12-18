@@ -3452,6 +3452,9 @@ class _Project:
                     self.cells.add(dpos)
                     self._add_cell_prereq(dpos, enemy_pos)
             show_set = set(ab_scr["show_cells"])
+            for cpos in ab_scr.get("clear_blocks", ()):
+                if cpos not in show_set:
+                    _reject("dynamic_event", where, f"unsupported afterBattle setBlock(0) at {cpos}")
             for hpos in ab_scr["hide_cells"]:
                 if hpos in self.events and self.events[hpos].kind == "door" and hpos in show_set:
                     continue
@@ -3529,6 +3532,7 @@ class _Project:
         if len(self.sentry_gates) == 1:
             (_, _, gate_pos), sentries = next(iter(self.sentry_gates.items()))
             self.gate_at = gate_pos
+            self.cells.add(gate_pos)
             self.sentry_events = frozenset((pos[0], self.events[pos].id) for pos in sentries)
         else:
             for (_, _, gate_pos), sentries in self.sentry_gates.items():
