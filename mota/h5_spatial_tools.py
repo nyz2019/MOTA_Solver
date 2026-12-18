@@ -57,6 +57,27 @@ class FlySpec:
 
 
 @dataclass(frozen=True)
+class JumpSpec:
+    """Directional obstacle-leaping tool (e.g. jumpShoes: leap fixed distance onto empty cell)."""
+
+    item_id: str
+    name: str
+    distance: int = 2
+    reusable: bool = False
+
+
+@dataclass(frozen=True)
+class OpenFloorDoorsSpec:
+    """Floor-wide door-opening tool (e.g. bigKey: opens all yellowDoor on current floor)."""
+
+    item_id: str
+    name: str
+    door_id: str
+    door_color: int
+    reusable: bool = False
+
+
+@dataclass(frozen=True)
 class PickupGrantSpec:
     """Immediate-pickup item that adds charges of another item (e.g. centerFly3 -> +3 centerFly)."""
 
@@ -66,7 +87,7 @@ class PickupGrantSpec:
     quantity: int
 
 
-SpatialToolSpec = BreakSpec | BombSpec | FlySpec | PickupGrantSpec
+SpatialToolSpec = BreakSpec | BombSpec | FlySpec | JumpSpec | OpenFloorDoorsSpec | PickupGrantSpec
 
 
 _FORBIDDEN_TOKENS = (
@@ -542,6 +563,90 @@ def _extract_fly_spec(
     return None
 
 
+def _extract_jump_spec(
+    item_id: str,
+    name: str,
+    use_norm: str,
+    can_norm: str,
+    reusable: bool,
+) -> JumpSpec | None:
+    if _has_forbidden_side_effects(can_norm):
+        return None
+    m_ins = re.search(
+        r'core\.insertAction\(\{"type":"jumpHero","loc":\[core\.nextX\((\d+)\),core\.nextY\((\d+)\)\]\}\)',
+        use_norm,
+    )
+    m_dir = re.search(r"core\.jumpHero\(core\.nextX\((\d+)\),core\.nextY\((\d+)\)\)", use_norm)
+    m_use = m_ins or m_dir
+    if not m_use:
+        return None
+    dx_d, dy_d = int(m_use.group(1)), int(m_use.group(2))
+    if dx_d != dy_d or dx_d < 1 or dx_d > 5:
+        return None
+    # Strip ONLY the exact validated jump action + benign playSound/drawTip, then Fail-Closed check
+    rest = use_norm[: m_use.start()] + use_norm[m_use.end() :]
+    rest = re.sub(r"core\.(?:playSound|drawTip)\([^()]*\);?", "", rest)
+    rest = rest.replace(";", "").strip()
+    if rest or _has_forbidden_side_effects(rest):
+        return None
+    if (
+        f"core.nextX({dx_d})" not in can_norm
+        or f"core.nextY({dx_d})" not in can_norm
+        or "core.bigmap.width" not in can_norm
+        or "core.bigmap.height" not in can_norm
+        or not (("getBlockId(" in can_norm or "getBlock(" in can_norm) and ("==null" in can_norm or "===null" in can_norm))
+    ):
+        return None
+    return JumpSpec(
+        item_id=item_id,
+        name=name,
+        distance=dx_d,
+        reusable=reusable,
+    )
+
+
+_DOOR_ID_TO_COLOR = {
+    "yellowDoor": 0,
+    "blueDoor": 1,
+    "redDoor": 2,
+    "greenDoor": 3,
+}
+
+
+def _extract_open_floor_doors_spec(
+    item_id: str,
+    name: str,
+    use_norm: str,
+    can_norm: str,
+    reusable: bool,
+) -> OpenFloorDoorsSpec | None:
+    if _has_forbidden_side_effects(use_norm, allow_modeled_insert_action=True) or _has_forbidden_side_effects(can_norm):
+        return None
+    if can_norm not in ("", "true"):
+        return None
+    m = re.fullmatch(
+        r"\(function\(\)\{"
+        r"varactions=core\.searchBlock\((['\"])(yellowDoor|blueDoor|redDoor|greenDoor)\1\)\.map\(function\(block\)\{"
+        r"return\{['\"]type['\"]:['\"]openDoor['\"],['\"]loc['\"]:\[block\.x,block\.y\](?:,['\"]async['\"]:true)?\};?"
+        r"\}\);"
+        r"(?:actions\.push\(\{['\"]type['\"]:['\"]waitAsync['\"]\}\);)?"
+        r"(?:actions\.push\(\{['\"]type['\"]:['\"]tip['\"],['\"]text['\"]:[^;]+\}\);)?"
+        r"core\.insertAction\(actions\);?"
+        r"\}\)\(\);?",
+        use_norm,
+    )
+    if not m:
+        return None
+    door_id = m.group(2)
+    return OpenFloorDoorsSpec(
+        item_id=item_id,
+        name=name,
+        door_id=door_id,
+        door_color=_DOOR_ID_TO_COLOR[door_id],
+        reusable=reusable,
+    )
+
+
 def extract_spatial_tool_spec(
     item_id: str,
     item_def: dict,
@@ -588,6 +693,12 @@ def extract_spatial_tool_spec(
     if spec is not None:
         return spec
     spec = _extract_fly_spec(item_id, name, use_norm, can_norm, reusable)
+    if spec is not None:
+        return spec
+    spec = _extract_jump_spec(item_id, name, use_norm, can_norm, reusable)
+    if spec is not None:
+        return spec
+    spec = _extract_open_floor_doors_spec(item_id, name, use_norm, can_norm, reusable)
     if spec is not None:
         return spec
     return None

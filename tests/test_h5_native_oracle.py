@@ -683,6 +683,144 @@ class H5NativeOracleTests(unittest.TestCase):
         self.assertIn(tower.exit_at, tower.cells)
         self.assertEqual(tower.exit_at[0], tower.metadata["floor_ids"]["MT20"])
 
+    def test_wave2_jump_shoes_solve_and_native_js_replay(self):
+        """Wave 2: JumpSpec (5cengxiaota9 jumpShoes script) solves, verifies economy, and passes native Node.js mota-js replay."""
+        import json
+        from mota.h5_spatial_tools import JumpSpec, extract_spatial_tool_spec
+        from mota.adapters.h5mota import _parse_source
+
+        src_ck = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        src_5c = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "5cengxiaota9" / "5层小塔9" / "project"
+        if not (src_ck / "items.js").is_file() or not (src_5c / "items.js").is_file():
+            self.skipTest("Local ckcz123__mota-js or 5cengxiaota9 corpus not present")
+        if not self.node_exe:
+            self.skipTest("Node.js executable not available")
+
+        items_5c = _parse_source((src_5c / "items.js").read_text(encoding="utf-8-sig"), "items.js", "items")
+        renamed_spec = extract_spatial_tool_spec("customLeapBoots", dict(items_5c["jumpShoes"]))
+        self.assertIsInstance(renamed_spec, JumpSpec)
+        self.assertEqual(renamed_spec.item_id, "customLeapBoots")
+        self.assertEqual(renamed_spec.distance, 2)
+        self.assertFalse(renamed_spec.reusable)
+
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: { title: 'JumpShoes Stage', name: 'jump_stage', version: 'Ver 2.10', floorId: 'MT0', hero: { name: 'Hero', lv: 1, hp: 1000, atk: 10, def: 10, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 1 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: { jumpShoes: 1 }, equips: {} }, flags: {}, equipment: [], followers: [] }, startCanvas: [], startText: [], shops: [], levelUp: [] },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        # Solid wall at x=2 (tile 4=wall); hero at (1,1) jumps right by 2 to (3,1), then steps to win at (4,1)
+        mt0_js = (
+            "main.floors.MT0 = { floorId: 'MT0', title: 'MT0', name: '0', width: 6, height: 3, canFlyTo: true, canFlyFrom: true, defaultGround: 'ground', firstArrive: [], eachArrive: [], events: { '4,1': [{ type: 'win', reason: 'W' }] }, changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {}, map: [[4,4,4,4,4,4],[4,0,4,0,0,4],[4,4,4,4,4,4]], bgmap: [], fgmap: [] };\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_ck, pdir, data_js=data_js, floors={"MT0": mt0_js})
+            ck_items_txt = (pdir / "items.js").read_text(encoding="utf-8-sig")
+            ck_items_obj = _parse_source(ck_items_txt, "items.js", "items")
+            ck_items_obj["jumpShoes"] = dict(items_5c["jumpShoes"])
+            eq_idx = ck_items_txt.index("=")
+            (pdir / "items.js").write_text(
+                ck_items_txt[: eq_idx + 1] + "\n" + json.dumps(ck_items_obj, ensure_ascii=False, indent=2) + "\n",
+                encoding="utf-8",
+            )
+
+            tower = load_h5mota(str(pdir))
+            sol, _ = solve_tower(tower, seconds=10.0)
+            self.assertIsNotNone(sol, "JumpShoes stage must solve")
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(int(fin.hp), 1000)
+            self.assertGreaterEqual(min_hp, 1)
+            self.assertTrue(any(r["类别"] == "use_jump" and r["货币"] == "jumpShoes" for r in recs))
+
+            res = verify_route_with_native_js(tower, recs, pdir, libs_dir=self.libs_dir)
+            self.assertTrue(
+                res["ok"],
+                f"JumpShoes native JS replay failed: {res.get('firstMismatch') or res.get('error')}",
+            )
+            self.assertTrue(res["winTriggered"])
+            self.assertEqual(res["stepsExecuted"], len(recs))
+
+    def test_wave2_open_floor_doors_bigkey_solve_and_native_js_replay(self):
+        """Wave 2: OpenFloorDoorsSpec (h5mota_51 bigKey script) solves, verifies economy, and passes native Node.js mota-js replay."""
+        from mota.h5_spatial_tools import OpenFloorDoorsSpec, extract_spatial_tool_spec
+        from mota.adapters.h5mota import _parse_source
+
+        src_ck = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        src_51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not (src_ck / "items.js").is_file() or not (src_51 / "items.js").is_file():
+            self.skipTest("Local ckcz123__mota-js or h5mota 51 corpus not present")
+        if not self.node_exe:
+            self.skipTest("Node.js executable not available")
+
+        items_51 = _parse_source((src_51 / "items.js").read_text(encoding="utf-8-sig"), "items.js", "items")
+        renamed_spec = extract_spatial_tool_spec("customMasterKey", dict(items_51["bigKey"]))
+        self.assertIsInstance(renamed_spec, OpenFloorDoorsSpec)
+        self.assertEqual(renamed_spec.item_id, "customMasterKey")
+        self.assertEqual(renamed_spec.door_color, 0)
+        self.assertFalse(renamed_spec.reusable)
+
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: { title: 'BigKey Stage', name: 'bigkey_stage', version: 'Ver 2.10', floorId: 'MT0', hero: { name: 'Hero', lv: 1, hp: 1000, atk: 10, def: 10, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 1 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: { bigKey: 1 }, equips: {} }, flags: {}, equipment: [], followers: [] }, startCanvas: [], startText: [], shops: [], levelUp: [] },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        # Two yellowDoors (tile 81) at x=2 and x=3; hero has 0 yellowKey and 1 bigKey -> opens both doors at once
+        mt0_js = (
+            "main.floors.MT0 = { floorId: 'MT0', title: 'MT0', name: '0', width: 6, height: 3, canFlyTo: true, canFlyFrom: true, defaultGround: 'ground', firstArrive: [], eachArrive: [], events: { '4,1': [{ type: 'win', reason: 'W' }] }, changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {}, map: [[4,4,4,4,4,4],[4,0,81,81,0,4],[4,4,4,4,4,4]], bgmap: [], fgmap: [] };\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_ck, pdir, data_js=data_js, floors={"MT0": mt0_js})
+            (pdir / "items.js").write_text((src_51 / "items.js").read_text(encoding="utf-8-sig"), encoding="utf-8")
+
+            tower = load_h5mota(str(pdir))
+            sol, _ = solve_tower(tower, seconds=10.0)
+            self.assertIsNotNone(sol, "BigKey stage must solve")
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(int(fin.hp), 1000)
+            self.assertGreaterEqual(min_hp, 1)
+            self.assertTrue(any(r["类别"] == "use_open_floor_doors" and r["货币"] == "bigKey" for r in recs))
+
+            res = verify_route_with_native_js(tower, recs, pdir, libs_dir=self.libs_dir)
+            self.assertTrue(
+                res["ok"],
+                f"BigKey native JS replay failed: {res.get('firstMismatch') or res.get('error')}",
+            )
+            self.assertTrue(res["winTriggered"])
+            self.assertEqual(res["stepsExecuted"], len(recs))
+
+    def test_h5mota_51_wave2_full_51_floors_load_and_5cengxiaota9_boundary(self):
+        """Wave 2 milestone: full 51-floor h5mota_51 loads cleanly and 5cengxiaota9 advances past jumpShoes/fly to light."""
+        from mota.h5_spatial_tools import OpenFloorDoorsSpec
+        from mota.ir import UnsupportedTowerError
+
+        root51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51"
+        if not (root51 / "project").is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        tower = load_h5mota(root51)
+        self.assertEqual(len(tower.metadata["floor_ids"]), 51)
+        self.assertEqual(len(tower.shops), 6)
+        self.assertEqual(tower.exit_at, (51, 6, 5))
+        self.assertTrue(any(isinstance(sp, OpenFloorDoorsSpec) for sp in tower.spatial_tool_defs))
+        self.assertTrue(any(e.kind == "gauntlet" for e in tower.events))
+        self.assertTrue(bool(tower.conditional_enemy_mutations))
+        self.assertTrue(bool(tower.event_forbid_prereqs))
+
+        proj_5c = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "5cengxiaota9" / "5层小塔9" / "project"
+        if proj_5c.is_dir():
+            with self.assertRaises(UnsupportedTowerError) as ctx:
+                load_h5mota(proj_5c)
+            self.assertIn("light", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

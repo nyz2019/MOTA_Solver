@@ -62,6 +62,9 @@ _ALLOWED_UI_CORE_PROPS = frozenset({
     "setStrokeStyle",
     "setLineWidth",
     "setTextAlign",
+    "floors",
+    "calValue",
+    "statusBar",
 })
 
 _STEP_DELTAS = {
@@ -179,7 +182,7 @@ def is_valid_fly_can_use(js_src):
         return True
     if _FORBIDDEN_JS_TOKENS.search(code):
         return False
-    if "core.nearStair()" not in code and "core.canMoveDirectly" not in code and "canFlyFrom" not in code:
+    if "core.nearStair()" not in code and "core.canMoveDirectly" not in code and "canFlyFrom" not in code and "canFlyTo" not in code:
         return False
     allowed = {
         "nearStair", "status", "floors", "canMoveDirectly", "flags",
@@ -516,10 +519,11 @@ def _parse_price_formula(expr, flag_env):
     return None
 
 
-def compile_common_event_shop(raw_actions, common_events, where):
-    """Compile parameterized commonEvent shop or while(true) local/fake-wall shop."""
+def compile_common_event_shop(raw_actions, common_events, where, init_flags=None):
+    """Compile parameterized commonEvent shop or while(true) local/fake-wall/key-sell shop."""
     acts = _normalize_action_list(raw_actions)
     needs_fake_wall_open = False
+    init_f = init_flags or {}
 
     # Unwrap fake-wall switch:A pattern:
     # if switch:A: true=[shop_loop], false=[playSound?, openDoor, setBlock <npc>, setValue switch:A=true]
@@ -608,11 +612,22 @@ def compile_common_event_shop(raw_actions, common_events, where):
 
     options = []
     ui_flag_patterns = set()
+    ui_flags = set()
     currency = None
 
     for ch in choices_act["choices"]:
         if not isinstance(ch, dict):
             return None
+        ch_cond = ch.get("condition")
+        if ch_cond not in (None, "", True, "true"):
+            cc = _strip_outer_parens(re.sub(r"\s+", "", str(ch_cond)))
+            m_cf = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", cc)
+            if m_cf and m_cf.group(1) in init_f:
+                if init_f[m_cf.group(1)] == 0:
+                    continue
+                # init_f == 1: option is active; fall through and compile it
+            else:
+                return None
         ch_acts = [a for a in _normalize_action_list(ch.get("action")) if not _is_cosmetic_action(a)]
         if len(ch_acts) == 1 and isinstance(ch_acts[0], dict) and ch_acts[0].get("type") in ("break", "exit"):
             continue
@@ -624,6 +639,81 @@ def compile_common_event_shop(raw_actions, common_events, where):
             if not _is_cosmetic_action(fa):
                 return None
         cond = _strip_outer_parens(re.sub(r"\s+", "", str(if_act.get("condition", ""))))
+        # Key-selling option: if (item:<keyId> >= <qty>) { item:<keyId> -= <qty>; status:money += <gain>; [flag:T += <qty>] }
+        m_ksell = re.fullmatch(r"item:([\w$]+)>=(\d+)", cond)
+        if m_ksell:
+            k_id, k_qty = m_ksell.group(1), int(m_ksell.group(2))
+            kidx = _KEY_ITEM_MAP.get(k_id)
+            if kidx is None or k_qty < 1:
+                return None
+            if currency is None:
+                currency = "gold"
+            elif currency != "gold":
+                return None
+            if pricing is None:
+                pricing = ("fixed",)
+            paid_key = False
+            gold_gain = 0
+            sell_all_var = None
+            sell_all_zeroed = False
+            sell_all_rate = None
+            for ta in _normalize_action_list(if_act.get("true")):
+                if _is_cosmetic_action(ta):
+                    continue
+                if not isinstance(ta, dict) or ta.get("type") not in ("setValue", "addValue"):
+                    return None
+                nm = ta.get("name", "")
+                op = "+=" if ta.get("type") == "addValue" else ta.get("operator")
+                raw_v = str(ta.get("value", "")).strip()
+                iv = _parse_int_literal(ta.get("value"))
+                if nm == f"item:{k_id}" and op == "-=" and iv == k_qty:
+                    paid_key = True
+                    continue
+                if nm == "status:money" and op == "+=" and iv is not None and iv > 0:
+                    gold_gain += iv
+                    continue
+                if isinstance(nm, str) and nm.startswith("flag:") and op == "+=" and iv is not None and iv > 0:
+                    ui_flags.add(nm[5:])
+                    continue
+                # Redundant bulk sell-all shortcut: flag:T = item:<k>; item:<k> = 0; status:money += <rate>*flag:T; [flag:U += flag:T]
+                if k_qty == 1 and isinstance(nm, str) and nm.startswith("flag:") and op in (None, "=") and re.sub(r"\s+", "", raw_v) == f"item:{k_id}":
+                    sell_all_var = nm
+                    ui_flags.add(nm[5:])
+                    continue
+                if sell_all_var is not None and nm == f"item:{k_id}" and op in (None, "=") and iv == 0:
+                    sell_all_zeroed = True
+                    continue
+                if sell_all_var is not None and nm == "status:money" and op == "+=":
+                    vcompact = re.sub(r"\s+", "", raw_v)
+                    m_sr = re.fullmatch(rf"(\d+)\*{re.escape(sell_all_var)}|{re.escape(sell_all_var)}\*(\d+)", vcompact)
+                    if m_sr:
+                        sell_all_rate = int(m_sr.group(1) or m_sr.group(2))
+                        continue
+                if sell_all_var is not None and isinstance(nm, str) and nm.startswith("flag:") and op == "+=" and re.sub(r"\s+", "", raw_v) == sell_all_var:
+                    ui_flags.add(nm[5:])
+                    continue
+                return None
+            if sell_all_var is not None and sell_all_zeroed and sell_all_rate is not None:
+                # Fail-Closed: only skip sell-all if an exact 1-key option with identical rate already exists
+                if any(
+                    o["keys"] == ((kidx, -1),) and o["cost"] == -sell_all_rate
+                    for o in options
+                ):
+                    continue
+                return None
+            if not paid_key or gold_gain <= 0:
+                return None
+            options.append({
+                "label": str(ch.get("text", "")),
+                "cost": -gold_gain,
+                "hp": 0,
+                "hp_step": 0,
+                "attack": 0,
+                "defense": 0,
+                "ward": 0,
+                "keys": ((kidx, -k_qty),),
+            })
+            continue
         m_cond = re.fullmatch(r"status:(money|exp)>=(.+)", cond)
         if not m_cond:
             return None
@@ -743,15 +833,125 @@ def compile_common_event_shop(raw_actions, common_events, where):
         "options": options,
         "needs_fake_wall_open": needs_fake_wall_open,
         "ui_flag_patterns": ui_flag_patterns,
+        "ui_flags": ui_flags,
         "param_flags": set(flag_env.keys()),
     }
 
 
-def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data, where):
-    """Compile general deterministic cell script events (stat_reset+warp, pct_stat, thief, fake_wall_item, arena_trigger, pure_dialogue)."""
+def _split_and_clauses(cond):
+    """Recursively split a parenthesized conjunction `a && (b && c)` into stripped leaf clauses."""
+    s = _strip_outer_parens(cond)
+    if not s:
+        return []
+    parts = []
+    depth = 0
+    start = 0
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif depth == 0 and ch == "&" and i + 1 < n and s[i + 1] == "&":
+            parts.append(s[start:i])
+            i += 2
+            start = i
+            continue
+        i += 1
+    if not parts:
+        return [s]
+    parts.append(s[start:])
+    out = []
+    for p in parts:
+        out.extend(_split_and_clauses(p))
+    return out
+
+
+def _is_pure_animate_flash_fn(fn_str):
+    """Strictly match a pure canvas animate-layer drawImage + setTimeout(clearMap) cutscene FX."""
+    if not isinstance(fn_str, str):
+        return False
+    m = re.fullmatch(
+        r"\s*function\s*\(\s*\)\s*\{\s*"
+        r"core\.drawImage\(\s*(['\"])animate\1\s*,\s*core\.statusBar\.icons\.battle\s*(?:,\s*[\d\s+\-*/()]+){8}\)\s*;\s*"
+        r"setTimeout\(\s*function\s*\(\s*\)\s*\{\s*"
+        r"core\.clearMap\(\s*(['\"])animate\2\s*(?:,\s*[\d\s+\-*/()]+){4}\)\s*;?\s*"
+        r"\}\s*,\s*\d+\s*\)\s*;?\s*\}\s*",
+        fn_str,
+    )
+    return bool(m)
+
+
+def _is_pure_ui_for_loop(act):
+    """Return True if a `for` action only runs pure UI functions and cosmetic actions."""
+    if not isinstance(act, dict) or act.get("type") != "for":
+        return False, set()
+    pats = set()
+    for sub in _normalize_action_list(act.get("data")):
+        if _is_cosmetic_action(sub):
+            continue
+        if isinstance(sub, dict) and sub.get("type") == "function":
+            ok, sp = is_pure_ui_function(sub.get("function", ""))
+            if not ok:
+                return False, set()
+            pats.update(sp)
+            continue
+        return False, set()
+    return True, pats
+
+
+def _extract_gauntlet_coords(js_src, at_x, at_y):
+    """Strictly parse deterministic arena gauntlet JS loop over coordinate array `a`."""
+    if not isinstance(js_src, str) or not js_src.strip():
+        return None
+    code = strip_js_comments(js_src).strip()
+    # Reject any non-gauntlet dangerous mutations
+    if re.search(
+        r"\b(?:setStatus|addStatus|setItem|addItem|removeItem|useItem|openDoor|closeDoor|"
+        r"changeFloor|win|lose|restart|setHeroLoc|moveHero|setEnemy|getEnemy|eval|Function|"
+        r"Math\.random|setFlag|addFlag)\b",
+        code,
+    ):
+        return None
+    if re.search(r"\b(?:hero|flags|items)\b", code):
+        return None
+    if re.search(r"\bcore\s*\[", code):
+        return None
+    # Verify targetX/targetY match trigger cell
+    m_tx = re.search(r"\btargetX\s*=\s*(\d+)", code)
+    m_ty = re.search(r"\btargetY\s*=\s*(\d+)", code)
+    if not m_tx or not m_ty or int(m_tx.group(1)) != at_x or int(m_ty.group(1)) != at_y:
+        return None
+    # Extract coordinate array `var a = new Array([x, y], ...)`
+    m_arr = re.search(r"\bvar\s+a\s*=\s*new\s+Array\s*\((.*?)\)\s*;", code, re.DOTALL)
+    if not m_arr:
+        return None
+    coords = [
+        (int(m.group(1)), int(m.group(2)))
+        for m in re.finditer(r"\[\s*(\d+)\s*,\s*(\d+)\s*\]", m_arr.group(1))
+    ]
+    if not coords:
+        return None
+    # Verify core.* calls are strictly limited to getBlockId, push, insertAction
+    for m_c in re.finditer(r"\bcore\.([A-Za-z_$][\w$]*)", code):
+        if m_c.group(1) not in ("getBlockId", "push", "insertAction"):
+            return None
+    # Verify loop pushes battle on [targetX, targetY] and calls core.insertAction(todo)
+    if '"type": "battle"' not in code and "'type': 'battle'" not in code:
+        return None
+    if "core.insertAction(todo)" not in code:
+        return None
+    return coords
+
+
+def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data, where, init_flags=None):
+    """Compile general deterministic cell script events."""
     acts = _normalize_action_list(raw_actions)
     if not acts:
         return None
+    init_f = init_flags or {}
 
     # Pattern 1: post-flag pure dialogue/animation noop (e.g. if flag:X: true=[dialogue/move/hide], false=[])
     if (
@@ -957,20 +1157,31 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                 "ui_flag_patterns": ui_flag_patterns,
             }
 
-    # Pattern 5: Pure dialogue + self hide (no gameplay mutations; requires actual dialogue/text)
+    # Pattern 5: Pure dialogue + optional self move + self hide (no gameplay mutations; requires actual dialogue/text)
     has_dialogue = any(
         isinstance(a, str) or (isinstance(a, dict) and a.get("type") in ("text", "tip"))
         for a in acts
     )
-    if has_dialogue and all(
-        isinstance(a, dict) and a.get("type") == "hide" and not a.get("loc")
-        for a in non_cos
-    ) and len(non_cos) >= 1:
+    if (
+        has_dialogue
+        and any(isinstance(a, dict) and a.get("type") == "hide" and not a.get("loc") for a in non_cos)
+        and all(
+            isinstance(a, dict)
+            and (
+                (a.get("type") == "hide" and not a.get("loc"))
+                or (a.get("type") == "move" and (not a.get("loc") or a.get("loc") == [at[1], at[2]]))
+            )
+            for a in non_cos
+        )
+    ):
         return {"kind": "pure_dialogue_hide"}
 
-    # Pattern 6: Thief / NPC openDoor + optional show + move + hide self
-    if any(isinstance(a, dict) and a.get("type") == "openDoor" for a in non_cos) and not any(
-        isinstance(a, dict) and a.get("type") in ("closeDoor", "setBlock", "if")
+    # Pattern 6: Thief / NPC openDoor or setBlock("0") + optional show + move + hide self
+    if any(
+        isinstance(a, dict) and (a.get("type") == "openDoor" or (a.get("type") == "setBlock" and str(a.get("number", "")) == "0"))
+        for a in non_cos
+    ) and not any(
+        isinstance(a, dict) and (a.get("type") in ("closeDoor", "if") or (a.get("type") == "setBlock" and str(a.get("number", "")) != "0"))
         for a in non_cos
     ):
         open_doors = []
@@ -990,6 +1201,21 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                     ok = False
                     break
                 open_doors.append((fnum, int(loc[0]), int(loc[1])))
+                continue
+            if at_t == "setBlock" and str(a.get("number", "")) == "0":
+                locs = a.get("loc") or []
+                if locs and isinstance(locs[0], int):
+                    locs = [locs]
+                fid = a.get("floorId")
+                fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
+                if fid is not None and fid not in floor_id_to_num:
+                    ok = False
+                    break
+                for loc in locs:
+                    if not isinstance(loc, list) or len(loc) != 2:
+                        ok = False
+                        break
+                    open_doors.append((fnum, int(loc[0]), int(loc[1])))
                 continue
             if at_t == "show":
                 locs = a.get("loc") or []
@@ -1174,7 +1400,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                 "set_flags": set_flags,
             }
 
-    # 8. Flag-guarded fallback on a cell overwritten by an arena trigger,
+    # 8. Flag-guarded unlock event (MT26 (6,6)), fallback on a cell overwritten by an arena trigger,
     # OR flag-guarded pure cosmetic NPC cutscene (generateMove + move(keep=False) + self hide):
     if (
         len(non_cos) == 1
@@ -1186,6 +1412,69 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
         if m_fg:
             t_acts = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
             f_acts = [x for x in _normalize_action_list(non_cos[0].get("false")) if not _is_cosmetic_action(x)]
+            if not t_acts and f_acts:
+                fname = m_fg.group(1)
+                clear_cells = []
+                wall_blocks = []
+                show_cells = []
+                sets_flag = False
+                ok_fu = True
+                for fa in f_acts:
+                    if not isinstance(fa, dict):
+                        ok_fu = False
+                        break
+                    ft = fa.get("type")
+                    if ft == "setBlock":
+                        num = str(fa.get("number", ""))
+                        fid = fa.get("floorId")
+                        fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
+                        if fid is not None and fid not in floor_id_to_num:
+                            ok_fu = False
+                            break
+                        locs = fa.get("loc") or []
+                        if locs and isinstance(locs[0], int):
+                            locs = [locs]
+                        for loc in locs:
+                            if not isinstance(loc, list) or len(loc) != 2:
+                                ok_fu = False
+                                break
+                            pos = (fnum, int(loc[0]), int(loc[1]))
+                            if num == "0":
+                                clear_cells.append(pos)
+                            else:
+                                wall_blocks.append((pos, num))
+                    elif ft == "show":
+                        fid = fa.get("floorId")
+                        fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
+                        if fid is not None and fid not in floor_id_to_num:
+                            ok_fu = False
+                            break
+                        locs = fa.get("loc") or []
+                        if locs and isinstance(locs[0], int):
+                            locs = [locs]
+                        for loc in locs:
+                            if not isinstance(loc, list) or len(loc) != 2:
+                                ok_fu = False
+                                break
+                            show_cells.append((fnum, int(loc[0]), int(loc[1])))
+                    elif (
+                        ft == "setValue"
+                        and fa.get("name") == f"flag:{fname}"
+                        and fa.get("operator") in (None, "=")
+                        and str(fa.get("value", "")).strip().lower() in ("true", "1")
+                    ):
+                        sets_flag = True
+                    else:
+                        ok_fu = False
+                        break
+                if ok_fu and sets_flag:
+                    return {
+                        "kind": "flag_unlock_event",
+                        "flag": fname,
+                        "clear_cells": clear_cells,
+                        "wall_blocks": wall_blocks,
+                        "show_cells": show_cells,
+                    }
             if not t_acts:
                 return {
                     "kind": "flag_guarded_noop",
@@ -1227,15 +1516,633 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                 if cutscene_ok and not temp_npcs:
                     return {"kind": "noop_dialogue"}
 
+    # 9. Wall-touch fake wall (MT23 whiteWall2): [hide(self), closeDoor(id=wall, loc=None)]
+    if (
+        len(non_cos) == 2
+        and isinstance(non_cos[0], dict) and non_cos[0].get("type") == "hide" and not non_cos[0].get("loc")
+        and isinstance(non_cos[1], dict) and non_cos[1].get("type") == "closeDoor"
+        and not non_cos[1].get("loc") and isinstance(non_cos[1].get("id"), str)
+    ):
+        return {"kind": "wall_touch", "wall_id": non_cos[1]["id"]}
+
+    # 10. Flag-gated portal (MT24 (6,2), MT40 (6,1)): if (flag:F) { [cosmetic/pure-UI for]*, changeFloor } else { [] }
+    if (
+        len(non_cos) == 1
+        and isinstance(non_cos[0], dict)
+        and non_cos[0].get("type") == "if"
+    ):
+        cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[0].get("condition", ""))))
+        m_fp = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", cond)
+        f_sub = [x for x in _normalize_action_list(non_cos[0].get("false")) if not _is_cosmetic_action(x)]
+        if m_fp and not f_sub:
+            t_sub = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
+            cf_act = None
+            ui_pats = set()
+            ok_fp = True
+            for ta in t_sub:
+                if not isinstance(ta, dict):
+                    ok_fp = False
+                    break
+                tt = ta.get("type")
+                if tt == "changeFloor" and cf_act is None:
+                    cf_act = ta
+                elif tt == "for":
+                    ok_for, fpats = _is_pure_ui_for_loop(ta)
+                    if not ok_for:
+                        ok_fp = False
+                        break
+                    ui_pats.update(fpats)
+                elif tt == "function":
+                    ok_u, fpats = is_pure_ui_function(ta.get("function", ""))
+                    if not ok_u:
+                        ok_fp = False
+                        break
+                    ui_pats.update(fpats)
+                else:
+                    ok_fp = False
+                    break
+            if ok_fp and cf_act is not None:
+                return {
+                    "kind": "flag_gated_portal",
+                    "flag": m_fp.group(1),
+                    "portal": cf_act,
+                    "ui_flag_patterns": ui_pats,
+                }
+
+    # 11. Flag-unlock event (MT26 (6,6)): if (flag:F) { cosmetic } else { cosmetic, setBlock*, show*, setValue(flag:F=true) }
+    if (
+        len(non_cos) == 1
+        and isinstance(non_cos[0], dict)
+        and non_cos[0].get("type") == "if"
+    ):
+        cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[0].get("condition", ""))))
+        m_fu = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", cond)
+        t_sub = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
+        f_sub = [x for x in _normalize_action_list(non_cos[0].get("false")) if not _is_cosmetic_action(x)]
+        if m_fu and not t_sub and f_sub:
+            fname = m_fu.group(1)
+            clear_cells = []
+            wall_blocks = []
+            show_cells = []
+            sets_flag = False
+            ok_fu = True
+            for fa in f_sub:
+                if not isinstance(fa, dict):
+                    ok_fu = False
+                    break
+                ft = fa.get("type")
+                if ft == "setBlock":
+                    num = str(fa.get("number", ""))
+                    fid = fa.get("floorId")
+                    fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
+                    if fid is not None and fid not in floor_id_to_num:
+                        ok_fu = False
+                        break
+                    locs = fa.get("loc") or []
+                    if locs and isinstance(locs[0], int):
+                        locs = [locs]
+                    for loc in locs:
+                        if not isinstance(loc, list) or len(loc) != 2:
+                            ok_fu = False
+                            break
+                        pos = (fnum, int(loc[0]), int(loc[1]))
+                        if num == "0":
+                            clear_cells.append(pos)
+                        else:
+                            wall_blocks.append((pos, num))
+                elif ft == "show":
+                    fid = fa.get("floorId")
+                    fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
+                    if fid is not None and fid not in floor_id_to_num:
+                        ok_fu = False
+                        break
+                    locs = fa.get("loc") or []
+                    if locs and isinstance(locs[0], int):
+                        locs = [locs]
+                    for loc in locs:
+                        if not isinstance(loc, list) or len(loc) != 2:
+                            ok_fu = False
+                            break
+                        show_cells.append((fnum, int(loc[0]), int(loc[1])))
+                elif (
+                    ft == "setValue"
+                    and fa.get("name") == f"flag:{fname}"
+                    and fa.get("operator") in (None, "=")
+                    and str(fa.get("value", "")).strip().lower() in ("true", "1")
+                ):
+                    sets_flag = True
+                else:
+                    ok_fu = False
+                    break
+            if ok_fu and sets_flag:
+                return {
+                    "kind": "flag_unlock_event",
+                    "flag": fname,
+                    "clear_cells": clear_cells,
+                    "wall_blocks": wall_blocks,
+                    "show_cells": show_cells,
+                }
+
+    # 12. searchBlock-gated open_door_talk (MT29 (6,2)):
+    # if (core.searchBlock('tileId', 'fid').length > 0) { cosmetic (after folding init_flags) } else { open_door_talk }
+    if (
+        len(non_cos) == 1
+        and isinstance(non_cos[0], dict)
+        and non_cos[0].get("type") == "if"
+    ):
+        cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[0].get("condition", ""))))
+        m_sb = re.fullmatch(r"core\.searchBlock\(['\"]([\w$]+)['\"],['\"]([\w$-]+)['\"]\)\.length>0", cond)
+        if m_sb and m_sb.group(2) in floor_id_to_num:
+            req_tid, req_fnum = m_sb.group(1), floor_id_to_num[m_sb.group(2)]
+            t_sub = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
+            # Fold constant init_flags inside true branch
+            t_folded = []
+            for ta in t_sub:
+                if isinstance(ta, dict) and ta.get("type") == "if":
+                    ic = _strip_outer_parens(re.sub(r"\s+", "", str(ta.get("condition", ""))))
+                    m_ic = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", ic)
+                    if m_ic and m_ic.group(1) in init_f:
+                        branch = ta.get("true") if init_f[m_ic.group(1)] else ta.get("false")
+                        t_folded.extend(x for x in _normalize_action_list(branch) if not _is_cosmetic_action(x))
+                        continue
+                t_folded.append(ta)
+            if not t_folded:
+                sub_odt = compile_script_event(
+                    non_cos[0].get("false"), at, floor_num, floor_id_to_num, maps_data, where, init_flags=init_f
+                )
+                if sub_odt is not None and sub_odt.get("kind") == "open_door_talk":
+                    sub_odt["require_clear_tile"] = (req_fnum, req_tid)
+                    return sub_odt
+            else:
+                sub_t = compile_script_event(
+                    t_folded, at, floor_num, floor_id_to_num, maps_data, where, init_flags=init_f
+                )
+                sub_f = compile_script_event(
+                    non_cos[0].get("false"), at, floor_num, floor_id_to_num, maps_data, where, init_flags=init_f
+                )
+                if (
+                    sub_t is not None and sub_f is not None
+                    and sub_t.get("kind") == "open_door_talk"
+                    and sub_f.get("kind") == "open_door_talk"
+                    and sub_t["open_doors"] == sub_f["open_doors"]
+                    and sub_t["show_cells"] == sub_f["show_cells"]
+                ):
+                    return sub_f
+
+    # 13. Scripted battle (MT32 (6,10)): setEnemy(eid, special=1), hide*, setBlock/move, battle(eid), move*, setEnemy(eid, special=0), hide(self)
+    if any(isinstance(a, dict) and a.get("type") == "setEnemy" for a in non_cos) and any(
+        isinstance(a, dict) and a.get("type") == "if" and "canBattle" in str(a.get("condition", ""))
+        for a in non_cos
+    ):
+        overrides = {}
+        reverted = set()
+        battle_eid = None
+        hide_cells = []
+        hides_self = False
+        ok_sb = True
+        for a in non_cos:
+            if not isinstance(a, dict):
+                ok_sb = False
+                break
+            at_t = a.get("type")
+            if at_t == "setEnemy":
+                eid, fld, val = a.get("id"), a.get("name"), _parse_int_literal(a.get("value"))
+                if not isinstance(eid, str) or fld != "special" or val is None:
+                    ok_sb = False
+                    break
+                if battle_eid is None:
+                    overrides[(eid, fld)] = val
+                elif val == 0 and (eid, fld) in overrides:
+                    reverted.add((eid, fld))
+                else:
+                    ok_sb = False
+                    break
+            elif at_t == "hide":
+                locs = a.get("loc")
+                if not locs:
+                    hides_self = True
+                else:
+                    if isinstance(locs, list) and locs and isinstance(locs[0], int):
+                        locs = [locs]
+                    for loc in locs:
+                        if not isinstance(loc, list) or len(loc) != 2:
+                            ok_sb = False
+                            break
+                        hide_cells.append((floor_num, int(loc[0]), int(loc[1])))
+            elif at_t in ("setBlock", "move"):
+                continue
+            elif at_t == "if":
+                c_b = _strip_outer_parens(re.sub(r"\s+", "", str(a.get("condition", ""))))
+                m_cb = re.fullmatch(r"core\.canBattle\(['\"]([\w$]+)['\"]\)", c_b)
+                if not m_cb:
+                    ok_sb = False
+                    break
+                ceid = m_cb.group(1)
+                t_b = [x for x in _normalize_action_list(a.get("true")) if not _is_cosmetic_action(x)]
+                f_b = [x for x in _normalize_action_list(a.get("false")) if not _is_cosmetic_action(x)]
+                # Fold constant flag:开启特性 in false branch
+                if len(f_b) == 1 and isinstance(f_b[0], dict) and f_b[0].get("type") == "if":
+                    fc = _strip_outer_parens(re.sub(r"\s+", "", str(f_b[0].get("condition", ""))))
+                    m_fc = re.search(r"flag:([\w$\u4e00-\u9fff]+)", fc)
+                    if "&&" in fc and any(
+                        init_f.get(m_x.group(1)) == 0
+                        for m_x in re.finditer(r"(?<!!)flag:([\w$\u4e00-\u9fff]+)", fc)
+                    ):
+                        f_b = [x for x in _normalize_action_list(f_b[0].get("false")) if not _is_cosmetic_action(x)]
+                if (
+                    len(t_b) == 1 and isinstance(t_b[0], dict) and t_b[0].get("type") == "battle" and t_b[0].get("id") == ceid
+                    and len(f_b) == 1 and isinstance(f_b[0], dict) and f_b[0].get("type") == "battle" and f_b[0].get("id") == ceid
+                ):
+                    battle_eid = ceid
+                else:
+                    ok_sb = False
+                    break
+            else:
+                ok_sb = False
+                break
+        if ok_sb and battle_eid is not None and hides_self and set(overrides.keys()) == reverted:
+            return {
+                "kind": "scripted_battle",
+                "enemy_id": battle_eid,
+                "overrides": {fld: val for (eid, fld), val in overrides.items() if eid == battle_eid},
+                "hide_cells": hide_cells,
+            }
+
+    # 14. Conditional arena trigger (MT33 (10,5)):
+    # setBlock(wall, loc)*, if (all getBlockCls(x,y)!=='enemys') { hide(self) } else { setBlock(specialDoor, locs), setValue(flag:F=true), hide(self) }
+    if (
+        len(non_cos) >= 1
+        and isinstance(non_cos[-1], dict)
+        and non_cos[-1].get("type") == "if"
+        and all(isinstance(x, dict) and x.get("type") == "setBlock" for x in non_cos[:-1])
+    ):
+        cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[-1].get("condition", ""))))
+        clauses = _split_and_clauses(cond)
+        if clauses and all(re.fullmatch(r"core\.getBlockCls\(\d+,\d+\)!==?['\"]enemys['\"]", c) for c in clauses):
+            t_sub = [x for x in _normalize_action_list(non_cos[-1].get("true")) if not _is_cosmetic_action(x)]
+            f_sub = [x for x in _normalize_action_list(non_cos[-1].get("false")) if not _is_cosmetic_action(x)]
+            if len(t_sub) == 1 and isinstance(t_sub[0], dict) and t_sub[0].get("type") == "hide" and not t_sub[0].get("loc"):
+                closed_doors = []
+                set_flags = {}
+                hides_self = False
+                ok_ca = True
+                for fa in f_sub:
+                    if not isinstance(fa, dict):
+                        ok_ca = False
+                        break
+                    ft = fa.get("type")
+                    if ft == "setBlock" and str(fa.get("number")) == "specialDoor":
+                        locs = fa.get("loc") or []
+                        if locs and isinstance(locs[0], int):
+                            locs = [locs]
+                        for loc in locs:
+                            if not isinstance(loc, list) or len(loc) != 2:
+                                ok_ca = False
+                                break
+                            closed_doors.append((floor_num, int(loc[0]), int(loc[1])))
+                    elif ft == "setValue" and str(fa.get("name", "")).startswith("flag:") and str(fa.get("value", "")).strip().lower() in ("true", "1"):
+                        set_flags[fa["name"][5:]] = 1
+                    elif ft == "hide" and not fa.get("loc"):
+                        hides_self = True
+                    else:
+                        ok_ca = False
+                        break
+                if ok_ca and closed_doors and hides_self:
+                    return {
+                        "kind": "arena_trigger",
+                        "closed_doors": closed_doors,
+                        "opened_doors": [],
+                        "spawned_blocks": {},
+                        "moved_from": set(),
+                        "cleared_cells": set(),
+                        "set_flags": set_flags,
+                    }
+
+    # 15. Battle gauntlet (MT40 (6,7)): setEnemy(special=1)*, function(coord loop), setEnemy(special=0)*, setBlock(loot)*, setValue(flag=true)?, show*, hide(self)
+    if any(isinstance(a, dict) and a.get("type") == "function" and "core.insertAction(todo)" in str(a.get("function", "")) for a in non_cos):
+        overrides = {}
+        reverted = set()
+        gauntlet_coords = None
+        spawn_blocks = {}
+        set_flags = {}
+        show_cells = []
+        hides_self = False
+        ok_bg = True
+        for a in non_cos:
+            if not isinstance(a, dict):
+                ok_bg = False
+                break
+            at_t = a.get("type")
+            if at_t == "setEnemy":
+                eid, fld, val = a.get("id"), a.get("name"), _parse_int_literal(a.get("value"))
+                if not isinstance(eid, str) or fld != "special" or val is None:
+                    ok_bg = False
+                    break
+                if gauntlet_coords is None:
+                    overrides[eid] = val
+                elif val == 0 and eid in overrides:
+                    reverted.add(eid)
+                else:
+                    ok_bg = False
+                    break
+            elif at_t == "function" and gauntlet_coords is None:
+                gauntlet_coords = _extract_gauntlet_coords(a.get("function", ""), at[1], at[2])
+                if gauntlet_coords is None:
+                    ok_bg = False
+                    break
+            elif at_t == "setBlock":
+                num = a.get("number")
+                locs = a.get("loc") or []
+                if locs and isinstance(locs[0], int):
+                    locs = [locs]
+                for loc in locs:
+                    if not isinstance(loc, list) or len(loc) != 2:
+                        ok_bg = False
+                        break
+                    spawn_blocks[(floor_num, int(loc[0]), int(loc[1]))] = num
+            elif at_t == "setValue" and str(a.get("name", "")).startswith("flag:") and a.get("operator") in (None, "="):
+                vs = str(a.get("value", "")).strip().lower()
+                if vs in ("true", "1", "false", "0"):
+                    set_flags[a["name"][5:]] = 1 if vs in ("true", "1") else 0
+                else:
+                    ok_bg = False
+                    break
+            elif at_t == "show":
+                locs = a.get("loc") or []
+                if locs and isinstance(locs[0], int):
+                    locs = [locs]
+                for loc in locs:
+                    if not isinstance(loc, list) or len(loc) != 2:
+                        ok_bg = False
+                        break
+                    show_cells.append((floor_num, int(loc[0]), int(loc[1])))
+            elif at_t == "hide":
+                locs = a.get("loc")
+                if not locs or locs == [[at[1], at[2]]] or locs == [at[1], at[2]]:
+                    hides_self = True
+                else:
+                    ok_bg = False
+                    break
+            else:
+                ok_bg = False
+                break
+        if ok_bg and gauntlet_coords and hides_self and set(overrides.keys()) == reverted:
+            return {
+                "kind": "battle_gauntlet",
+                "enemy_coords": [(floor_num, cx, cy) for cx, cy in gauntlet_coords],
+                "special_override": overrides,
+                "spawn_blocks": spawn_blocks,
+                "set_flags": set_flags,
+                "show_cells": show_cells,
+            }
+
+    # 16. Conditional spawn enemy (MT41 (10,2)):
+    # if (flag:F==1 && status:x===X && status:y===Y && core.hasVisitedFloor(fid)) { setBlock(num), setValue(flag:F=2) } else { [] }
+    if (
+        len(non_cos) == 1
+        and isinstance(non_cos[0], dict)
+        and non_cos[0].get("type") == "if"
+        and not [x for x in _normalize_action_list(non_cos[0].get("false")) if not _is_cosmetic_action(x)]
+    ):
+        cond = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[0].get("condition", ""))))
+        m_csf = re.search(r"flag:([\w$\u4e00-\u9fff]+)==1", cond)
+        t_sub = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
+        if m_csf and len(t_sub) == 2:
+            fname = m_csf.group(1)
+            a0, a1 = t_sub[0], t_sub[1]
+            if (
+                isinstance(a0, dict) and a0.get("type") == "setBlock" and not a0.get("loc")
+                and isinstance(a1, dict) and a1.get("type") == "setValue"
+                and a1.get("name") == f"flag:{fname}"
+                and _parse_int_literal(a1.get("value")) == 2
+            ):
+                return {
+                    "kind": "conditional_spawn_enemy",
+                    "req_flag": fname,
+                    "block_num": a0.get("number"),
+                }
+
+    # 17. Cutscene hide (MT42 (5,10)): move(NPC)+setBlock(temp)+pure_ui_fn+hide(temp & moved NPC)+hide(self)
+    if any(isinstance(a, dict) and a.get("type") == "hide" and not a.get("loc") for a in non_cos) and any(
+        isinstance(a, dict) and a.get("type") == "setBlock" for a in non_cos
+    ):
+        spawned_cs = set()
+        moved_cs_dests = {}  # dest -> src
+        hidden_cs = set()
+        hides_self = False
+        ok_cs = True
+        for a in non_cos:
+            if not isinstance(a, dict):
+                ok_cs = False
+                break
+            at_t = a.get("type")
+            if at_t == "setBlock":
+                locs = a.get("loc") or []
+                if locs and isinstance(locs[0], int):
+                    locs = [locs]
+                for loc in locs:
+                    if not isinstance(loc, list) or len(loc) != 2:
+                        ok_cs = False
+                        break
+                    spawned_cs.add((int(loc[0]), int(loc[1])))
+            elif at_t == "move":
+                loc = a.get("loc")
+                if not isinstance(loc, list) or len(loc) != 2:
+                    ok_cs = False
+                    break
+                dst = _apply_move_steps(int(loc[0]), int(loc[1]), a.get("steps"))
+                if dst is None:
+                    ok_cs = False
+                    break
+                if a.get("keep"):
+                    moved_cs_dests[dst] = (int(loc[0]), int(loc[1]))
+            elif at_t == "function":
+                fn_s = a.get("function", "")
+                uok, _ = is_pure_ui_function(fn_s)
+                if not uok and not _is_pure_animate_flash_fn(fn_s):
+                    ok_cs = False
+                    break
+            elif at_t == "hide":
+                locs = a.get("loc")
+                if not locs:
+                    hides_self = True
+                else:
+                    if isinstance(locs, list) and locs and isinstance(locs[0], int):
+                        locs = [locs]
+                    for loc in locs:
+                        if not isinstance(loc, list) or len(loc) != 2:
+                            ok_cs = False
+                            break
+                        hidden_cs.add((int(loc[0]), int(loc[1])))
+            else:
+                ok_cs = False
+                break
+        if ok_cs and hides_self and spawned_cs.issubset(hidden_cs) and set(moved_cs_dests.keys()).issubset(hidden_cs):
+            return {
+                "kind": "cutscene_hide",
+                "hide_cells": [(floor_num, p[0], p[1]) for p in moved_cs_dests.values()],
+            }
+
+    # 18. Conditional door trap (MT43 (8,1)):
+    # if (blockId:x,y==='yellowDoor') { if (item:yellowKey>=1) { openDoor(needKey), setBlock(0), show } }
+    # else { if (blockId:ex,ey==='enemyId') { close walls + move enemy + hide(self) } }
+    if (
+        len(non_cos) == 1
+        and isinstance(non_cos[0], dict)
+        and non_cos[0].get("type") == "if"
+    ):
+        c0 = _strip_outer_parens(re.sub(r"\s+", "", str(non_cos[0].get("condition", ""))))
+        m_dt = re.fullmatch(rf"blockId:{at[1]},{at[2]}===['\"](yellowDoor|blueDoor|redDoor)['\"]", c0)
+        if m_dt:
+            t_sub = [x for x in _normalize_action_list(non_cos[0].get("true")) if not _is_cosmetic_action(x)]
+            f_sub = [x for x in _normalize_action_list(non_cos[0].get("false")) if not _is_cosmetic_action(x)]
+            if (
+                len(t_sub) == 1 and isinstance(t_sub[0], dict) and t_sub[0].get("type") == "if"
+                and len(f_sub) == 1 and isinstance(f_sub[0], dict) and f_sub[0].get("type") == "if"
+            ):
+                cf = _strip_outer_parens(re.sub(r"\s+", "", str(f_sub[0].get("condition", ""))))
+                m_ge = re.fullmatch(r"blockId:(\d+),(\d+)===['\"]([\w$]+)['\"]", cf)
+                if m_ge and not [x for x in _normalize_action_list(f_sub[0].get("false")) if not _is_cosmetic_action(x)]:
+                    return {
+                        "kind": "conditional_door_trap",
+                        "door_id": m_dt.group(1),
+                        "guard_enemy": (floor_num, int(m_ge.group(1)), int(m_ge.group(2))),
+                    }
+
+    # 19. Boss spawn talk (MT50 (6,5)): hide(self), setEnemy(eid, field=val)*, setBlock(eid, self), show(self), setValue(flag=true)?
+    if any(isinstance(a, dict) and a.get("type") == "setEnemy" for a in non_cos) and any(
+        isinstance(a, dict) and a.get("type") == "setBlock" and not a.get("loc") for a in non_cos
+    ):
+        boss_eid = None
+        overrides = {}
+        set_flags = {}
+        hides_self = False
+        shows_self = False
+        ok_bs = True
+        for a in non_cos:
+            if not isinstance(a, dict):
+                ok_bs = False
+                break
+            at_t = a.get("type")
+            if at_t == "hide" and not a.get("loc"):
+                hides_self = True
+            elif at_t == "show" and not a.get("loc"):
+                shows_self = True
+            elif at_t == "setEnemy":
+                eid, fld, val = a.get("id"), a.get("name"), _parse_int_literal(a.get("value"))
+                if not isinstance(eid, str) or fld not in ("hp", "atk", "def", "special") or val is None:
+                    ok_bs = False
+                    break
+                overrides[fld] = val
+                boss_eid = eid
+            elif at_t == "setBlock" and not a.get("loc"):
+                if boss_eid is not None and str(a.get("number")) != boss_eid:
+                    ok_bs = False
+                    break
+                boss_eid = str(a.get("number"))
+            elif at_t == "setValue" and str(a.get("name", "")).startswith("flag:") and a.get("operator") in (None, "="):
+                vs = str(a.get("value", "")).strip().lower()
+                if vs in ("true", "1", "false", "0"):
+                    set_flags[a["name"][5:]] = 1 if vs in ("true", "1") else 0
+                else:
+                    ok_bs = False
+                    break
+            else:
+                ok_bs = False
+                break
+        if ok_bs and boss_eid is not None and hides_self and shows_self:
+            return {
+                "kind": "boss_spawn_talk",
+                "enemy_id": boss_eid,
+                "overrides": overrides,
+                "set_flags": set_flags,
+            }
+
     return None
 
 
-def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
-    """Compile general deterministic afterBattle scripts (guard counter, loot/door/show/hide)."""
-    acts = [a for a in _normalize_action_list(raw_actions) if not _is_cosmetic_action(a)]
+def compile_one_way_secret_wall_tile(tile, floor_id, at):
+    """Compile a maps.js tile with a one-way single-use secret-wall `event` + `outEvent`.
+
+    Matches:
+      event: [switch(core.status.floorId) { case '<fid>': if (status:direction==='<dir>') { moveHero ['<dir>:1'] } else { hide, closeDoor } }]
+      outEvent: [hide, closeDoor]
+    Returns {'dir': <dir>} or None (Fail-Closed).
+    """
+    if not isinstance(tile, dict):
+        return None
+    ev = [a for a in _normalize_action_list(tile.get("event")) if not _is_cosmetic_action(a)]
+    out_ev = [a for a in _normalize_action_list(tile.get("outEvent")) if not _is_cosmetic_action(a)]
+    if len(ev) != 1 or not isinstance(ev[0], dict) or ev[0].get("type") != "switch":
+        return None
+    if re.sub(r"\s+", "", str(ev[0].get("condition", ""))) != "core.status.floorId":
+        return None
+    # Verify outEvent is purely [hide(self), closeDoor(self)]
+    if (
+        len(out_ev) != 2
+        or not isinstance(out_ev[0], dict) or out_ev[0].get("type") != "hide" or out_ev[0].get("loc")
+        or not isinstance(out_ev[1], dict) or out_ev[1].get("type") != "closeDoor" or out_ev[1].get("loc")
+    ):
+        return None
+    cases = ev[0].get("caseList")
+    if not isinstance(cases, list):
+        return None
+    matched_action = None
+    for c in cases:
+        if not isinstance(c, dict):
+            return None
+        cval = str(c.get("case", "")).strip()
+        if cval in (f"'{floor_id}'", f'"{floor_id}"'):
+            matched_action = [a for a in _normalize_action_list(c.get("action")) if not _is_cosmetic_action(a)]
+            break
+    if not matched_action or len(matched_action) != 1 or not isinstance(matched_action[0], dict):
+        return None
+    if_act = matched_action[0]
+    if if_act.get("type") != "if":
+        return None
+    cond = _strip_outer_parens(re.sub(r"\s+", "", str(if_act.get("condition", ""))))
+    m_dir = re.fullmatch(r"status:direction===['\"](up|down|left|right)['\"]", cond)
+    if not m_dir:
+        return None
+    d = m_dir.group(1)
+    t_acts = [a for a in _normalize_action_list(if_act.get("true")) if not _is_cosmetic_action(a)]
+    f_acts = [a for a in _normalize_action_list(if_act.get("false")) if not _is_cosmetic_action(a)]
+    if (
+        len(t_acts) != 1 or not isinstance(t_acts[0], dict)
+        or t_acts[0].get("type") != "moveHero"
+        or t_acts[0].get("steps") != [f"{d}:1"]
+    ):
+        return None
+    if (
+        len(f_acts) != 2
+        or not isinstance(f_acts[0], dict) or f_acts[0].get("type") != "hide"
+        or not isinstance(f_acts[1], dict) or f_acts[1].get("type") != "closeDoor"
+    ):
+        return None
+    return {"dir": d}
+
+
+def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where, init_flags=None):
+    """Compile general deterministic afterBattle scripts (guard counter, loot/door/show/hide/closeDoor)."""
+    init_f = init_flags or {}
+    raw_list = [a for a in _normalize_action_list(raw_actions) if not _is_cosmetic_action(a)]
+    if not raw_list:
+        return None
+    # Fold constant init_flags `if (flag:F)` branches
+    acts = []
+    for a in raw_list:
+        if isinstance(a, dict) and a.get("type") == "if":
+            ic = _strip_outer_parens(re.sub(r"\s+", "", str(a.get("condition", ""))))
+            m_ic = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", ic)
+            if m_ic and m_ic.group(1) in init_f:
+                branch = a.get("true") if init_f[m_ic.group(1)] else a.get("false")
+                acts.extend(x for x in _normalize_action_list(branch) if not _is_cosmetic_action(x))
+                continue
+        acts.append(a)
     if not acts:
         return None
     open_doors = []
+    close_doors = []
     spawn_blocks = {}  # (f, x, y) -> block_num_or_id
     clear_blocks = []  # (f, x, y) setBlock(0) targets for Fail-Closed verification
     show_cells = []
@@ -1261,12 +2168,16 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
                     continue
             return None
         if at_t == "if" and pending_inc is None:
-            # Two-guard toggle pattern: if (flag:X) { openDoor... } else { flag:X += 1 | = true | = 1 }
+            # Guard toggle/counter pattern: if (flag:X) or if (flag:X == N) { openDoor... } else { flag:X += 1 | = true | = 1 }
             cond = _strip_outer_parens(re.sub(r"\s+", "", str(a.get("condition", ""))))
             m_f = re.fullmatch(r"flag:([\w$]+)", cond)
-            if not m_f:
+            m_fn = re.fullmatch(r"flag:([\w$]+)(?:===|==|>=)(\d+)", cond)
+            if m_f:
+                fname, thr = m_f.group(1), 2
+            elif m_fn and int(m_fn.group(2)) >= 1:
+                fname, thr = m_fn.group(1), int(m_fn.group(2)) + 1
+            else:
                 return None
-            fname = m_f.group(1)
             f_acts = [x for x in _normalize_action_list(a.get("false")) if not _is_cosmetic_action(x)]
             if len(f_acts) != 1 or not isinstance(f_acts[0], dict):
                 return None
@@ -1277,7 +2188,7 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
             if not (
                 fa_t in ("setValue", "addValue")
                 and fa.get("name") == f"flag:{fname}"
-                and ((fa_op == "+=" and fa_val == "1") or (fa_op in (None, "=") and fa_val in ("true", "1")))
+                and ((fa_op == "+=" and fa_val == "1") or (thr == 2 and fa_op in (None, "=") and fa_val in ("true", "1")))
             ):
                 return None
             t_doors = []
@@ -1294,7 +2205,7 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
                 t_doors.append((fnum, int(loc[0]), int(loc[1])))
             if not t_doors:
                 return None
-            inc_gates.append((fname, 2, t_doors))
+            inc_gates.append((fname, thr, t_doors))
             continue
         if at_t == "if" and pending_inc is not None:
             cond = _strip_outer_parens(re.sub(r"\s+", "", str(a.get("condition", ""))))
@@ -1329,6 +2240,14 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
                 return None
             open_doors.append((fnum, int(loc[0]), int(loc[1])))
             continue
+        if at_t == "closeDoor":
+            loc = a.get("loc")
+            fid = a.get("floorId")
+            fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
+            if not isinstance(loc, list) or len(loc) != 2:
+                return None
+            close_doors.append((fnum, int(loc[0]), int(loc[1])))
+            continue
         if at_t == "setBlock":
             num = a.get("number")
             locs = a.get("loc") or []
@@ -1357,10 +2276,10 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
                 show_cells.append((fnum, int(loc[0]), int(loc[1])))
             continue
         if at_t == "hide":
-            locs = a.get("loc") or []
+            locs = a.get("loc")
             if not locs:
-                return None
-            if locs and isinstance(locs[0], int):
+                continue
+            if isinstance(locs, list) and locs and isinstance(locs[0], int):
                 locs = [locs]
             fid = a.get("floorId")
             fnum = floor_id_to_num.get(fid, floor_num) if fid is not None else floor_num
@@ -1373,8 +2292,11 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
 
     if pending_inc is not None:
         return None
+    if not (open_doors or close_doors or spawn_blocks or clear_blocks or show_cells or hide_cells or set_flags or inc_gates):
+        return None
     return {
         "open_doors": open_doors,
+        "close_doors": close_doors,
         "spawn_blocks": spawn_blocks,
         "clear_blocks": clear_blocks,
         "show_cells": show_cells,
@@ -1384,11 +2306,70 @@ def compile_after_battle_script(raw_actions, floor_num, floor_id_to_num, where):
     }
 
 
+def is_ranking_win_after_battle(raw_actions, init_flags=None):
+    """Return True if afterBattle is a deterministic win sequence with a UI ranking-choice menu."""
+    init_f = init_flags or {}
+    acts = [a for a in _normalize_action_list(raw_actions) if not _is_cosmetic_action(a)]
+    if not acts:
+        return False
+    has_win = False
+    for a in acts:
+        if not isinstance(a, dict):
+            return False
+        at_t = a.get("type")
+        if at_t == "win":
+            has_win = True
+            continue
+        if at_t == "if":
+            ic = _strip_outer_parens(re.sub(r"\s+", "", str(a.get("condition", ""))))
+            m_ic = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", ic)
+            if not m_ic:
+                return False
+            # Both branches must only set UI flags or win
+            for bkey in ("true", "false"):
+                for ba in _normalize_action_list(a.get(bkey)):
+                    if _is_cosmetic_action(ba):
+                        continue
+                    if not isinstance(ba, dict):
+                        return False
+                    bt = ba.get("type")
+                    if bt == "win":
+                        continue
+                    if bt == "setValue" and str(ba.get("name", "")).startswith("flag:"):
+                        continue
+                    if bt == "if" and m_ic.group(1) in init_f and init_f[m_ic.group(1)] == 0 and bkey == "true":
+                        continue
+                    return False
+            continue
+        if at_t == "while":
+            w_acts = [x for x in _normalize_action_list(a.get("data")) if not _is_cosmetic_action(x)]
+            if len(w_acts) != 1 or not isinstance(w_acts[0], dict) or w_acts[0].get("type") != "choices":
+                return False
+            chs = w_acts[0].get("choices") or []
+            if not chs or not isinstance(chs[0], dict):
+                return False
+            # Option 0 (default HP ranking) must only set UI flag(s) and break
+            opt0_acts = [x for x in _normalize_action_list(chs[0].get("action")) if not _is_cosmetic_action(x)]
+            if not opt0_acts or not any(isinstance(x, dict) and x.get("type") == "break" for x in opt0_acts):
+                return False
+            for oa in opt0_acts:
+                if not isinstance(oa, dict):
+                    return False
+                if oa.get("type") == "break":
+                    continue
+                if oa.get("type") == "setValue" and str(oa.get("name", "")).startswith("flag:"):
+                    continue
+                return False
+            continue
+        return False
+    return has_win
+
+
 def compile_auto_event_page(page, ax, ay, floor_num, bounds, common_events, where):
     """Compile autoEvent page supporting:
-    1. flag:X === N -> openDoor
-    2. core.getBlockCls(x,y)!=='enemys' && ... -> openDoor (+ optional setBlock item)
-    3. flag:X && core.getBlockId(x,y)===null && ... -> openDoor
+    1. flag:X === N -> openDoor(s)
+    2. clear_cells / forbid_cells -> openDoor(s) and/or setBlock(s) + optional hide
+    3. clear_cells / forbid_cells -> setEnemy(hp/atk/def /= N) (enemy_stat_scale)
     """
     if not isinstance(page, dict) or page.get("multiExecute"):
         return None
@@ -1403,56 +2384,147 @@ def compile_auto_event_page(page, ax, ay, floor_num, bounds, common_events, wher
     if not p_acts:
         return None
 
-    # Parse actions: openDoor + optional setBlock
-    door_pos = None
-    spawn_block = None
+    # Parse condition clauses first (or flag_threshold)
+    m_flag = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)(?:===|==|>=)(\d+)", cond)
+
+    # Check enemy_stat_scale actions (e.g. MT49 autoEvent['1,1']):
+    if any(isinstance(pa, dict) and pa.get("type") == "setEnemy" for pa in p_acts):
+        enemy_id = None
+        divisors = {}
+        ui_flags = set()
+        ok_es = True
+        for pa in p_acts:
+            if not isinstance(pa, dict):
+                ok_es = False
+                break
+            pt = pa.get("type")
+            if pt == "setEnemy":
+                eid = pa.get("id")
+                fld = pa.get("name")
+                op = pa.get("operator")
+                iv = _parse_int_literal(pa.get("value"))
+                if not isinstance(eid, str) or fld not in ("hp", "atk", "def") or op != "/=" or iv is None or iv < 2:
+                    ok_es = False
+                    break
+                if enemy_id is None:
+                    enemy_id = eid
+                elif enemy_id != eid:
+                    ok_es = False
+                    break
+                divisors[fld] = iv
+            elif pt == "update":
+                continue
+            elif pt == "if":
+                # Allow unread UI/ending flag toggle: if (flag:X) { setValue(flag:Y=true) } else { [] }
+                ic = _strip_outer_parens(re.sub(r"\s+", "", str(pa.get("condition", ""))))
+                f_b = [x for x in _normalize_action_list(pa.get("false")) if not _is_cosmetic_action(x)]
+                t_b = [x for x in _normalize_action_list(pa.get("true")) if not _is_cosmetic_action(x)]
+                if (
+                    re.fullmatch(r"flag:[\w$\u4e00-\u9fff]+", ic)
+                    and not f_b
+                    and all(
+                        isinstance(x, dict) and x.get("type") == "setValue" and str(x.get("name", "")).startswith("flag:")
+                        for x in t_b
+                    )
+                ):
+                    for x in t_b:
+                        ui_flags.add(x["name"][5:])
+                    continue
+                ok_es = False
+                break
+            else:
+                ok_es = False
+                break
+        if ok_es and enemy_id is not None and divisors:
+            clauses = _split_and_clauses(cond)
+            req_clear = []
+            forbid_clear = []
+            for cl in clauses:
+                m_null = re.fullmatch(r"core\.getBlock(?:Id)?\((\d+),(\d+)\)===?null", cl)
+                m_alive = re.fullmatch(r"core\.getBlockId\((\d+),(\d+)\)===?['\"]([\w$]+)['\"]", cl)
+                if m_null:
+                    cx, cy = int(m_null.group(1)), int(m_null.group(2))
+                    if (cx, cy) not in bounds:
+                        return None
+                    req_clear.append((floor_num, cx, cy))
+                elif m_alive:
+                    cx, cy = int(m_alive.group(1)), int(m_alive.group(2))
+                    if (cx, cy) not in bounds:
+                        return None
+                    forbid_clear.append((floor_num, cx, cy))
+                else:
+                    return None
+            if req_clear:
+                return {
+                    "kind": "enemy_stat_scale",
+                    "enemy_id": enemy_id,
+                    "divisors": divisors,
+                    "req_clear_cells": req_clear,
+                    "forbid_clear_cells": forbid_clear,
+                    "ui_flags": ui_flags,
+                    "door_pos": (floor_num, ax, ay),
+                }
+        return None
+
+    # Parse actions: openDoor(s), setBlock(s), optional hide
+    door_positions = []
+    spawn_blocks = []
+    hide_cells = []
     for pa in p_acts:
         if not isinstance(pa, dict):
             return None
         pt = pa.get("type")
-        if pt == "openDoor" and door_pos is None:
+        if pt == "openDoor":
             if pa.get("needKey"):
                 return None
             loc = pa.get("loc")
             if loc is None:
-                door_pos = (floor_num, ax, ay)
+                door_positions.append((floor_num, ax, ay))
             elif isinstance(loc, list) and len(loc) == 2:
-                door_pos = (floor_num, int(loc[0]), int(loc[1]))
+                door_positions.append((floor_num, int(loc[0]), int(loc[1])))
             else:
                 return None
-        elif pt == "setBlock" and spawn_block is None:
+        elif pt == "setBlock":
             num = pa.get("number")
             locs = pa.get("loc")
             if locs is None:
-                spos = (floor_num, ax, ay)
+                spawn_blocks.append(((floor_num, ax, ay), num))
             elif isinstance(locs, list) and len(locs) == 2 and isinstance(locs[0], int):
-                spos = (floor_num, int(locs[0]), int(locs[1]))
-            elif isinstance(locs, list) and len(locs) == 1 and isinstance(locs[0], list) and len(locs[0]) == 2:
-                spos = (floor_num, int(locs[0][0]), int(locs[0][1]))
+                spawn_blocks.append(((floor_num, int(locs[0]), int(locs[1])), num))
+            elif isinstance(locs, list) and all(isinstance(x, list) and len(x) == 2 for x in locs):
+                for loc in locs:
+                    spawn_blocks.append(((floor_num, int(loc[0]), int(loc[1])), num))
             else:
                 return None
-            spawn_block = (spos, num)
+        elif pt == "hide":
+            locs = pa.get("loc") or [[ax, ay]]
+            if isinstance(locs, list) and locs and isinstance(locs[0], int):
+                locs = [locs]
+            for loc in locs:
+                if not isinstance(loc, list) or len(loc) != 2:
+                    return None
+                hide_cells.append((floor_num, int(loc[0]), int(loc[1])))
         else:
             return None
-    if door_pos is None:
+    if not door_positions and not spawn_blocks:
         return None
 
     # Condition kind A: flag:X === N
-    m_flag = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)(?:===|==|>=)(\d+)", cond)
-    if m_flag and int(m_flag.group(2)) >= 1 and spawn_block is None:
+    if m_flag and int(m_flag.group(2)) >= 1 and len(door_positions) == 1 and not spawn_blocks:
         return {
             "kind": "flag_threshold",
             "flag": m_flag.group(1),
             "threshold": int(m_flag.group(2)),
-            "door_pos": door_pos,
+            "door_pos": door_positions[0],
         }
 
-    # Condition kind B/C: conjunction of flag:X and/or core.getBlockCls(x,y)!=='enemys' / core.getBlockId(x,y)===null
-    clauses = [_strip_outer_parens(c) for c in cond.split("&&") if c]
+    # Condition kind B/C: conjunction of flag:X, getBlockCls!=='enemys', getBlock(Id)===null, getBlock!==null
+    clauses = _split_and_clauses(cond)
     if not clauses:
         return None
     req_flags = []
     req_clear_cells = []
+    forbid_clear_cells = []
     for cl in clauses:
         m_f = re.fullmatch(r"flag:([\w$\u4e00-\u9fff]+)", cl)
         if m_f:
@@ -1465,12 +2537,19 @@ def compile_auto_event_page(page, ax, ay, floor_num, bounds, common_events, wher
                 return None
             req_clear_cells.append((floor_num, cx, cy))
             continue
-        m_id = re.fullmatch(r"core\.getBlockId\((\d+),(\d+)\)===?null", cl)
+        m_id = re.fullmatch(r"core\.getBlock(?:Id)?\((\d+),(\d+)\)===?null", cl)
         if m_id:
             cx, cy = int(m_id.group(1)), int(m_id.group(2))
             if (cx, cy) not in bounds:
                 return None
             req_clear_cells.append((floor_num, cx, cy))
+            continue
+        m_ne = re.fullmatch(r"core\.getBlock(?:Id)?\((\d+),(\d+)\)!==?null", cl)
+        if m_ne:
+            cx, cy = int(m_ne.group(1)), int(m_ne.group(2))
+            if (cx, cy) not in bounds:
+                return None
+            forbid_clear_cells.append((floor_num, cx, cy))
             continue
         return None
 
@@ -1480,8 +2559,12 @@ def compile_auto_event_page(page, ax, ay, floor_num, bounds, common_events, wher
         "kind": "clear_cells_gate",
         "req_flags": req_flags,
         "req_clear_cells": req_clear_cells,
-        "door_pos": door_pos,
-        "spawn_block": spawn_block,
+        "forbid_clear_cells": forbid_clear_cells,
+        "door_pos": door_positions[0] if door_positions else (floor_num, ax, ay),
+        "door_positions": door_positions,
+        "spawn_block": spawn_blocks[0] if len(spawn_blocks) == 1 else None,
+        "spawn_blocks": spawn_blocks,
+        "hide_cells": hide_cells,
     }
 
 
@@ -1786,6 +2869,7 @@ def compile_system_event_common(spec, common_events, floor_id, x, y, benign_item
         def_d = 0
         ward_d = 0
         keys_d = {}
+        extra_items_d = {}
         paid = False
         set_sw = False
         for ta in _normalize_action_list(if_act.get("true")):
@@ -1824,6 +2908,9 @@ def compile_system_event_common(spec, common_events, floor_id, x, y, benign_item
                         ward_d += bval
                     elif isinstance(bnm, str) and bnm.startswith("item:") and bnm[5:] in key_map:
                         keys_d[key_map[bnm[5:]]] = keys_d.get(key_map[bnm[5:]], 0) + bval
+                    elif isinstance(bnm, str) and bnm.startswith("item:") and bval > 0:
+                        iid = bnm[5:]
+                        extra_items_d[iid] = extra_items_d.get(iid, 0) + bval
                     else:
                         return None
                 continue
@@ -1847,7 +2934,8 @@ def compile_system_event_common(spec, common_events, floor_id, x, y, benign_item
         if not (paid and set_sw):
             return None
         k_pairs = tuple(sorted((k, v) for k, v in keys_d.items() if v))
-        if hp_d == 0 and atk_d == 0 and def_d == 0 and ward_d == 0 and not k_pairs:
+        extra_pairs = tuple(sorted((k, v) for k, v in extra_items_d.items() if v))
+        if hp_d == 0 and atk_d == 0 and def_d == 0 and ward_d == 0 and not k_pairs and not extra_pairs:
             return None
         return {
             "kind": "trade",
@@ -1857,6 +2945,7 @@ def compile_system_event_common(spec, common_events, floor_id, x, y, benign_item
             "def": def_d,
             "ward": ward_d,
             "keys": k_pairs,
+            "extra_items": extra_pairs,
             "choice_idx": 0,
             "ui_flags": ui_flags,
             "ui_flag_patterns": set(),

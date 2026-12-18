@@ -6,7 +6,7 @@ import heapq
 import math
 
 from .fast_kernel import HAS_C_KERNEL, battle_loss_fast
-from .h5_spatial_tools import BombSpec, BreakSpec, FlySpec
+from .h5_spatial_tools import BombSpec, BreakSpec, FlySpec, JumpSpec, OpenFloorDoorsSpec
 from .lightq_sample import DIRECTIONS, Node, State
 from .s2_accel import s2_fast_state_contacts
 
@@ -178,6 +178,8 @@ class StaticTowerIR:
         cross_events=None,
         cross_targets=None,
         deferred_spawn_events=None,
+        conditional_enemy_mutations=None,
+        event_forbid_prereqs=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -211,6 +213,7 @@ class StaticTowerIR:
                 e.kind == "trade" and e.value[0] == "gold" and e.value[1] != 0
                 for e in self.events
             )
+            or any(e.kind == "gauntlet" for e in self.events)
         )
         self.uses_lp_state = (bool(getattr(initial, "lp", 0))
                               or any(s.currency == "lp" for s in self.shops)
@@ -319,7 +322,7 @@ class StaticTowerIR:
         self.spatial_tool_by_slot = {}
         self._spatial_slot_by_id = {}
         for s_i, s_spec in enumerate(self.spatial_tool_defs):
-            if not isinstance(s_spec, (BreakSpec, FlySpec)):
+            if not isinstance(s_spec, (BreakSpec, FlySpec, JumpSpec, OpenFloorDoorsSpec)):
                 raise ValueError(f"Unsupported spatial_tool_def {s_spec!r}")
             slot_idx = self.spatial_slot_offset + s_i
             if s_spec.item_id in tool_slot_by_id or s_spec.item_id in self._spatial_slot_by_id:
@@ -328,7 +331,7 @@ class StaticTowerIR:
             self._spatial_slot_by_id[s_spec.item_id] = slot_idx
         self.total_tool_slots = len(self.tool_defs) + len(self.spatial_tool_defs)
         self.uses_spatial_tools = bool(self.spatial_tool_defs)
-        self.uses_fly_tools = any(type(s).__name__ == "FlySpec" for s in self.spatial_tool_defs)
+        self.uses_fly_tools = any(type(s).__name__ in ("FlySpec", "JumpSpec", "OpenFloorDoorsSpec") for s in self.spatial_tool_defs)
         self.breakable_mask = sum(
             1 << i for i, e in enumerate(self.events) if e.kind == "breakable"
         )
@@ -468,6 +471,38 @@ class StaticTowerIR:
             if parsed:
                 self.enemy_mutations[self.event_at[target_pos]] = tuple(parsed)
 
+        self.conditional_enemy_mutations = {}
+        for target_pos, muts in (conditional_enemy_mutations or {}).items():
+            if target_pos not in self.event_at:
+                raise ValueError(f"Unknown conditional mutation target {target_pos!r}")
+            parsed_c = []
+            for req_positions, forbid_positions, new_val in muts:
+                req_m = 0
+                for rp in req_positions:
+                    if rp not in self.event_at:
+                        raise ValueError(f"Unknown conditional mutation req {rp!r}")
+                    req_m |= 1 << self.event_at[rp]
+                forbid_m = 0
+                for fp in forbid_positions:
+                    if fp not in self.event_at:
+                        raise ValueError(f"Unknown conditional mutation forbid {fp!r}")
+                    forbid_m |= 1 << self.event_at[fp]
+                parsed_c.append((req_m, forbid_m, tuple(new_val)))
+            if parsed_c:
+                self.conditional_enemy_mutations[self.event_at[target_pos]] = tuple(parsed_c)
+
+        self.event_forbid_prereqs = {}
+        for target_pos, forbid_positions in (event_forbid_prereqs or {}).items():
+            if target_pos not in self.event_at:
+                raise ValueError(f"Unknown forbid prerequisite target {target_pos!r}")
+            f_mask = 0
+            for fp in forbid_positions:
+                if fp not in self.event_at:
+                    raise ValueError(f"Unknown forbid prerequisite source {fp!r}")
+                f_mask |= 1 << self.event_at[fp]
+            if f_mask:
+                self.event_forbid_prereqs[self.event_at[target_pos]] = f_mask
+
         self.shop_unlock_mask = {}
         for sidx, sh in enumerate(self.shops):
             if sh.unlock_at is not None:
@@ -567,8 +602,15 @@ class StaticTowerIR:
             t_idx = trig_ref if isinstance(trig_ref, int) else self.event_at[trig_ref]
             r_bit = 0
             if rel_ref is not None:
-                r_idx = rel_ref if isinstance(rel_ref, int) else self.event_at[rel_ref]
-                r_bit = 1 << r_idx
+                if isinstance(rel_ref, (list, tuple)) and rel_ref and not (
+                    len(rel_ref) == 3 and all(isinstance(x, int) for x in rel_ref)
+                ):
+                    for rr in rel_ref:
+                        r_idx = rr if isinstance(rr, int) else self.event_at[rr]
+                        r_bit |= 1 << r_idx
+                else:
+                    r_idx = rel_ref if isinstance(rel_ref, int) else self.event_at[rel_ref]
+                    r_bit = 1 << r_idx
             t_bit = 1 << t_idx
             self.temp_cell_locks[lpos] = (t_bit, r_bit)
             self.temp_lock_trigger_mask |= t_bit
@@ -589,7 +631,7 @@ class StaticTowerIR:
         self.stat_reset_or_pct_mask = sum(
             1 << i
             for i, ev in enumerate(self.events)
-            if ev.kind in ("stat_reset", "pct_stat")
+            if ev.kind in ("stat_reset", "pct_stat", "gauntlet")
         )
 
         self.cross_event_mask = 0
@@ -1443,6 +1485,11 @@ class StaticTowerIR:
             for trig_bit, new_val in muts:
                 if done & trig_bit:
                     val = new_val
+        cmuts = self.conditional_enemy_mutations.get(index)
+        if cmuts:
+            for req_m, forbid_m, new_val in cmuts:
+                if (done & req_m) == req_m and (done & forbid_m) == 0:
+                    val = new_val
         return val
 
     def battle_loss(self, enemy, attack, defense, ward, hero_hp=0, hatred=0):
@@ -1681,6 +1728,11 @@ class StaticTowerIR:
             prereq = event_prereqs.get(index)
             if prereq and (state.done & prereq) != prereq:
                 return None
+        event_forbid = self.event_forbid_prereqs
+        if event_forbid:
+            fmask = event_forbid.get(index)
+            if fmask and (state.done & fmask):
+                return None
         event = self.events[index]
         value = event.value
         kind = event.kind
@@ -1722,7 +1774,7 @@ class StaticTowerIR:
         elif kind == "monster":
             if is_boss and (state.done & self.required) != self.required:
                 return None
-            if self.enemy_mutations:
+            if self.enemy_mutations or self.conditional_enemy_mutations:
                 value = self.effective_enemy(index, state.done)
             need_hp_arg = _has_hp_trait(value)
             need_hat_arg = _has_hatred_trait(value)
@@ -1842,7 +1894,8 @@ class StaticTowerIR:
             if self.use_ward:
                 ward = (ward * ward_n) // ward_d
         elif kind == "trade":
-            currency, cost, dh, da, dd, dw, keys_delta = value
+            currency, cost, dh, da, dd, dw, keys_delta = value[:7]
+            tools_delta = value[7] if len(value) > 7 else ()
             if currency == "gold":
                 cur_gold = state.gold if is_ir else getattr(state, "gold", 0)
                 if cur_gold < cost:
@@ -1872,6 +1925,13 @@ class StaticTowerIR:
                         return None
                     kl[color_idx] += qty
                 keys = tuple(kl)
+            if tools_delta:
+                t_list = list(tools)
+                for t_slot, t_qty in tools_delta:
+                    if t_list[t_slot] + int(t_qty) < 0:
+                        return None
+                    t_list[t_slot] += int(t_qty)
+                tools = tuple(t_list)
         elif kind == "bomb":
             if state.done & ebit:
                 return None
@@ -1905,6 +1965,31 @@ class StaticTowerIR:
                 attack += int(math.floor((attack * atk_n) / atk_d + 0.5))
             if def_n:
                 defense += int(math.floor((defense * def_n) / def_d + 0.5))
+        elif kind == "gauntlet":
+            cur_hp = hp
+            for g_enemy in value:
+                need_hp_g = _has_hp_trait(g_enemy)
+                need_hat_g = _has_hatred_trait(g_enemy)
+                g_loss = (
+                    self.battle_loss(
+                        g_enemy, attack, defense, ward,
+                        hero_hp=cur_hp if need_hp_g else 0,
+                        hatred=hatred if need_hat_g else 0,
+                    )
+                    if (need_hp_g or need_hat_g)
+                    else self.battle_loss(g_enemy, attack, defense, ward)
+                )
+                if g_loss is None or g_loss >= cur_hp:
+                    return None
+                cur_hp -= g_loss
+                if self.uses_hatred_state:
+                    if need_hat_g and self.hatred_halve:
+                        hatred //= 2
+                    hatred += self.hatred_step
+                xp += g_enemy[3]
+                if len(g_enemy) > 8:
+                    gold_gain += g_enemy[8]
+            hp = cur_hp
         elif kind == "item":
             pass
         elif kind == "breakable":
@@ -2239,6 +2324,122 @@ class StaticTowerIR:
             return None
         return dest
 
+    def jump_destination(self, state, slot, origin, direction):
+        """Compute dynamically validated JumpSpec landing coordinate or None."""
+        spec = self.spatial_tool_by_slot.get(slot)
+        if not isinstance(spec, JumpSpec):
+            return None
+        tools = getattr(state, "tools", ())
+        if slot >= len(tools) or tools[slot] < 1:
+            return None
+        fnum, ox, oy = origin
+        dims = self.floor_dims.get(fnum)
+        if dims is None:
+            return None
+        delta = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}.get(direction)
+        if delta is None:
+            return None
+        w, h = dims
+        tx, ty = ox + delta[0] * spec.distance, oy + delta[1] * spec.distance
+        if not (0 <= tx < w and 0 <= ty < h):
+            return None
+        dest = (fnum, tx, ty)
+        if dest not in self.cells or dest in self.fly_blocked_cells:
+            return None
+        ev_idx = self.event_at.get(dest)
+        if ev_idx is not None and not (state.done & (1 << ev_idx)):
+            return None
+        if self.gate_at is not None and dest == self.gate_at and (state.done & self.sentries) != self.sentries:
+            return None
+        cell_req = self.cell_prereqs.get(dest)
+        if cell_req and (state.done & cell_req) != cell_req:
+            return None
+        tlock = self.temp_cell_locks.get(dest)
+        if tlock is not None:
+            lock_bit, unlock_bit = tlock
+            if (state.done & lock_bit) and not (unlock_bit and (state.done & unlock_bit)):
+                return None
+        return dest
+
+    def resolve_open_floor_doors(self, state, slot, origin, walk_loss=0, snipe_pos=None):
+        """Use an OpenFloorDoorsSpec tool to open all matching unlocked doors on origin's floor."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        spec = self.spatial_tool_by_slot.get(slot)
+        if not isinstance(spec, OpenFloorDoorsSpec):
+            return None
+        tools = getattr(state, "tools", ())
+        if slot >= len(tools) or tools[slot] <= 0:
+            return None
+        fnum = origin[0]
+        add_mask = 0
+        for idx, ev in enumerate(self.events):
+            if ev.kind != "door" or ev.value != spec.door_color or ev.at[0] != fnum:
+                continue
+            bit = 1 << idx
+            if state.done & bit:
+                continue
+            req = self.event_prereqs.get(idx, 0)
+            if (state.done & req) != req:
+                continue
+            add_mask |= bit
+        if not add_mask:
+            return None
+        new_tools = tools if spec.reusable else (tools[:slot] + (tools[slot] - 1,) + tools[slot + 1:])
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
+        return IRState(
+            origin,
+            state.hp - walk_loss,
+            state.attack,
+            state.defense,
+            state.ward,
+            state.xp,
+            state.rank,
+            state.keys,
+            state.done | add_mask,
+            gold=getattr(state, "gold", 0),
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=getattr(state, "bombs", 0),
+            wands=getattr(state, "wands", 0),
+            hatred=getattr(state, "hatred", 0),
+            snipe_pos=cur_snipe,
+            tools=new_tools,
+        )
+
+    def resolve_jump(self, state, slot, origin, direction, walk_loss=0, snipe_pos=None):
+        """Use a JumpSpec spatial tool from origin facing direction to leap onto validated empty tile."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        dest = self.jump_destination(state, slot, origin, direction)
+        if dest is None:
+            return None
+        spec = self.spatial_tool_by_slot[slot]
+        tools = getattr(state, "tools", ())
+        new_tools = tools if spec.reusable else (tools[:slot] + (tools[slot] - 1,) + tools[slot + 1:])
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
+        return IRState(
+            dest,
+            state.hp - walk_loss,
+            state.attack,
+            state.defense,
+            state.ward,
+            state.xp,
+            state.rank,
+            state.keys,
+            state.done,
+            gold=getattr(state, "gold", 0),
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=getattr(state, "bombs", 0),
+            wands=getattr(state, "wands", 0),
+            hatred=getattr(state, "hatred", 0),
+            snipe_pos=cur_snipe,
+            tools=new_tools,
+        )
+
     def resolve_fly(self, state, slot, origin, walk_loss=0, snipe_pos=None):
         """Use a FlySpec spatial tool from origin to teleport to its validated landing tile."""
         if walk_loss < 0 or state.hp - walk_loss <= 0:
@@ -2404,6 +2605,8 @@ class StaticTowerIR:
             is_bomb_adj4 = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "bomb_adj4"
             is_break = isinstance(ev_ref, tuple) and len(ev_ref) == 4 and ev_ref[0] == "break"
             is_fly = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "fly"
+            is_jump = isinstance(ev_ref, tuple) and len(ev_ref) == 4 and ev_ref[0] == "jump"
+            is_open_floor_doors = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "open_floor_doors"
             is_wand = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_wand"
             is_tool = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_tool"
             is_bchoice = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "battle_choice"
@@ -2495,6 +2698,21 @@ class StaticTowerIR:
                 result = self.resolve_fly(state, f_slot, origin, walk_loss=walk_loss)
                 if result != node.state:
                     raise RuntimeError("replayed fly state differs from search", f_spec, origin)
+            elif is_jump:
+                _, j_slot, origin, direction = ev_ref
+                j_spec = self.spatial_tool_by_slot[j_slot]
+                walk_loss = dist[origin]
+                result = self.resolve_jump(state, j_slot, origin, direction, walk_loss=walk_loss)
+                if result != node.state:
+                    raise RuntimeError("replayed jump state differs from search", j_spec, origin, direction)
+            elif is_open_floor_doors:
+                _, d_slot, origin = ev_ref
+                d_spec = self.spatial_tool_by_slot[d_slot]
+                direction = "self"
+                walk_loss = dist[origin]
+                result = self.resolve_open_floor_doors(state, d_slot, origin, walk_loss=walk_loss)
+                if result != node.state:
+                    raise RuntimeError("replayed open_floor_doors state differs from search", d_spec, origin)
             else:
                 ev_idx = ev_ref[1] if is_bchoice else ev_ref
                 c_idx = ev_ref[2] if is_bchoice else None
@@ -2745,6 +2963,64 @@ class StaticTowerIR:
                     rec["商店计数"] = result.shop_counts
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
+            elif is_jump:
+                _, j_slot, _, _ = ev_ref
+                j_spec = self.spatial_tool_by_slot[j_slot]
+                rec = {
+                    "步行": ordered_moves,
+                    "起格": origin,
+                    "接触方向": direction,
+                    "事件位置": origin,
+                    "事件ID": -1,
+                    "事件": j_spec.name,
+                    "类别": "use_jump",
+                    "花费": 0 if j_spec.reusable else 1,
+                    "货币": j_spec.item_id,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
+            elif is_open_floor_doors:
+                _, d_slot, _ = ev_ref
+                d_spec = self.spatial_tool_by_slot[d_slot]
+                rec = {
+                    "步行": ordered_moves,
+                    "起格": origin,
+                    "接触方向": "self",
+                    "事件位置": origin,
+                    "事件ID": -1,
+                    "事件": d_spec.name,
+                    "类别": "use_open_floor_doors",
+                    "花费": 0 if d_spec.reusable else 1,
+                    "货币": d_spec.item_id,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
             else:
                 ev_idx = ev_ref[1] if is_bchoice else ev_ref
                 event = self.events[ev_idx]
@@ -2930,6 +3206,24 @@ class StaticTowerIR:
                     )
                     if successor is None:
                         raise ValueError("packed fly use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 4 and item[0] == "jump":
+                    _, j_slot, origin, j_dir = item
+                    if origin not in dist:
+                        raise ValueError("packed jump origin unreachable")
+                    successor = self.resolve_jump(
+                        node.state, j_slot, origin, j_dir, walk_loss=dist[origin]
+                    )
+                    if successor is None:
+                        raise ValueError("packed jump use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 3 and item[0] == "open_floor_doors":
+                    _, d_slot, origin = item
+                    if origin not in dist:
+                        raise ValueError("packed open_floor_doors origin unreachable")
+                    successor = self.resolve_open_floor_doors(
+                        node.state, d_slot, origin, walk_loss=dist[origin]
+                    )
+                    if successor is None:
+                        raise ValueError("packed open_floor_doors use cannot be replayed")
                 elif isinstance(item, tuple) and len(item) == 3 and item[0] == "battle_choice":
                     _, target_idx, c_idx = item
                     origin, _ = contacts[target_idx]
@@ -3149,6 +3443,43 @@ class StaticTowerIR:
                     state, f_slot, position, walk_loss=walk_loss,
                     snipe_pos=cur_snipe if self.uses_snipe_state else None,
                 )
+            elif record["类别"] == "use_jump":
+                j_cost = record.get("花费")
+                j_id = record.get("货币")
+                j_dir = record.get("接触方向")
+                j_slot = self._spatial_slot_by_id.get(j_id) if self.uses_spatial_tools else None
+                j_spec = self.spatial_tool_by_slot.get(j_slot) if j_slot is not None else None
+                if (
+                    not isinstance(j_spec, JumpSpec)
+                    or position != tuple(record["起格"])
+                    or position != target
+                    or j_dir not in ("up", "down", "left", "right")
+                    or type(j_cost) is not int
+                    or j_cost != (0 if j_spec.reusable else 1)
+                ):
+                    raise ValueError((step, "invalid jump input", target))
+                state = self.resolve_jump(
+                    state, j_slot, position, j_dir, walk_loss=walk_loss,
+                    snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                )
+            elif record["类别"] == "use_open_floor_doors":
+                d_cost = record.get("花费")
+                d_id = record.get("货币")
+                d_slot = self._spatial_slot_by_id.get(d_id) if self.uses_spatial_tools else None
+                d_spec = self.spatial_tool_by_slot.get(d_slot) if d_slot is not None else None
+                if (
+                    not isinstance(d_spec, OpenFloorDoorsSpec)
+                    or position != tuple(record["起格"])
+                    or position != target
+                    or record.get("接触方向") != "self"
+                    or type(d_cost) is not int
+                    or d_cost != (0 if d_spec.reusable else 1)
+                ):
+                    raise ValueError((step, "invalid open_floor_doors input", target))
+                state = self.resolve_open_floor_doors(
+                    state, d_slot, position, walk_loss=walk_loss,
+                    snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                )
             elif record["类别"] == "use_bomb":
                 if self.bomb_spec is not None and self.bomb_spec.scope == "ADJ_4" and record.get("接触方向") == "self":
                     exp_cost = 0 if self.bomb_spec.reusable else 1
@@ -3303,7 +3634,7 @@ class StaticTowerIR:
                 kind = "use_wand"
             elif record["类别"] == "use_tool":
                 kind = "use_tool"
-            elif record["类别"] in ("use_break", "use_fly"):
+            elif record["类别"] in ("use_break", "use_fly", "use_jump", "use_open_floor_doors"):
                 kind = record["类别"]
             else:
                 kind = self.events[index].kind

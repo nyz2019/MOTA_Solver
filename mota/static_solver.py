@@ -6157,6 +6157,47 @@ def _expand_node_s2(
                             tower, analysis, Node(nxt_fl, node, ("fly", sp_slot, f_orig)), nv, nc, nb,
                             allowed_event_mask, defer_leaf_hp=defer_opt,
                         )
+            elif hasattr(sp_spec, "distance"):
+                best_by_dest_g = {}
+                vis_iter = cur_safe_vis if has_hazards else vis
+                parts = tower.parts
+                while vis_iter:
+                    gbit = vis_iter & -vis_iter
+                    vis_iter ^= gbit
+                    for j_orig in tower.groups[gbit.bit_length() - 1]:
+                        for j_dir in ("up", "down", "left", "right"):
+                            dest = tower.jump_destination(s, sp_slot, j_orig, j_dir)
+                            if dest is None:
+                                continue
+                            dg = parts.get(dest)
+                            if dg is None or (vis & (1 << dg)) or dg in best_by_dest_g:
+                                continue
+                            best_by_dest_g[dg] = (j_orig, j_dir)
+                for j_orig, j_dir in best_by_dest_g.values():
+                    nxt_jp = tower.resolve_jump(s, sp_slot, j_orig, j_dir, walk_loss=0, snipe_pos=cur_snipe0)
+                    if nxt_jp is not None:
+                        nv, nc, nb = analysis.init_reach(nxt_jp.done, nxt_jp.at, getattr(nxt_jp, "snipe_pos", ()))
+                        yield collect_free(
+                            tower, analysis, Node(nxt_jp, node, ("jump", sp_slot, j_orig, j_dir)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
+            elif hasattr(sp_spec, "door_color"):
+                seen_floors = set()
+                vis_iter = cur_safe_vis if has_hazards else vis
+                while vis_iter:
+                    gbit = vis_iter & -vis_iter
+                    vis_iter ^= gbit
+                    d_orig = tower.groups[gbit.bit_length() - 1][0]
+                    if d_orig[0] in seen_floors:
+                        continue
+                    seen_floors.add(d_orig[0])
+                    nxt_od = tower.resolve_open_floor_doors(s, sp_slot, d_orig, walk_loss=0, snipe_pos=cur_snipe0)
+                    if nxt_od is not None:
+                        nv, nc, nb = analysis.init_reach(nxt_od.done, nxt_od.at, getattr(nxt_od, "snipe_pos", ()))
+                        yield collect_free(
+                            tower, analysis, Node(nxt_od, node, ("open_floor_doors", sp_slot, d_orig)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
     probe_hp_cap = (
         550
         if (bool(getattr(tower, "uses_snipe_state", False)) and s.at[0] in getattr(tower, "snipe_floors", ()))

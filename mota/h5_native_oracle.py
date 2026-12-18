@@ -796,6 +796,14 @@ function loadEngine(payload) {
         if (typeof callback === "function") callback();
     };
 
+    // Instant jumpHero completion (skip visual setInterval frames)
+    coreInst.events._jumpHero_doJump = function (jumpInfo, callback) {
+        coreInst.setHeroLoc("x", jumpInfo.ex);
+        coreInst.setHeroLoc("y", jumpInfo.ey);
+        if (typeof coreInst.updateFollowers === "function") coreInst.updateFollowers();
+        if (typeof callback === "function") callback();
+    };
+
     // Force changeFloor transition time to 0 (instant, no fade timer)
     const origChangeFloor = coreInst.events.changeFloor.bind(coreInst.events);
     const fastChangeFloor = function (floorId, stair, heroLoc, time, callback, fromLoad) {
@@ -1472,6 +1480,8 @@ function mainRun() {
                 (step.contactDir && step.contactDir !== "self" && step.contactDir !== "remote") ||
                 step.kind === "use_break" ||
                 step.kind === "use_fly" ||
+                step.kind === "use_jump" ||
+                step.kind === "use_open_floor_doors" ||
                 step.kind === "use_bomb"
             );
             const adjDir = stepDirBetween(core.status.hero.loc.x, core.status.hero.loc.y, step.origin.x, step.origin.y);
@@ -1543,6 +1553,17 @@ function mainRun() {
         } else if (kind === "use_fly") {
             const fid = step.currency;
             core.useItem(fid, true);
+            settleEngine();
+        } else if (kind === "use_jump") {
+            const jid = step.currency;
+            if (step.contactDir && step.contactDir !== "self") {
+                core.setHeroLoc("direction", step.contactDir);
+            }
+            core.useItem(jid, true);
+            settleEngine();
+        } else if (kind === "use_open_floor_doors") {
+            const did = step.currency;
+            core.useItem(did, true);
             settleEngine();
         } else if (kind === "use_tool") {
             const tid = step.currency;
