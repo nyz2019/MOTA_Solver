@@ -759,5 +759,273 @@ def flatten_s2_plain_bucket(bucket, *, use_hatred_pareto=False):
 def s2_scale_deferral_width(tower, width):
     """Choose beam width for S2 scale-deferral phases."""
     if getattr(tower, "uses_dynamic_walk", False):
-        return min(width, 12 if HAS_S2_C_KERNEL else 10)
+        return min(width, 16 if HAS_S2_C_KERNEL else 10)
     return min(width, 120)
+
+
+def s2_hp_scale_factors(tower, scale_mask):
+    """Return tuple of (event_bit, hp_mult) for multiplicative HP scale events."""
+    if not scale_mask:
+        return ()
+    out = []
+    rem = scale_mask
+    events = tower.events
+    while rem:
+        sb = rem & -rem
+        rem ^= sb
+        ev = events[sb.bit_length() - 1]
+        if isinstance(ev.value, tuple) and ev.value and ev.value[0] > 1:
+            out.append((sb, float(ev.value[0])))
+    return tuple(out)
+
+
+def s2_remaining_hp_mult(done, hp_scale_factors):
+    """Return product of uncollected HP scale multipliers for `done`."""
+    mult = 1.0
+    for sbit, smult in hp_scale_factors:
+        if not (done & sbit):
+            mult *= smult
+    return mult
+
+
+def s2_prescale_hp_terms(
+    eff_hp,
+    unlk_p,
+    l_val,
+    rem_hp_mult,
+    *,
+    scale_phase=False,
+    has_live_vamp=False,
+    bv_p=None,
+    scc_p=None,
+    gamma=0.50,
+    vamp_bank_disc=0.04,
+):
+    """Compute pre-scale multiplier-aware (hp_term, pot_term) for S2 towers.
+
+    Before multiplicative HP scales (e.g. HP x2 potions) are collected, each
+    point of HP lost to deferrable optional monsters or hazardous walking costs
+    `rem_hp_mult` points of post-scale HP. Scaling the pre-scale HP pool by
+    `rem_hp_mult ** gamma` preserves smooth continuity across scale pickup
+    while discouraging premature pre-scale HP burn. When vampire/HP-punish
+    monsters remain alive outside `scale_phase`, a mild `vamp_bank_disc` on
+    current `eff_hp` relative to uncollected safe potions preserves the
+    vampire-bank balance.
+    """
+    eff_mult = (rem_hp_mult ** gamma) if (gamma > 0.0 and rem_hp_mult > 1.0) else 1.0
+    if scale_phase and bv_p is not None and scc_p is not None:
+        pot_term = (
+            eff_mult * scc_p
+            + (0.86 * eff_mult) * (bv_p - scc_p)
+            + 0.72 * (unlk_p - bv_p)
+            + l_val
+        )
+    else:
+        pot_term = eff_mult * unlk_p + l_val
+
+    hp_mult = eff_mult
+    if (
+        vamp_bank_disc > 0.0
+        and not scale_phase
+        and has_live_vamp
+        and eff_mult > 1.0
+    ):
+        hp_mult = eff_mult * (1.0 - vamp_bank_disc)
+    return hp_mult * eff_hp, pot_term
+
+
+def s2_prescale_hatred_mult(rem_hp_mult, *, hat_gamma=0.50):
+    """Scale hatred penalty while multiplicative HP scales remain uncollected."""
+    if hat_gamma > 0.0 and rem_hp_mult > 1.0:
+        return rem_hp_mult ** hat_gamma
+    return 1.0
+
+
+def s2_dual_beam_params(hp_scale_prod, *, key_scarce=False, uses_dynamic_walk=False):
+    """Return complementary (Arm A, Arm B) smooth-stat heuristic specs for S2 dual-beam.
+
+    Arm A prioritizes structural progress, gems, and scarce keys with moderate
+    pre-scale awareness (gamma=0.50). Arm B prioritizes pre-scale net HP
+    retention and low cumulative hatred (gamma=0.75, milder stat/key greed).
+    """
+    div = (hp_scale_prod ** 0.04) if hp_scale_prod > 1.0 else 1.0
+    kw_a = (
+        1.20
+        if (key_scarce and uses_dynamic_walk)
+        else (0.65 if key_scarce else 0.0)
+    )
+    kw_b = 0.95 if (key_scarce and uses_dynamic_walk) else (0.50 if key_scarce else 0.0)
+    arm_a = {
+        "atk_mult": 1.25 / div,
+        "def_mult": 1.19 / div,
+        "ward_mult": 1.0,
+        "key_weight": kw_a,
+        "prescale_gamma": 0.50 if hp_scale_prod > 1.0 else 0.0,
+    }
+    arm_b = {
+        "atk_mult": 0.95 / div,
+        "def_mult": 0.95 / div,
+        "ward_mult": 0.80,
+        "key_weight": kw_b,
+        "prescale_gamma": 0.75 if hp_scale_prod > 1.0 else 0.0,
+    }
+    return arm_a, arm_b
+
+
+def s2_merge_diverse_anchors(anchor_pools, analysis, *, hp_scale_prod=1.0, limit=8):
+    """Merge Phase-1 S2 anchor pools and pick diverse top anchors across 3 axes.
+
+    Axes:
+      1. Composite heuristic score (with mandatory-key priority + residual HP weight)
+      2. Pre-scale net HP pool (hp + unlocked_potions) with low hatred tie-break
+      3. High combat stat progress (attack + defense, -hatred)
+    """
+    combined = []
+    for pool in anchor_pools:
+        if pool:
+            combined.extend(pool.values())
+    if not combined:
+        return []
+    has_mk_vals = [it for it in combined if it[0] >= 1e9]
+    elig = has_mk_vals if has_mk_vals else combined
+    gem_mask = getattr(analysis, "gem_mask", 0)
+    if not getattr(analysis, "is_full_clear", True) and gem_mask:
+        max_g = max((c.state.done & gem_mask).bit_count() for _, c in elig)
+        min_g = max(0, max_g - 6)
+        elig = [(sc, c) for sc, c in elig if (c.state.done & gem_mask).bit_count() >= min_g]
+    if not elig:
+        return []
+
+    has_unlk = hasattr(analysis, "unlocked_potions")
+    base_hp_w = (hp_scale_prod ** 0.50) if hp_scale_prod > 1.0 else 1.0
+    extra_hp_w = max(0.0, hp_scale_prod * 0.65 - base_hp_w) if hp_scale_prod > 1.0 else 0.0
+
+    def _pool_hp(node):
+        st = node.state
+        return st.hp + (analysis.unlocked_potions(st.done, st.at) if has_unlk else 0)
+
+    by_score = sorted(
+        elig,
+        key=lambda it: it[0] + extra_hp_w * _pool_hp(it[1]),
+        reverse=True,
+    )
+    by_hp = sorted(
+        elig,
+        key=lambda it: (_pool_hp(it[1]), -getattr(it[1].state, "hatred", 0), it[1].state.attack + it[1].state.defense),
+        reverse=True,
+    )
+    by_stats = sorted(
+        elig,
+        key=lambda it: (it[1].state.attack + it[1].state.defense, _pool_hp(it[1]), -getattr(it[1].state, "hatred", 0)),
+        reverse=True,
+    )
+
+    picked = []
+    seen_done = set()
+    queues = (by_score, by_hp, by_stats)
+    cursors = [0, 0, 0]
+    while len(picked) < limit:
+        added_any = False
+        for qi, q in enumerate(queues):
+            while cursors[qi] < len(q):
+                cand = q[cursors[qi]][1]
+                cursors[qi] += 1
+                if cand.state.done in seen_done:
+                    continue
+                seen_done.add(cand.state.done)
+                picked.append(cand)
+                added_any = True
+                break
+            if len(picked) >= limit:
+                break
+        if not added_any:
+            break
+    return picked
+
+
+def _s2_stat_or_equip_gain(ev):
+    """Return total absolute combat stat gain for a StaticTowerIR stat/equip event."""
+    val = ev.value
+    if not isinstance(val, tuple) or not val:
+        return 0
+    if ev.kind == "stat":
+        if isinstance(val[0], int):
+            return abs(val[1]) if len(val) >= 2 and isinstance(val[1], (int, float)) else 0
+        total = 0
+        for pair in val:
+            if isinstance(pair, tuple) and len(pair) >= 2 and isinstance(pair[1], (int, float)):
+                total += abs(pair[1])
+        return total
+    if ev.kind == "equip" and len(val) >= 4:
+        return sum(abs(v) for v in val[1:4] if isinstance(v, (int, float)))
+    return 0
+
+
+def s2_lns_window_specs(chain, tower, analysis, *, win_size=14, stride=5):
+    """Return prioritized (i, j) chain index windows for S2 LNS re-optimization.
+
+    Prioritizes windows bracketing multiplicative HP scale pickups and large
+    stat milestones ahead of standard sliding work-event windows.
+    """
+    n = len(chain)
+    if n <= 3:
+        return []
+    boss_idx = getattr(analysis, "boss_index", -1)
+    scale_mask = getattr(analysis, "scale_mask", 0)
+    end_limit = n - (1 if chain[-1].event == boss_idx else 0)
+    events = tower.events
+
+    scale_steps = []
+    work_indices = []
+    for k in range(1, end_limit):
+        ev = chain[k].event
+        if ev == boss_idx:
+            continue
+        is_scale = isinstance(ev, int) and bool(scale_mask & (1 << ev))
+        if is_scale:
+            scale_steps.append(k)
+        is_big_stat = (
+            isinstance(ev, int)
+            and events[ev].kind in ("stat", "equip")
+            and _s2_stat_or_equip_gain(events[ev]) >= 4
+        )
+        if (
+            is_scale
+            or is_big_stat
+            or chain[k].state.hp < chain[k - 1].state.hp
+            or (isinstance(ev, int) and events[ev].kind == "door")
+            or (isinstance(ev, tuple) and ev[0] in ("bomb", "battle_choice", "use_wand", "use_tool"))
+        ):
+            work_indices.append(k)
+
+    windows = []
+    seen = set()
+    half = max(4, win_size // 2)
+    for sk in scale_steps:
+        i = max(0, sk - half)
+        j = min(end_limit - 1, sk + half)
+        if j > i + 1 and (i, j) not in seen:
+            seen.add((i, j))
+            windows.append((i, j))
+        # Also bracket the immediate pre-scale segment
+        i_pre = max(0, sk - win_size)
+        j_pre = min(end_limit - 1, sk)
+        if j_pre > i_pre + 1 and (i_pre, j_pre) not in seen:
+            seen.add((i_pre, j_pre))
+            windows.append((i_pre, j_pre))
+
+    if len(work_indices) > 2:
+        for start_w in range(0, len(work_indices), stride):
+            end_w = min(start_w + win_size - 1, len(work_indices) - 1)
+            if end_w - start_w < 3:
+                continue
+            i = work_indices[start_w] - 1
+            j = (
+                work_indices[end_w + 1] - 1
+                if end_w + 1 < len(work_indices)
+                else end_limit - 1
+            )
+            if j > i + 1 and (i, j) not in seen:
+                seen.add((i, j))
+                windows.append((i, j))
+    return windows
