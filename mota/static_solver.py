@@ -125,7 +125,11 @@ def _collect_free_s2(
         getattr(analysis, "_collect_skip_mask", 0)
         | getattr(analysis, "dest_event_mask", 0)
         | getattr(tower, "breakable_mask", 0)
+        | getattr(tower, "temp_lock_trigger_mask", 0)
+        | getattr(tower, "stat_reset_or_pct_mask", 0)
     )
+    if getattr(tower, "uses_temp_cell_locks", False) and tower._temp_locked_group_mask(node.state.done):
+        return node, vis, raw_contacts, blocked
     vamp_mask = getattr(analysis, "vampire_mask", 0)
     leaf_hp_mask = getattr(analysis, "leaf_hp_mask", 0)
     high_purge_mask = getattr(analysis, "high_purge_mask", 0)
@@ -5968,7 +5972,13 @@ def _expand_node_s2(
     battle_choice_mask = getattr(tower, "battle_choice_mask", 0)
     wand_heal = getattr(tower, "wand_heal", 0)
     step_into_mask = getattr(tower, "step_into_item_mask", 0) | getattr(tower, "step_into_trigger_mask", 0)
-    skip_non_free_mask = getattr(analysis, "_collect_skip_mask", 0) | getattr(analysis, "dest_event_mask", 0)
+    temp_lock_trigger_mask = getattr(tower, "temp_lock_trigger_mask", 0)
+    skip_non_free_mask = (
+        getattr(analysis, "_collect_skip_mask", 0)
+        | getattr(analysis, "dest_event_mask", 0)
+        | temp_lock_trigger_mask
+        | getattr(tower, "stat_reset_or_pct_mask", 0)
+    )
     special_monster_mask = (
         zone_source_mask
         | pincer_source_mask
@@ -6843,7 +6853,7 @@ def _expand_node_s2(
                 yield c_out
             continue
 
-        if e.kind == "goal":
+        if e.kind in ("goal", "breakable"):
             continue
         if defer_ward_gem and (ebit & ward_gem_mask):
             if ebit & leaf_ward_mask:
@@ -6988,7 +6998,10 @@ def _expand_node_s2(
                 and _scale_is_non_unlocking_leaf(s, vis, raw_contacts, origin, arr_snipe, nxt)
             ):
                 continue
-            nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
+            if (ebit & temp_lock_trigger_mask) or e.kind == "stat_reset":
+                nv, nc, nb = analysis.init_reach(nxt.done, nxt.at, getattr(nxt, "snipe_pos", ()))
+            else:
+                nv, nc, nb = step_reach_fn(nxt.done, nxt.at, vis, raw_contacts, blocked, idx)
             yielded_any = True
             yield collect_free(
                 tower, analysis, Node(nxt, node, idx), nv, nc, nb,

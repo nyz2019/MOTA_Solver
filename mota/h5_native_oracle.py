@@ -183,10 +183,32 @@ def _serialize_records_payload(tower, records, project_dir, libs_dir, *, difficu
         }
         steps.append(step_item)
 
+    meta = getattr(tower, "metadata", None) or {}
+    start_choices = list(meta.get("start_choices") or ())
+    fake_wall_shop_cells = [
+        f"{floor_id_by_num[p[0]]}:{p[1]},{p[2]}"
+        for p in (meta.get("fake_wall_shop_cells") or ())
+        if p[0] in floor_id_by_num
+    ]
+    fake_wall_item_cells = [
+        f"{floor_id_by_num[p[0]]}:{p[1]},{p[2]}"
+        for p in (meta.get("fake_wall_item_cells") or ())
+        if p[0] in floor_id_by_num
+    ]
+    event_choices = {
+        f"{floor_id_by_num[p[0]]}:{p[1]},{p[2]}": int(ci)
+        for p, ci in (meta.get("pct_stat_choices") or {}).items()
+        if p[0] in floor_id_by_num
+    }
     return {
         "projectDir": str(Path(project_dir).resolve()),
         "libsDir": str(Path(libs_dir).resolve()),
         "difficulty": difficulty or "",
+        "maxFloorId": meta.get("max_floor_id") or None,
+        "startChoices": start_choices,
+        "fakeWallShopCells": fake_wall_shop_cells,
+        "fakeWallItemCells": fake_wall_item_cells,
+        "eventChoices": event_choices,
         "initial": init_payload,
         "steps": steps,
     }
@@ -617,6 +639,9 @@ function loadEngine(payload) {
     coreInst.loader._load = function (cb) { if (cb) cb(); };
     coreInst.extensions._load = function (cb) { if (cb) cb(); };
     coreInst.maps._setHDCanvasSize = function () {};
+    if (coreInst.ui && !coreInst.ui.statusBar) {
+        coreInst.ui.statusBar = new Proxy({}, { get: function () { return function () {}; } });
+    }
 
     const stateTracker = {
         winTriggered: false,
@@ -833,7 +858,15 @@ function loadEngine(payload) {
         let chosenIdx = 0;
         if (stateTracker.pendingChoices.length > 0) {
             const req = stateTracker.pendingChoices.shift();
-            if (req && typeof req === "object") {
+            if (req && typeof req === "object" && req.exit) {
+                let exitIdx = validChoices.findIndex(
+                    (c) => c && Array.isArray(c.action) && c.action.some(
+                        (a) => a && (a.type === "break" || a.type === "exit")
+                    )
+                );
+                if (exitIdx < 0) exitIdx = validChoices.length - 1;
+                chosenIdx = Math.max(0, exitIdx);
+            } else if (req && typeof req === "object") {
                 let found = -1;
                 if (req.text) {
                     found = validChoices.findIndex((c) => c && c.text === req.text);
@@ -855,7 +888,10 @@ function loadEngine(payload) {
             } else {
                 chosenIdx = Number(req) || 0;
             }
-        } else if (coreInst.getFlag("@temp@shop", 0) > 0) {
+        } else if (
+            coreInst.getFlag("@temp@shop", 0) > 0 ||
+            validChoices.some((c) => c && Array.isArray(c.action) && c.action.some((a) => a && a.type === "break"))
+        ) {
             let exitIdx = validChoices.findIndex(
                 (c) => c && Array.isArray(c.action) && c.action.some(
                     (a) => a && (a.type === "break" || a.type === "exit")
@@ -1072,8 +1108,16 @@ function executeAuthenticShopBuy(core, stateTracker, step, settleEngine) {
     if (!realShopId) {
         if (isLocalBump) {
             stateTracker.pendingChoices.push(choiceReq);
+            stateTracker.pendingChoices.push({ exit: true });
             core.moveHero(step.contactDir, () => {});
             settleEngine();
+            if (stateTracker.pendingChoices.includes(choiceReq)) {
+                core.moveHero(step.contactDir, () => {});
+                settleEngine();
+            }
+            stateTracker.pendingChoices = stateTracker.pendingChoices.filter(
+                (x) => x !== choiceReq && !(x && x.exit)
+            );
             return;
         }
         throw new Error(`Shop not found in mota-js engine: eventId=${step.eventId}, name=${step.name}`);
@@ -1324,9 +1368,17 @@ function mainRun() {
     const toolIds = cfg.toolIds || [];
 
     // Start game in authentic mota-js engine
+    if (Array.isArray(payload.startChoices)) {
+        for (const sc of payload.startChoices) {
+            stateTracker.pendingChoices.push(sc);
+        }
+    }
+    const fakeWallItemSet = new Set(Array.isArray(payload.fakeWallItemCells) ? payload.fakeWallItemCells : []);
+    const eventChoicesMap = payload.eventChoices || {};
     let started = false;
     core.events.startGame(payload.difficulty || "", 0, null, () => { started = true; });
     settleEngine();
+    stateTracker.pendingChoices.length = 0;
     if (!started && core.status && core.status.floorId) started = true;
     // Disable pure UI turn-by-turn battle animation timer flag (same fast path as mota-js replay)
     if (typeof core.hasFlag === "function" && core.hasFlag("战斗动画")) {
@@ -1531,17 +1583,32 @@ function mainRun() {
                 }
             }
         } else {
+            const evPosKey = step.eventPos ? `${step.eventPos.floorId}:${step.eventPos.x},${step.eventPos.y}` : null;
             if (step.choiceIdx != null) {
                 stateTracker.pendingChoices.push(step.choiceIdx);
+            } else if (evPosKey && eventChoicesMap[evPosKey] != null) {
+                stateTracker.pendingChoices.push(eventChoicesMap[evPosKey]);
             }
             if (step.contactDir && step.contactDir !== "self") {
                 core.moveHero(step.contactDir, () => {});
                 settleEngine();
+                if (evPosKey && fakeWallItemSet.has(evPosKey) && step.eventPos) {
+                    const blk2 = core.getBlock(step.eventPos.x, step.eventPos.y, step.eventPos.floorId);
+                    const bobj2 = blk2 && (blk2.block || blk2);
+                    if (bobj2 && !bobj2.disable) {
+                        core.moveHero(step.contactDir, () => {});
+                        settleEngine();
+                    }
+                }
             }
         }
 
         const actual = snapshotHero(core, keyLen, toolIds, stateTracker);
         let altPos = carryAltPos;
+        if (kind === "goal" && payload.maxFloorId && actual.at && actual.at.floorId !== payload.maxFloorId) {
+            altPos = actual.at;
+            stateTracker.winTriggered = true;
+        }
         if (!altPos && step.eventPos && step.origin && step.expected && step.expected.at && step.eventPos.floorId === step.origin.floorId) {
             if (
                 step.expected.at.floorId === step.origin.floorId &&

@@ -2662,7 +2662,7 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertIsNone(audit["custom_combat_formula"])
         self.assertEqual(audit["total_maps"], 51)
         self.assertGreaterEqual(audit["playable_maps"], 1)
-        self.assertIn("MT1.js firstArrive", audit["nonstandard_gimmick"] or "")
+        self.assertIn("MT23.js", audit["nonstandard_gimmick"] or "")
         # Verify all 9 spatial tools of classic 50F extract without ID hardcoding.
         from mota.adapters.h5mota import _Project
         from mota.h5_spatial_tools import extract_spatial_tool_spec

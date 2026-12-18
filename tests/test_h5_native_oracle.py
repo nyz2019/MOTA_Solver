@@ -634,6 +634,55 @@ class H5NativeOracleTests(unittest.TestCase):
             with self.assertRaises(UnsupportedTowerError):
                 load_h5mota(str(pdir))
 
+    def test_h5mota_51_wave1_1f_to_10f_solve_and_native_js_replay(self):
+        """Wave 1 milestone: classic 50F (h5mota_51) 1F->10F slice solves and passes 100% native Node.js mota-js replay."""
+        root51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51"
+        proj51 = root51 / "project"
+        if not proj51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        if not self.node_exe:
+            self.skipTest("Node.js executable not available")
+        tower = load_h5mota(root51, max_floor_id="MT10")
+        self.assertEqual(tower.metadata.get("max_floor_id"), "MT10")
+        self.assertTrue(tower.metadata.get("start_choices"))
+        self.assertTrue(tower.uses_temp_cell_locks)
+        self.assertTrue(any(e.kind == "stat_reset" for e in tower.events))
+        self.assertTrue(any(e.kind == "pct_stat" for e in tower.events))
+        sol, _ = solve_tower(tower, width=60, seconds=40.0)
+        self.assertIsNotNone(sol, "h5mota_51 MT10 slice must solve within budget")
+        recs = tower.unpack_route(sol)
+        fin, counts, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertGreaterEqual(counts.get("monster", 0), 50)
+        self.assertGreaterEqual(counts.get("shop", 0), 1)
+        res = verify_route_with_native_js(tower, recs, proj51, timeout=45)
+        self.assertTrue(
+            res["ok"],
+            f"h5mota_51 MT10 native JS replay mismatch: {res.get('firstMismatch') or res.get('error')}",
+        )
+        self.assertEqual(res["stepsExecuted"], len(recs))
+        self.assertIsNone(res.get("firstMismatch"))
+        self.assertEqual(res["finalState"]["hp"], int(fin.hp))
+        self.assertEqual(res["finalState"]["atk"], int(fin.attack))
+        self.assertEqual(res["finalState"]["def"], int(fin.defense))
+        self.assertEqual(res["finalState"]["money"], int(fin.gold))
+
+    def test_h5mota_51_wave1_1f_to_20f_load_mechanics_and_reachability(self):
+        """Wave 1 milestone: classic 50F (h5mota_51) 1F->20F slice compiles all deterministic mechanics cleanly."""
+        root51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51"
+        if not (root51 / "project").is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(root51, max_floor_id="MT20")
+        self.assertEqual(tower.metadata.get("max_floor_id"), "MT20")
+        self.assertEqual(len(tower.shops), 3)
+        self.assertTrue(tower.metadata.get("fake_wall_shop_cells"))
+        self.assertTrue(tower.metadata.get("fake_wall_item_cells"))
+        self.assertTrue(tower.metadata.get("pct_stat_choices"))
+        self.assertTrue(tower.uses_temp_cell_locks)
+        self.assertTrue(tower.uses_cross_state)
+        self.assertIn(tower.exit_at, tower.cells)
+        self.assertEqual(tower.exit_at[0], tower.metadata["floor_ids"]["MT20"])
+
 
 if __name__ == "__main__":
     unittest.main()

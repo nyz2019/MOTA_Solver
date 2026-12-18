@@ -3,6 +3,7 @@ from collections import deque
 from dataclasses import dataclass, replace
 from functools import lru_cache
 import heapq
+import math
 
 from .fast_kernel import HAS_C_KERNEL, battle_loss_fast
 from .h5_spatial_tools import BombSpec, BreakSpec, FlySpec
@@ -72,6 +73,7 @@ class ShopOption:
     defense: int = 0
     ward: int = 0
     keys: tuple = ()
+    hp_step: int = 0
 
 
 @dataclass(frozen=True)
@@ -172,6 +174,10 @@ class StaticTowerIR:
         floor_dims=None,
         fly_blocked_cells=None,
         airwall_cells=None,
+        temp_cell_locks=None,
+        cross_events=None,
+        cross_targets=None,
+        deferred_spawn_events=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -282,19 +288,31 @@ class StaticTowerIR:
 
         parsed_tool_defs = []
         tool_slot_by_id = {}
+        tool_stat_hp = {}
         for raw_td in (tool_defs or ()):
-            t_id, t_name, hp_n, hp_d, dh, da, dd, dw = raw_td
+            if len(raw_td) == 11:
+                t_id, t_name, hp_n, hp_d, dh, da, dd, dw, s_num, s_den, s_mul = raw_td
+                s_num, s_den, s_mul = int(s_num), int(s_den), int(s_mul)
+                if s_num < 0 or s_den < 1 or s_mul < 1:
+                    raise ValueError(f"Invalid tool stat_hp spec {(s_num, s_den, s_mul)!r} for {t_id!r}")
+            else:
+                t_id, t_name, hp_n, hp_d, dh, da, dd, dw = raw_td
+                s_num, s_den, s_mul = 0, 1, 1
             if not isinstance(t_id, str) or not t_id or t_id in tool_slot_by_id:
                 raise ValueError(f"Invalid or duplicate tool_def id {t_id!r}")
             hp_n, hp_d = int(hp_n), int(hp_d)
             dh, da, dd, dw = int(dh), int(da), int(dd), int(dw)
             if hp_n < 1 or hp_d < 1:
                 raise ValueError(f"Invalid tool HP multiplier {(hp_n, hp_d)!r} for {t_id!r}")
-            if hp_n == hp_d and dh == 0 and da == 0 and dd == 0 and dw == 0:
+            if hp_n == hp_d and dh == 0 and da == 0 and dd == 0 and dw == 0 and s_num == 0:
                 raise ValueError(f"Tool {t_id!r} has no stat or HP effect")
-            tool_slot_by_id[t_id] = len(parsed_tool_defs)
+            slot_i = len(parsed_tool_defs)
+            tool_slot_by_id[t_id] = slot_i
             parsed_tool_defs.append((t_id, str(t_name), hp_n, hp_d, dh, da, dd, dw))
+            if s_num > 0:
+                tool_stat_hp[slot_i] = (s_num, s_den, s_mul)
         self.tool_defs = tuple(parsed_tool_defs)
+        self.tool_stat_hp = tool_stat_hp
         self._tool_slot_by_id = tool_slot_by_id
         self.spatial_tool_defs = tuple(spatial_tool_defs or ())
         self.spatial_slot_offset = len(self.tool_defs)
@@ -540,9 +558,55 @@ class StaticTowerIR:
                 pincer_src_mask |= (1 << i1) | (1 << i2)
             if parsed_pairs:
                 self.pincer_cells[cpos] = tuple(parsed_pairs)
+        self.temp_cell_locks = {}
+        self.temp_lock_trigger_mask = 0
+        for lock_pos, (trig_ref, rel_ref) in (temp_cell_locks or {}).items():
+            lpos = tuple(lock_pos)
+            if lpos not in self.cells:
+                raise ValueError(f"Unknown temp_cell_lock target {lock_pos!r}")
+            t_idx = trig_ref if isinstance(trig_ref, int) else self.event_at[trig_ref]
+            r_bit = 0
+            if rel_ref is not None:
+                r_idx = rel_ref if isinstance(rel_ref, int) else self.event_at[rel_ref]
+                r_bit = 1 << r_idx
+            t_bit = 1 << t_idx
+            self.temp_cell_locks[lpos] = (t_bit, r_bit)
+            self.temp_lock_trigger_mask |= t_bit
+        deferred_set = {tuple(p) for p in (deferred_spawn_events or ())}
+        self.deferred_spawn_prereqs = {
+            idx: req_mask
+            for idx, req_mask in self.event_prereqs.items()
+            if self.events[idx].at in deferred_set
+            and self.events[idx].at in self.cells
+            and self.events[idx].at not in self.cell_prereqs
+        }
+        for idx, req_mask in self.deferred_spawn_prereqs.items():
+            lpos = self.events[idx].at
+            if lpos not in self.temp_cell_locks:
+                self.temp_cell_locks[lpos] = (req_mask, 1 << idx)
+                self.temp_lock_trigger_mask |= req_mask
+        self.uses_temp_cell_locks = bool(self.temp_cell_locks)
+        self.stat_reset_or_pct_mask = sum(
+            1 << i
+            for i, ev in enumerate(self.events)
+            if ev.kind in ("stat_reset", "pct_stat")
+        )
+
+        self.cross_event_mask = 0
+        for ref in (cross_events or ()):
+            idx = ref if isinstance(ref, int) else self.event_at[ref]
+            self.cross_event_mask |= 1 << idx
+        self.cross_double_mask = 0
+        for ref in (cross_targets or ()):
+            idx = ref if isinstance(ref, int) else self.event_at[ref]
+            self.cross_double_mask |= 1 << idx
+        self.uses_cross_state = bool(self.cross_event_mask and self.cross_double_mask)
+
         self.pincer_source_mask = pincer_src_mask
         self.uses_pincer_state = bool(self.pincer_cells)
-        self.uses_dynamic_walk = bool(self.uses_pincer_state or self.uses_snipe_state)
+        self.uses_dynamic_walk = bool(
+            self.uses_pincer_state or self.uses_snipe_state or self.uses_temp_cell_locks
+        )
         self.has_any_hazards = bool(self.cell_hazards or self.uses_dynamic_walk)
         self.non_snipe_event_at = {
             e.at: i for i, e in enumerate(self.events) if i not in self.snipe_slot_by_idx
@@ -560,6 +624,9 @@ class StaticTowerIR:
             or self.uses_pincer_state
             or self.uses_snipe_state
             or self.uses_tool_state
+            or self.uses_temp_cell_locks
+            or self.uses_cross_state
+            or any(e.kind in ("stat_reset", "pct_stat") for e in self.events)
         )
 
         if self.objective == "full_clear":
@@ -599,7 +666,11 @@ class StaticTowerIR:
             self._zero_hazard_vis_cache = None
 
     def _build_packed_graph(self, map_shop_at):
-        blockers = {p: self.event_at[p] for p in self.cells if p in self.event_at}
+        blockers = {
+            p: self.event_at[p]
+            for p in self.cells
+            if p in self.event_at and self.event_at[p] not in self.deferred_spawn_prereqs
+        }
         blocked_endpoints = (
             ({u for u, _ in self.blocked_moves} | {v for _, v in self.blocked_moves}) & self.cells
         )
@@ -610,6 +681,7 @@ class StaticTowerIR:
         dynamic = (
             blockers.keys()
             | self.cell_prereqs.keys()
+            | self.temp_cell_locks.keys()
             | self.cell_hazards.keys()
             | self.pincer_cells.keys()
             | snipe_floor_cells
@@ -694,6 +766,11 @@ class StaticTowerIR:
             if self.gate_at is not None and gp == self.gate_at:
                 self.blocked.append((rbit, self.sentries))
 
+        self.temp_lock_group_rules = tuple(
+            (1 << self.parts[pos], tbit, rbit)
+            for pos, (tbit, rbit) in self.temp_cell_locks.items()
+            if pos in self.parts
+        )
         self.base_hazard_group_mask = 0
         self.zone_hazard_group_masks = ()
         self.pincer_group_masks = ()
@@ -839,6 +916,22 @@ class StaticTowerIR:
                     h_edges[rid] = ((self.parts[landing], None),)
             self.hazard_edges = tuple(h_edges)
 
+    def _is_temp_locked(self, pos, done):
+        spec = self.temp_cell_locks.get(pos)
+        if spec is None:
+            return False
+        tbit, rbit = spec
+        return (done & tbit) == tbit and (rbit == 0 or (done & rbit) != rbit)
+
+    def _temp_locked_group_mask(self, done):
+        if not self.temp_lock_group_rules:
+            return 0
+        mask = 0
+        for gbit, tbit, rbit in self.temp_lock_group_rules:
+            if (done & tbit) == tbit and (rbit == 0 or (done & rbit) != rbit):
+                mask |= gbit
+        return mask
+
     def cell_damage(self, pos, done):
         """Return active checkBlock hazard damage when stepping onto pos under bitmask done."""
         haz = self.cell_hazards.get(pos)
@@ -973,7 +1066,7 @@ class StaticTowerIR:
 
     def state_contacts(self, state, *, need_moves=False, max_pops=60, max_pushes=2):
         """Max-surviving-HP walk search under dynamic pincer & snipe state."""
-        if not need_moves and getattr(self, "uses_s2_spatial", False):
+        if not need_moves and getattr(self, "uses_s2_spatial", False) and not self.uses_temp_cell_locks:
             return s2_fast_state_contacts(
                 self, state, max_pops=max_pops, max_pushes=max_pushes
             )
@@ -1019,16 +1112,20 @@ class StaticTowerIR:
                         continue
                     ns_idx = self.non_snipe_event_at.get(target)
                     if ns_idx is not None and not (done & (1 << ns_idx)):
-                        rk = (neg_hp, pushes, at, cur_snipe)
-                        prev_rk = contact_rank.get(ns_idx)
-                        if prev_rk is None or rk < prev_rk:
-                            contact_rank[ns_idx] = rk
-                            best_contacts[ns_idx] = (ckey, at, direction, hp0 - cur_hp, cur_snipe, target)
-                        continue
+                        dreq = self.deferred_spawn_prereqs.get(ns_idx)
+                        if not dreq or (done & dreq) == dreq:
+                            rk = (neg_hp, pushes, at, cur_snipe)
+                            prev_rk = contact_rank.get(ns_idx)
+                            if prev_rk is None or rk < prev_rk:
+                                contact_rank[ns_idx] = rk
+                                best_contacts[ns_idx] = (ckey, at, direction, hp0 - cur_hp, cur_snipe, target)
+                            continue
                     if target not in self.cells or (gate_closed and target == self.gate_at):
                         continue
                     creq = self.cell_prereqs.get(target)
                     if creq and (done & creq) != creq:
+                        continue
+                    if self.uses_temp_cell_locks and self._is_temp_locked(target, done):
                         continue
                     nhp, next_snipe = self._apply_check_block(target, done, cur_snipe, cur_hp, state=state)
                     if nhp <= 0:
@@ -1058,10 +1155,18 @@ class StaticTowerIR:
             return out
 
         start_grp = self.parts[state.at]
+        has_break_tools = bool(
+            self.breakable_mask
+            and any(
+                sl < len(getattr(state, "tools", ())) and state.tools[sl] > 0
+                for sl, sp in self.spatial_tool_by_slot.items()
+                if getattr(sp, "scope", None) is not None
+            )
+        )
         sc_key = (
-            (done, start_grp, snipe0, hp0, state.attack, state.defense, state.ward, getattr(state, "hatred", 0), max_pops, max_pushes)
+            (done, start_grp, snipe0, hp0, state.attack, state.defense, state.ward, getattr(state, "hatred", 0), max_pops, max_pushes, has_break_tools)
             if self.between_max
-            else (done, start_grp, snipe0, hp0, max_pops, max_pushes)
+            else (done, start_grp, snipe0, hp0, max_pops, max_pushes, has_break_tools)
         )
         cached_sc = self._state_contacts_cache.get(sc_key)
         if cached_sc is not None:
@@ -1091,6 +1196,8 @@ class StaticTowerIR:
                     for bit, req in self._ns_extra_blocked:
                         if (done & req) != req:
                             bb |= bit
+                    if self.temp_lock_group_rules:
+                        bb |= self._temp_locked_group_mask(done)
                     base_blk_box[0] = bb
                 blk = bb
                 if uses_sn and csnipe:
@@ -1159,8 +1266,12 @@ class StaticTowerIR:
                 gb = tmp & -tmp
                 tmp ^= gb
                 g = gb.bit_length() - 1
+                bmask_skip = 0 if has_break_tools else self.breakable_mask
                 for ns_idx, ns_bit, orig_pos in ns_contacts[g]:
-                    if done & ns_bit:
+                    if (done & ns_bit) or (bmask_skip & ns_bit):
+                        continue
+                    dreq = self.deferred_spawn_prereqs.get(ns_idx)
+                    if dreq and (done & dreq) != dreq:
                         continue
                     rk = (neg_hp, pushes, orig_pos, csnipe)
                     prev_rk = contact_rank.get(ns_idx)
@@ -1222,6 +1333,8 @@ class StaticTowerIR:
         for bit, required in self.blocked:
             if (done & required) != required:
                 blocked |= bit
+        if self.temp_lock_group_rules:
+            blocked |= self._temp_locked_group_mask(done)
         visited = 0
         frontier = 1 << start_grp
         while frontier:
@@ -1244,6 +1357,8 @@ class StaticTowerIR:
         for bit, required in self.blocked:
             if (done & required) != required:
                 blocked |= bit
+        if self.temp_lock_group_rules:
+            blocked |= self._temp_locked_group_mask(done)
         if not self.cell_hazards:
             visited = 0
             frontier = 1 << start_grp
@@ -1473,15 +1588,19 @@ class StaticTowerIR:
             for target, direction in self.neighbors[at]:
                 index = self.event_at.get(target)
                 if index is not None and not (done & (1 << index)):
-                    rk = (cost, steps)
-                    if index not in contact_rank or rk < contact_rank[index]:
-                        contact_rank[index] = rk
-                        contacts[index] = (at, direction)
-                    continue
+                    dreq = self.deferred_spawn_prereqs.get(index)
+                    if not dreq or (done & dreq) == dreq:
+                        rk = (cost, steps)
+                        if index not in contact_rank or rk < contact_rank[index]:
+                            contact_rank[index] = rk
+                            contacts[index] = (at, direction)
+                        continue
                 if target not in self.cells or (gate_closed and target == self.gate_at):
                     continue
                 cell_req = self.cell_prereqs.get(target)
                 if cell_req and (done & cell_req) != cell_req:
+                    continue
+                if self.uses_temp_cell_locks and self._is_temp_locked(target, done):
                     continue
                 step_dmg = self.cell_damage(target, done)
                 landing = self.portals.get(target, target)
@@ -1504,12 +1623,16 @@ class StaticTowerIR:
             for target, direction in self.neighbors[at]:
                 index = self.event_at.get(target)
                 if index is not None and not (done & (1 << index)):
-                    contacts.setdefault(index, (at, direction))
-                    continue
+                    dreq = self.deferred_spawn_prereqs.get(index)
+                    if not dreq or (done & dreq) == dreq:
+                        contacts.setdefault(index, (at, direction))
+                        continue
                 if target not in self.cells or (gate_closed and target == self.gate_at):
                     continue
                 cell_req = self.cell_prereqs.get(target)
                 if cell_req and (done & cell_req) != cell_req:
+                    continue
+                if self.uses_temp_cell_locks and self._is_temp_locked(target, done):
                     continue
                 landing = self.portals.get(target, target)
                 if landing not in parents and landing in self.cells:
@@ -1529,6 +1652,8 @@ class StaticTowerIR:
         for bit, required in self.blocked:
             if (done & required) != required:
                 blocked |= bit
+        if self.temp_lock_group_rules:
+            blocked |= self._temp_locked_group_mask(done)
         visited = 0
         frontier = 1 << self.parts[start]
         contacts = {}
@@ -1601,14 +1726,19 @@ class StaticTowerIR:
                 value = self.effective_enemy(index, state.done)
             need_hp_arg = _has_hp_trait(value)
             need_hat_arg = _has_hatred_trait(value)
+            eff_attack = (
+                attack * 2
+                if (self.uses_cross_state and (state.done & self.cross_event_mask) and (ebit & self.cross_double_mask))
+                else attack
+            )
             loss = (
                 self.battle_loss(
-                    value, attack, defense, ward,
+                    value, eff_attack, defense, ward,
                     hero_hp=hp if need_hp_arg else 0,
                     hatred=hatred if need_hat_arg else 0,
                 )
                 if (need_hp_arg or need_hat_arg)
-                else self.battle_loss(value, attack, defense, ward)
+                else self.battle_loss(value, eff_attack, defense, ward)
             )
             if loss is None or loss >= hp:
                 return None
@@ -1757,6 +1887,24 @@ class StaticTowerIR:
             t_list = list(tools)
             t_list[t_slot] += int(t_qty)
             tools = tuple(t_list)
+        elif kind == "stat_reset":
+            nhp, natk, ndef, nward = value
+            if nhp is not None:
+                hp = int(nhp)
+            if natk is not None:
+                attack = int(natk)
+            if ndef is not None:
+                defense = int(ndef)
+            if nward is not None and self.use_ward:
+                ward = int(nward)
+            if hp <= 0:
+                return None
+        elif kind == "pct_stat":
+            atk_n, atk_d, def_n, def_d = value
+            if atk_n:
+                attack += int(math.floor((attack * atk_n) / atk_d + 0.5))
+            if def_n:
+                defense += int(math.floor((defense * def_n) / def_d + 0.5))
         elif kind == "item":
             pass
         elif kind == "breakable":
@@ -1851,6 +1999,9 @@ class StaticTowerIR:
         if slot >= len(tools) or tools[slot] < 1:
             return None
         _, _, hp_n, hp_d, dh, da, dd, dw = self.tool_defs[slot]
+        if slot in self.tool_stat_hp:
+            s_num, s_den, s_mul = self.tool_stat_hp[slot]
+            dh += int(math.floor(((state.attack + state.defense) * s_num) / s_den + 0.5)) * s_mul
         new_hp = ((state.hp - walk_loss) * hp_n) // hp_d + dh
         if new_hp <= 0:
             return None
@@ -2149,7 +2300,8 @@ class StaticTowerIR:
         else:
             raise ValueError(f"Unsupported shop currency {shop.currency!r}")
 
-        new_hp = state.hp - walk_loss + opt.hp
+        k_cnt = shop_counts[shop.counter_id] if shop.counter_id >= 0 else 0
+        new_hp = state.hp - walk_loss + opt.hp + opt.hp_step * k_cnt
         if new_hp <= 0:
             return None
 
@@ -2375,7 +2527,12 @@ class StaticTowerIR:
                     else:
                         result = self.resolve(state, ev_idx, origin)
                 if result != node.state:
-                    raise RuntimeError("replayed state differs from search", self.events[ev_idx])
+                    if not (
+                        dyn_contacts is not None
+                        and result is not None
+                        and replace(result, at=node.state.at) == node.state
+                    ):
+                        raise RuntimeError("replayed state differs from search", self.events[ev_idx])
 
             if precomputed_moves is not None:
                 ordered_moves = precomputed_moves
@@ -2850,6 +3007,8 @@ class StaticTowerIR:
                 cell_req = self.cell_prereqs.get(target)
                 if cell_req and (state.done & cell_req) != cell_req:
                     raise ValueError((step, "prereq blocked passage"))
+                if self.uses_temp_cell_locks and self._is_temp_locked(target, state.done):
+                    raise ValueError((step, "temp locked passage", target))
                 if self.uses_dynamic_walk:
                     walk_hp, cur_snipe = self._apply_check_block(
                         target, state.done, cur_snipe, walk_hp, state=state

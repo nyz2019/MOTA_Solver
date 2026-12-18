@@ -514,6 +514,59 @@ class AdversarialRatchetBTests(unittest.TestCase):
         self.assertEqual(res["stepsExecuted"], len(recs))
         self.assertEqual(res["finalState"]["hp"], int(fin.hp))
 
+    def test_wave1_50f_script_events_fail_closed_poison_pills(self):
+        """Wave 1 Fail-Closed guard: real-disk mutations on 50F scripts/shops/plugins/afterBattle MUST reject."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _make_copy(dst_proj):
+            shutil.copytree(src51, dst_proj)
+
+        cases = [
+            (
+                "tampered_mt1_first_arrive",
+                "floors/MT1.js",
+                '"firstArrive": [',
+                '"firstArrive": [{"type": "setValue", "name": "status:atk", "operator": "+=", "value": "50"}, ',
+            ),
+            (
+                "tampered_common_event_shop",
+                "events.js",
+                '"商店": [',
+                '"商店": [{"type": "setValue", "name": "flag:poison_shop", "operator": "+=", "value": "1"}, ',
+            ),
+            (
+                "tampered_mt3_stat_reset_warp",
+                "floors/MT3.js",
+                '"type": "changeFloor",',
+                '"type": "setValue", "name": "flag:poison_mt3", "operator": "+=", "value": "1"}, {"type": "changeFloor",',
+            ),
+            (
+                "tampered_plugins_js",
+                "plugins.js",
+                "registerSystemEvent",
+                "core.status.hero.atk += 100; registerSystemEvent",
+            ),
+            (
+                "tampered_orphan_after_battle",
+                "floors/MT10.js",
+                '"afterBattle": {',
+                '"afterBattle": {"0,0": [{"type": "openDoor", "loc": [6, 9]}], ',
+            ),
+        ]
+        for label, rel_path, old, new in cases:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    _make_copy(pdir)
+                    fpath = pdir / rel_path
+                    txt = fpath.read_text(encoding="utf-8-sig")
+                    self.assertIn(old, txt, f"anchor missing in {rel_path}")
+                    fpath.write_text(txt.replace(old, new, 1), encoding="utf-8")
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir, max_floor_id="MT10")
+
 
 if __name__ == "__main__":
     unittest.main()
