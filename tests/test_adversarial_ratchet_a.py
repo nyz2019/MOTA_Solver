@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 import unittest
 
-from mota.ir import EventIR, IRState, StaticTowerIR
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 from mota.lns_polish import (
     battle_choice_polish,
     cross_milestone_polish,
@@ -16,7 +16,14 @@ from mota.lns_polish import (
     scarce_tool_polish,
     windowed_exact_polish,
 )
-from mota.static_solver import DynamicHeuristic, Node, TowerAnalysis, solve_tower
+from mota.static_solver import (
+    DynamicHeuristic,
+    Node,
+    TowerAnalysis,
+    _shop_exchange_priority,
+    bucketed_beam_search,
+    solve_tower,
+)
 
 
 def _step_resolve(tower, cur, ev_idx, *, choice_idx=None, bomb=False):
@@ -478,6 +485,159 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(polished.state.hp, fin.hp)
         self.assertGreater(fin.hp, 400)
         self.assertGreater(low, 0)
+
+    def test_boss_blocked_releases_hp_pocket_and_solves(self):
+        """Wave 1 ratchet: when Boss is reachable & breakable but unaffordable,
+        deferred hp_pocket potions must be released so the hero can heal and win."""
+        # Start at (1,0,0), HP=100, ATK=20, DEF=0.
+        # Side pocket behind door (ev=0) holds a +120 HP potion (ev=1); key (ev=2) is free.
+        # Boss at (1,0,2) has (HP=60, ATK=150, DEF=0) -> 2 hits (loss=150 > 100), so hero MUST
+        # open the hp_pocket door to heal to 220 HP before fighting Boss.
+        cells = {
+            (1, 0, 0),
+            (1, 1, 0),  # key
+            (1, 0, 1),  # corridor to boss
+            (1, 0, 2),  # boss
+            (1, -1, 0),  # door guarding hp pocket
+            (1, -2, 0),  # +120 hp potion
+        }
+        events = [
+            EventIR(1, (1, -1, 0), "door", 0, "YellowDoor"),
+            EventIR(2, (1, -2, 0), "hp", 250, "BigPotion"),
+            EventIR(3, (1, 1, 0), "key", 0, "YellowKey"),
+            EventIR(4, (1, 0, 2), "monster", (60, 150, 0, 0, 0, False, 1), "Boss"),
+        ]
+        init = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_boss_blocked_hp_pocket",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        h = DynamicHeuristic(an, 1.0, 1.0, 0.5)
+        sol, _, _ = bucketed_beam_search(tower, an, 64, an.door_indices, h, lazy_hp=True)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertEqual(fin.hp, 50)
+        self.assertGreater(low, 0)
+
+    def test_buyable_key_gold_floor_prevents_shop_deadlock(self):
+        """Wave 1 ratchet: when a mandatory door color has no remaining map keys
+        and must be bought at a gold key shop, stat/HP buys must not spend below
+        the required key gold floor."""
+        cells = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandatoryYellowDoor"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "StatShop",
+                "gold",
+                ("linear", 20, 0),
+                0,
+                (
+                    ShopOption("+5 ATK", None, attack=5),
+                    ShopOption("+500 HP", None, hp=500),
+                ),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 0),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YellowKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        # Hero has 30G: buying +5 ATK (20G) would leave 10G < 30G and deadlock on the mandatory door.
+        init = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=30, shop_counts=(0, 0)
+        )
+        tower = StaticTowerIR(
+            "ratchet_buyable_key_gold_floor",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertEqual(an.min_gold_key_price[0], 30)
+        self.assertIn(0, an.buyable_gold_key_colors)
+        h = _shop_exchange_priority(an, 2.0, 2.0, 0.5)
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 16, an.door_indices, h, enable_macros=False, lazy_hp=True
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_ward_shop_exchange_priority_values_ward(self):
+        """Wave 1 ratchet: when use_ward=True and a shop sells ward, _shop_exchange_priority
+        must assign positive net value to ward purchases instead of hardcoding 0.5*ward_unit."""
+        cells = {(1, 0, 0), (1, -1, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 0, 1), "monster", (100, 30, 5, 0, 0, False, 1), "Guard"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "WardShop",
+                "gold",
+                ("linear", 30, 0),
+                0,
+                (
+                    ShopOption("+1000 HP", None, hp=1000),
+                    ShopOption("+2 ATK", None, attack=2),
+                    ShopOption("+4 DEF", None, defense=4),
+                    ShopOption("+24 WARD", None, ward=24),
+                ),
+                remote=True,
+            ),
+        )
+        init = IRState(
+            (1, 0, 0), 500, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0,)
+        )
+        tower = StaticTowerIR(
+            "ratchet_ward_shop_val",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops,
+            use_ward=True,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        h = _shop_exchange_priority(an, 1.8, 2.0, 0.5)
+        n0 = Node(tower.initial)
+        s_ward = tower.resolve_shop(tower.initial, 0, 3, (1, 0, 0))
+        self.assertIsNotNone(s_ward)
+        n_ward = Node(s_ward, n0, ("shop", 0, 3))
+        # Spending 30G for +24 WARD should have strictly higher priority than holding 30G.
+        self.assertGreater(h(n_ward, 0), h(n0, 0))
 
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent

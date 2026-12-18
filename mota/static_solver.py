@@ -2605,6 +2605,77 @@ class TowerAnalysis:
             and (init.keys[c] + self.rem_keys(0, c)) > 0
             and self.doors_by_color[c].bit_count() > (init.keys[c] + self.rem_keys(0, c))
         )
+        gold_vals = [0] * len(tower.events)
+        muts_map = getattr(tower, "enemy_mutations", None) or {}
+        for idx_e, ev in enumerate(tower.events):
+            g = 0
+            if ev.kind == "gold" and ev.value > 0:
+                g = int(ev.value)
+            elif ev.kind == "monster" and len(ev.value) > 8 and ev.value[8] > 0:
+                g = int(ev.value[8])
+            elif ev.kind == "trade" and ev.value[0] == "gold" and ev.value[1] < 0:
+                g = int(-ev.value[1])
+            if idx_e in muts_map:
+                for _, mv in muts_map[idx_e]:
+                    if len(mv) > 8 and mv[8] > g:
+                        g = int(mv[8])
+            gold_vals[idx_e] = g
+        self._gold_total, self._gold_tables = _chunk_tables(gold_vals)
+        min_gold_key_price = [0] * self.num_keys
+        buyable_gold_key_colors = []
+        if not self.has_key_sell_shops and self.num_keys > 0:
+            nongold_src = [False] * self.num_keys
+            free_gold_src = [False] * self.num_keys
+            for ev in tower.events:
+                if ev.kind == "trade":
+                    for kc, kq in ev.value[6]:
+                        if 0 <= kc < self.num_keys and kq > 0:
+                            nongold_src[kc] = True
+            init_sc = getattr(init, "shop_counts", ())
+            for sh in self.shops:
+                for oi, opt in enumerate(sh.options):
+                    if not opt.keys:
+                        continue
+                    if sh.currency != "gold":
+                        for kc, kq in opt.keys:
+                            if 0 <= kc < self.num_keys and kq > 0:
+                                nongold_src[kc] = True
+                        continue
+                    price = sh.price(oi, init_sc)
+                    for kc, kq in opt.keys:
+                        if not (0 <= kc < self.num_keys) or kq <= 0:
+                            continue
+                        if price <= 0:
+                            free_gold_src[kc] = True
+                        else:
+                            unit = price // kq
+                            if unit <= 0:
+                                free_gold_src[kc] = True
+                            elif min_gold_key_price[kc] == 0 or unit < min_gold_key_price[kc]:
+                                min_gold_key_price[kc] = unit
+            for c in range(self.num_keys):
+                if (
+                    c not in self.buyable_key_colors
+                    or (not self.mandatory_by_color[c] and not self.disjoint_cuts[c])
+                    or nongold_src[c]
+                    or free_gold_src[c]
+                ):
+                    min_gold_key_price[c] = 0
+                elif min_gold_key_price[c] > 0:
+                    buyable_gold_key_colors.append(c)
+        self.min_gold_key_price = tuple(min_gold_key_price)
+        self.buyable_gold_key_colors = tuple(buyable_gold_key_colors)
+        self._buyable_gold_key_specs = tuple(
+            (
+                c,
+                self.mandatory_by_color[c],
+                self.disjoint_cuts[c],
+                self._key_totals[c],
+                self._key_tables[c],
+                self.min_gold_key_price[c],
+            )
+            for c in self.buyable_gold_key_colors
+        )
         self.self_destruct_mask = 0
         self.mandatory_key_mask = 0
         self.mand_self_destruct_mask = 0
@@ -2678,9 +2749,41 @@ class TowerAnalysis:
                 return False
         return True
 
+    def rem_gold(self, done):
+        if not self._gold_total:
+            return 0
+        return _remaining_sum(self._gold_total, self._gold_tables, done)
+
+    def min_buyable_key_gold(self, state):
+        if self.relaxed_keys or not self._buyable_gold_key_specs:
+            return 0
+        done = state.done
+        keys = state.keys
+        need_gold = 0
+        for c, mand_c, cuts_c, total_c, tables_c, unit_price in self._buyable_gold_key_specs:
+            need = (mand_c & ~done).bit_count()
+            if cuts_c:
+                for cut_mask in cuts_c:
+                    if not (done & cut_mask):
+                        need += 1
+            if need <= 0:
+                continue
+            avail = keys[c] + (_remaining_sum(total_c, tables_c, done) if total_c else 0)
+            if avail < need:
+                need_gold += (need - avail) * unit_price
+        return need_gold
+
+    def gold_feasible_for_keys(self, state):
+        need_gold = self.min_buyable_key_gold(state)
+        if need_gold <= 0:
+            return True
+        return getattr(state, "gold", 0) + self.rem_gold(state.done) >= need_gold
+
     def keys_feasible(self, state):
         """Fast exact key-feasibility check (equivalent to keys_spare(state) is not None)."""
-        if self.relaxed_keys or (not self._check_key_specs and not self.multi_key_cuts):
+        if self.relaxed_keys or (
+            not self._check_key_specs and not self.multi_key_cuts and not self._buyable_gold_key_specs
+        ):
             return True
         done = state.done
         keys = state.keys
@@ -2696,6 +2799,8 @@ class TowerAnalysis:
             if avail < need:
                 return False
         if self.multi_key_cuts and not self._multi_cuts_ok(done, keys):
+            return False
+        if self._buyable_gold_key_specs and not self.gold_feasible_for_keys(state):
             return False
         if self.mandatory_key_mask:
             rem_mk = self.mandatory_key_mask & ~done
@@ -2733,6 +2838,8 @@ class TowerAnalysis:
                     return None
             spares.append(spare)
         if self.multi_key_cuts and not self._multi_cuts_ok(done, keys):
+            return None
+        if self._buyable_gold_key_specs and not self.gold_feasible_for_keys(state):
             return None
         return tuple(spares)
 
@@ -3186,7 +3293,12 @@ def _shop_exchange_priority(
 
     attack_weight = atk_mult * atk_unit
     defense_weight = def_mult * def_unit
-    ward_weight = 0.5 * ward_unit
+    ward_mult = (
+        max(0.5, 0.5 * (atk_mult + def_mult))
+        if getattr(analysis, "use_ward", False) and exchange_rates["ward"]
+        else 0.5
+    )
+    ward_weight = ward_mult * ward_unit
     gold_rate = hp_rates["gold"] * gold_mult
     xp_rate = hp_rates["xp"]
     lp_rate = hp_rates["lp"]
@@ -3269,6 +3381,7 @@ def _shop_exchange_priority(
             key_score = 50 * sum(keys)
         eff_atk_w = attack_weight
         eff_def_w = defense_weight
+        eff_ward_w = ward_weight
         boss_pen = 0.0
         if tw_h > 0:
             dw = min((state.done & work_mask_h).bit_count(), tw_h)
@@ -3278,6 +3391,7 @@ def _shop_exchange_priority(
                 decay = 1.0 - 0.85 * t
                 eff_atk_w = attack_weight * decay
                 eff_def_w = defense_weight * decay
+                eff_ward_w = ward_weight * decay
                 if guard_idx_h is not None and not (state.done & b_bit_h):
                     enemy_b = (
                         tower_h.effective_enemy(guard_idx_h, state.done)
@@ -3305,7 +3419,7 @@ def _shop_exchange_priority(
             state.hp + _shop_balance(state, "gold") * gold_rate
             + _shop_balance(state, "lp") * lp_rate + _shop_balance(state, "xp") * xp_rate
             + stat_score
-            + state.ward * ward_weight + key_score
+            + state.ward * eff_ward_w + key_score
         )
         if boss_pen > 0.0:
             score -= boss_pen
@@ -5555,9 +5669,12 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                                     break
             steps = []
             cur = node
+            is_gold_shop = shops[si].currency == "gold"
             for _ in range(max_steps):
                 nxt = tower.resolve_shop(cur.state, si, oi, origin)
                 if nxt is None:
+                    break
+                if is_gold_shop and not analysis.gold_feasible_for_keys(nxt):
                     break
                 cur = Node(nxt, cur, ("shop", si, oi))
                 steps.append(cur)
@@ -5755,6 +5872,8 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                         for _ in range(max_hp_steps):
                             nxt = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else origin)
                             if nxt is None:
+                                break
+                            if sh.currency == "gold" and not analysis.gold_feasible_for_keys(nxt):
                                 break
                             cur = Node(nxt, cur, ("shop", si, oi))
                             hp_extra.append((cur, vis, rc, blk, spares))
@@ -7387,8 +7506,20 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             reached_goal = True
                             yielded_any = True
                             yield Node(nxt, b_node, idx), 0, 0, 0
-                    if not reached_goal and diagnostics is not None:
-                        diagnostics.boss_blocked += 1
+                    if not reached_goal:
+                        if diagnostics is not None:
+                            diagnostics.boss_blocked += 1
+                        if e.kind == "monster":
+                            b_val = (
+                                tower.effective_enemy(idx, bs.done)
+                                if tower.enemy_mutations
+                                else e.value
+                            )
+                            b_loss = _tower_battle_loss(
+                                tower, b_val, bs.attack, bs.defense, bs.ward, bs.hp
+                            )
+                            if b_loss is not None and b_loss > max_unlocking_loss:
+                                max_unlocking_loss = b_loss
             continue
 
         if e.kind == "door":
@@ -7617,9 +7748,12 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             continue
                         cur = node
                         rescued = False
-                        for _ in range(16):
+                        max_r1 = 48 if (not sh.pricing or sh.pricing[0] == "fixed") else 16
+                        for _ in range(max_r1):
                             nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
-                            if nxt_sh is None:
+                            if nxt_sh is None or (
+                                sh.currency == "gold" and not analysis.gold_feasible_for_keys(nxt_sh)
+                            ):
                                 break
                             cur = Node(nxt_sh, cur, ("shop", si, oi))
                             if diagnostics is not None:
@@ -7679,7 +7813,9 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             prev_loss = prev_loss0
                             for _ in range(16):
                                 nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
-                                if nxt_sh is None:
+                                if nxt_sh is None or (
+                                    sh.currency == "gold" and not analysis.gold_feasible_for_keys(nxt_sh)
+                                ):
                                     break
                                 cur = Node(nxt_sh, cur, ("shop", si, oi))
                                 if diagnostics is not None:
@@ -7733,7 +7869,9 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             cur = node
                             for _ in range(k_break):
                                 nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
-                                if nxt_sh is None:
+                                if nxt_sh is None or (
+                                    sh.currency == "gold" and not analysis.gold_feasible_for_keys(nxt_sh)
+                                ):
                                     cur = None
                                     break
                                 cur = Node(nxt_sh, cur, ("shop", si, oi))
@@ -7756,7 +7894,9 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                             prev_loss = _tower_battle_loss(tower, m_val, cur.state.attack, cur.state.defense, cur.state.ward, cur.state.hp)
                             for _ in range(2):
                                 nxt_sh = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else sh_orig)
-                                if nxt_sh is None:
+                                if nxt_sh is None or (
+                                    sh.currency == "gold" and not analysis.gold_feasible_for_keys(nxt_sh)
+                                ):
                                     break
                                 cur = Node(nxt_sh, cur, ("shop", si, oi))
                                 if diagnostics is not None:
@@ -10751,6 +10891,62 @@ def solve_tower(
                 "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
                 "near_hp": near.state.hp if near else None,
             }, rdiag)
+        elif not analysis.has_shops:
+            ns_start = perf_counter()
+            ns_total = max(fallback_end - ns_start, 0.0)
+            if getattr(analysis, "uses_s2_spatial", False):
+                ns_w = min(max(width, 160), 200)
+                ns_runs = (
+                    ("nonshop_s2_smooth_bal_d2", _smooth_stat_priority(analysis, 1.2, 1.2, 0.5 if key_scarce else 0.0), ns_w, True, 2, 0.55),
+                    ("nonshop_s2_smooth_atk_d2", _smooth_stat_priority(analysis, 1.5, 1.0, 0.35 if key_scarce else 0.0), ns_w, False, 2, 0.45),
+                )
+            else:
+                ns_w = min(max(width * 10, 4000), 4000) if len(tower.events) < 250 else min(max(width * 5, 1500), 2000)
+                ns_kw = 0.5 if key_scarce else 0.0
+                ns_runs = (
+                    ("rust_wide_nonshop_def_d2", _smooth_stat_priority(analysis, 1.0, 1.5, ns_kw), ns_w, True, 2, 0.35),
+                    ("rust_wide_nonshop_atk_d2", _smooth_stat_priority(analysis, 1.5, 1.0, ns_kw), ns_w, True, 2, 0.35),
+                    ("rust_wide_nonshop_nolazy_d2", _smooth_stat_priority(analysis, 1.2, 1.2, ns_kw), min(ns_w, 2000), False, 2, 0.30),
+                )
+            ns_spent = 0.0
+            for rlabel, rheur, rw, r_lazy, r_dmode, rfrac in ns_runs:
+                now = perf_counter()
+                if now >= fallback_end or best is not None:
+                    break
+                ns_spent += ns_total * rfrac
+                rdeadline = min(fallback_end, ns_start + ns_spent)
+                rdiag = new_diagnostics()
+                sol, near, expanded = bucketed_beam_search(
+                    tower,
+                    analysis,
+                    rw,
+                    all_doors,
+                    rheur,
+                    deadline=rdeadline,
+                    enable_macros=enable_macros,
+                    lazy_hp=r_lazy,
+                    diagnostics=rdiag,
+                    diversity_mode=r_dmode,
+                )
+                total_expanded += expanded
+                if sol is not None and (best is None or sol.state.hp > best.state.hp):
+                    best = sol
+                    best_heur = rheur
+                best_near, best_near_key, best_near_heur = _update_near(
+                    tower, analysis, near, best_near, best_near_key, rheur, best_near_heur, req_complete_nears
+                )
+                prog_mask = analysis.work_mask | analysis.gem_mask
+                log_run({
+                    "run": rlabel,
+                    "seconds": round(perf_counter() - now, 2),
+                    "width": rw,
+                    "expanded": expanded,
+                    "exit_hp": sol.state.hp if sol is not None else None,
+                    "near_req": (near.state.done & prog_mask).bit_count() if near else 0,
+                    "near_hp": near.state.hp if near else None,
+                }, rdiag)
+                if best is not None:
+                    break
 
     # Stage 2: Cross-door destroy & repair (up to 65% on S2 / 80% on S0-S1; disabled for shop towers)
     s2_sp_post = bool(getattr(analysis, "uses_s2_spatial", False))

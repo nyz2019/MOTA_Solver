@@ -454,8 +454,11 @@ pub struct TowerCore<B: BitSet> {
     pub hp_sum: ChunkSumTable,
     pub leaf_hp_sum: ChunkSumTable,
     pub xp_sum: ChunkSumTable,
+    pub gold_sum: ChunkSumTable,
     pub loss_sum: ChunkSumTable,
     pub key_sums: Box<[ChunkSumTable]>,
+    pub min_gold_key_price: Box<[i64]>,
+    pub buyable_gold_key_colors: Box<[usize]>,
 
     pub monster_groups: Box<[(EnemyData, B)]>,
     pub monster_types: Box<[MonsterTypeData<B>]>,
@@ -493,6 +496,45 @@ impl<B: BitSet> TowerCore<B> {
     }
 
     #[inline]
+    pub fn rem_gold(&self, done: &B) -> i64 {
+        self.gold_sum.remaining(done)
+    }
+
+    #[inline]
+    pub fn min_buyable_key_gold(&self, state: &StateCore<B>) -> i64 {
+        if self.relaxed_keys || self.buyable_gold_key_colors.is_empty() {
+            return 0;
+        }
+        let mut need_gold: i64 = 0;
+        for &c in self.buyable_gold_key_colors.iter() {
+            let mut need = self.mandatory_by_color[c].count_and_not(&state.done) as i64;
+            for cut_mask in self.disjoint_cuts[c].iter() {
+                if !state.done.intersects(cut_mask) {
+                    need += 1;
+                }
+            }
+            if need <= 0 {
+                continue;
+            }
+            let avail = state.keys.get(c) as i64 + self.key_sums[c].remaining(&state.done);
+            if avail < need {
+                need_gold = need_gold
+                    .saturating_add((need - avail).saturating_mul(self.min_gold_key_price[c]));
+            }
+        }
+        need_gold
+    }
+
+    #[inline]
+    pub fn gold_feasible_for_keys(&self, state: &StateCore<B>) -> bool {
+        let need_gold = self.min_buyable_key_gold(state);
+        if need_gold <= 0 {
+            return true;
+        }
+        state.gold.saturating_add(self.rem_gold(&state.done)) >= need_gold
+    }
+
+    #[inline]
     pub fn rem_keys(&self, done: &B, color: usize) -> i64 {
         if color < self.key_sums.len() {
             self.key_sums[color].remaining(done)
@@ -503,7 +545,9 @@ impl<B: BitSet> TowerCore<B> {
 
     #[inline]
     pub fn keys_feasible(&self, state: &StateCore<B>) -> bool {
-        if self.relaxed_keys || self.check_key_colors.is_empty() {
+        if self.relaxed_keys
+            || (self.check_key_colors.is_empty() && self.buyable_gold_key_colors.is_empty())
+        {
             return true;
         }
         for &c in self.check_key_colors.iter() {
@@ -522,7 +566,7 @@ impl<B: BitSet> TowerCore<B> {
                 return false;
             }
         }
-        true
+        self.gold_feasible_for_keys(state)
     }
 
     #[inline]
@@ -548,6 +592,9 @@ impl<B: BitSet> TowerCore<B> {
                 }
             }
             spares.set(c, spare as i32);
+        }
+        if !self.gold_feasible_for_keys(state) {
+            return None;
         }
         Some(spares)
     }

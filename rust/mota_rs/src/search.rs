@@ -1822,8 +1822,12 @@ fn expand_shop_stat_key_for_entry<B: BitSet, T: TraceSink>(
         let mut steps: Vec<(u32, StateCore<B>)> = Vec::with_capacity(max_steps);
         let mut cur_st = s.clone();
         let mut cur_tid = entry.trace_id;
+        let is_gold_shop = core.shops[si].currency == ShopCurrency::Gold;
         for _ in 0..max_steps {
             if let Some(nxt) = core.resolve_shop(&cur_st, si, oi, origin) {
+                if is_gold_shop && !core.gold_feasible_for_keys(&nxt) {
+                    break;
+                }
                 cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                 cur_st = nxt;
                 steps.push((cur_tid, cur_st.clone()));
@@ -2091,6 +2095,9 @@ fn expand_shop_hp_for_entry<B: BitSet, T: TraceSink>(
             for _ in 0..max_hp_steps {
                 let ocell = if sh.remote { cur_st.at_cell } else { origin };
                 if let Some(nxt) = core.resolve_shop(&cur_st, si, oi, ocell) {
+                    if sh.currency == ShopCurrency::Gold && !core.gold_feasible_for_keys(&nxt) {
+                        break;
+                    }
                     cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                     cur_st = nxt;
                     hp_extra.push(BeamEntry {
@@ -3370,6 +3377,18 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     }
                     if !reached_goal {
                         diag.boss_blocked += 1;
+                        if let Some(loss) = core.battle_loss(
+                            idx,
+                            bs.attack,
+                            bs.defense,
+                            bs.ward,
+                            bs.hp,
+                            Some(&bs.done),
+                        ) {
+                            if loss > max_unlocking_loss {
+                                max_unlocking_loss = loss;
+                            }
+                        }
                     }
                 }
             }
@@ -3745,11 +3764,12 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     }
                     let mut cur_st = s.clone();
                     let mut cur_tid = entry.trace_id;
-                    for _ in 0..16 {
+                    let max_r1 = if matches!(sh.pricing, crate::model::ShopPricing::Fixed) { 48 } else { 16 };
+                    for _ in 0..max_r1 {
                         let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
                         let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
-                            Some(ns) => ns,
-                            None => break,
+                            Some(ns) if sh.currency != ShopCurrency::Gold || core.gold_feasible_for_keys(&ns) => ns,
+                            _ => break,
                         };
                         cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                         cur_st = nxt_sh;
@@ -3845,8 +3865,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         for _ in 0..16 {
                             let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
                             let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
-                                Some(ns) => ns,
-                                None => break,
+                                Some(ns) if sh.currency != ShopCurrency::Gold || core.gold_feasible_for_keys(&ns) => ns,
+                                _ => break,
                             };
                             cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                             cur_st = nxt_sh;
@@ -3926,6 +3946,10 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         for _ in 0..k_break {
                             let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
                             if let Some(nxt_sh) = core.resolve_shop(&cur_st, si, oi, ocell) {
+                                if sh.currency == ShopCurrency::Gold && !core.gold_feasible_for_keys(&nxt_sh) {
+                                    ok = false;
+                                    break;
+                                }
                                 cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                                 cur_st = nxt_sh;
                                 diag.shop_buys += 1;
@@ -3966,8 +3990,8 @@ fn expand_node<B: BitSet, T: TraceSink>(
                         for _ in 0..2 {
                             let ocell = if sh.remote { cur_st.at_cell } else { sh_orig };
                             let nxt_sh = match core.resolve_shop(&cur_st, si, oi, ocell) {
-                                Some(ns) => ns,
-                                None => break,
+                                Some(ns) if sh.currency != ShopCurrency::Gold || core.gold_feasible_for_keys(&ns) => ns,
+                                _ => break,
                             };
                             cur_tid = traces.push_trace(TraceNode::shop(cur_tid, si, oi));
                             cur_st = nxt_sh;
