@@ -782,3 +782,452 @@ def cross_milestone_polish(
         if not improved:
             break
     return best
+
+
+_SHOP_SWAP_MAX_BATCH = 32
+
+
+def _replay_shop_events(tower, analysis, start_node, events_seq, deadline=None):
+    """Replay a mixed sequence of int events and ('shop', si, oi) tuples from start_node."""
+    from .static_solver import Node
+
+    cur = start_node
+    cached_key = None
+    cached_vis = None
+    for step_i, ev in enumerate(events_seq):
+        if deadline is not None and (step_i & 31) == 0 and perf_counter() >= deadline:
+            return None
+        if isinstance(ev, tuple) and ev[0] == "shop":
+            si, oi = ev[1], ev[2]
+            sh = tower.shops[si]
+            key = (cur.state.done, cur.state.at)
+            if key == cached_key:
+                vis = cached_vis
+            else:
+                vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+                cached_key = key
+                cached_vis = vis
+            if not analysis.is_shop_avail(vis, cur.state.done, si):
+                return None
+            origin = (
+                cur.state.at
+                if sh.remote
+                else analysis.pick_shop_origin(vis, si, cur.state.at)
+            )
+            if origin is None:
+                return None
+            nxt = tower.resolve_shop(cur.state, si, oi, origin)
+            if nxt is None:
+                return None
+            cur = Node(nxt, cur, ev)
+        else:
+            contacts, _ = tower.reach(cur.state.done, cur.state.at)
+            item = contacts.get(ev)
+            if item is None:
+                return None
+            origin, _ = item
+            nxt = tower.resolve(cur.state, ev, origin)
+            if nxt is None:
+                return None
+            cur = Node(nxt, cur, ev)
+            cached_key = None
+    return cur
+
+
+def _shop_cur_balance(state, currency):
+    if currency == "gold":
+        return state.gold
+    if currency == "xp":
+        return state.xp
+    return getattr(state, "lp", 0)
+
+
+def _liquidate_node_surplus(tower, analysis, node, reserve_keys):
+    """Sell surplus keys (above reserve_keys) and spend surplus currency on best HP shop options."""
+    from .static_solver import Node
+
+    cur = node
+    vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+    avail_shops = [
+        si for si in range(len(tower.shops))
+        if analysis.is_shop_avail(vis, cur.state.done, si)
+    ]
+    if not avail_shops:
+        return cur
+
+    # 1. Sell surplus keys if any reachable key-sell shop exists
+    for _ in range(128):
+        st = cur.state
+        best_sell = None
+        best_gain = 0.0
+        for si in avail_shops:
+            sh = tower.shops[si]
+            for oi, opt in enumerate(sh.options):
+                ok = getattr(opt, "keys", ())
+                if len(ok) != 1:
+                    continue
+                kc, kq = ok[0]
+                if kq >= 0:
+                    continue
+                need_k = -kq
+                if kc >= len(st.keys) or st.keys[kc] - need_k < reserve_keys[kc]:
+                    continue
+                price = sh.price(oi, st.shop_counts)
+                if price < 0:
+                    gain = (-price) / need_k
+                    if gain > best_gain:
+                        best_gain = gain
+                        best_sell = (si, oi)
+        if best_sell is None:
+            break
+        si, oi = best_sell
+        sh = tower.shops[si]
+        origin = st.at if sh.remote else analysis.pick_shop_origin(vis, si, st.at)
+        if origin is None:
+            break
+        nxt = tower.resolve_shop(st, si, oi, origin)
+        if nxt is None:
+            break
+        cur = Node(nxt, cur, ("shop", si, oi))
+
+    # 2. Spend surplus gold/xp/lp on highest hp/cost reachable shop option
+    for _ in range(256):
+        st = cur.state
+        best_buy = None
+        best_rate = 0.0
+        for si in avail_shops:
+            sh = tower.shops[si]
+            bal = _shop_cur_balance(st, sh.currency)
+            if bal <= 0:
+                continue
+            for oi, opt in enumerate(sh.options):
+                if getattr(opt, "hp", 0) <= 0 or getattr(opt, "keys", ()):
+                    continue
+                price = sh.price(oi, st.shop_counts)
+                if 0 < price <= bal:
+                    rate = opt.hp / price
+                    if rate > best_rate:
+                        best_rate = rate
+                        best_buy = (si, oi)
+        if best_buy is None:
+            break
+        si, oi = best_buy
+        sh = tower.shops[si]
+        origin = st.at if sh.remote else analysis.pick_shop_origin(vis, si, st.at)
+        if origin is None:
+            break
+        nxt = tower.resolve_shop(st, si, oi, origin)
+        if nxt is None or nxt.hp <= st.hp:
+            break
+        cur = Node(nxt, cur, ("shop", si, oi))
+    return cur
+
+
+def _suffix_needed_keys(tower, events_seq):
+    """Count doors by color in events_seq to protect required keys during liquidation."""
+    num_k = len(tower.initial.keys)
+    need = [0] * num_k
+    events = tower.events
+    for ev in events_seq:
+        if isinstance(ev, int) and events[ev].kind == "door":
+            c = events[ev].value
+            if isinstance(c, int) and 0 <= c < num_k:
+                need[c] += 1
+    return tuple(need)
+
+
+def _liquidate_route_at_idx(tower, analysis, chain, liq_idx, target_done, deadline=None):
+    """Insert surplus liquidation at chain[liq_idx], replay suffix, return improved node or None."""
+    suffix_evs = [n.event for n in chain[liq_idx + 1:]]
+    reserve_k = _suffix_needed_keys(tower, suffix_evs)
+    liq_node = _liquidate_node_surplus(tower, analysis, chain[liq_idx], reserve_k)
+    if liq_node is chain[liq_idx]:
+        return None
+    fin = _replay_shop_events(tower, analysis, liq_node, suffix_evs, deadline=deadline)
+    if fin is not None and fin.state.done == target_done and fin.state.hp > chain[-1].state.hp:
+        return fin
+    return None
+
+
+def _is_pure_hp_scale(tower, ev_idx):
+    ev = tower.events[ev_idx]
+    if ev.kind != "scale" or not isinstance(ev.value, tuple) or len(ev.value) < 6:
+        return False
+    hp_n, hp_d, a_n, a_d, d_n, d_d = ev.value[:6]
+    return hp_n > hp_d and hp_d > 0 and a_n == a_d and d_n == d_d
+
+
+def shop_sequence_polish(tower, analysis, route_node, deadline):
+    """General cross-shop purchase sequence polish for solved shop towers.
+
+    Performs four tower-agnostic passes strictly via StaticTowerIR transitions:
+      1. Surplus resource liquidation (sell unneeded keys, spend leftover currency
+         on highest-HP/cost reachable shop before exit and before HP scales).
+      2. Pure-HP multiplicative scale deferral (move non-blocking HP-only scale
+         events like holy water to right before exit after surplus HP buying).
+      3. Excess stat-buy -> HP-buy conversion and cross-tier reinvestment
+         (replace or drop late ATK/DEF purchases in halving batches and reinvest
+         freed currency at the best HP shop / pre-scale anchor).
+      4. Cross-shop ATK <-> DEF ratio swap polish.
+    """
+    from .static_solver import _chain_nodes
+
+    if not getattr(analysis, "has_shops", False) or route_node is None or perf_counter() >= deadline:
+        return route_node
+
+    best = route_node
+    target_done = best.state.done
+    boss_idx = getattr(analysis, "boss_index", -1)
+    scale_mask = getattr(analysis, "scale_mask", 0)
+
+    def _exit_liq_idx(chain):
+        """Return the last chain index (before boss) where at least one shop is reachable."""
+        hi = len(chain) - 2 if (len(chain) >= 2 and chain[-1].event == boss_idx) else len(chain) - 1
+        for idx_c in range(hi, -1, -1):
+            st = chain[idx_c].state
+            vis, _, _ = analysis.init_reach(st.done, st.at)
+            if any(analysis.is_shop_avail(vis, st.done, si) for si in range(len(tower.shops))):
+                return idx_c
+        return hi
+
+    # Pass 1: Surplus liquidation before exit and before any HP scale events
+    if perf_counter() < deadline:
+        chain = _chain_nodes(best)
+        liq_positions = []
+        if scale_mask:
+            for k in range(1, len(chain)):
+                ev = chain[k].event
+                if isinstance(ev, int) and (scale_mask & (1 << ev)) and _is_pure_hp_scale(tower, ev):
+                    liq_positions.append(k - 1)
+        liq_positions.append(_exit_liq_idx(chain))
+        for pos in liq_positions:
+            if perf_counter() >= deadline:
+                break
+            chain = _chain_nodes(best)
+            if 0 <= pos < len(chain):
+                cand = _liquidate_route_at_idx(tower, analysis, chain, pos, target_done)
+                if cand is not None:
+                    best = cand
+
+    # Pass 2: Defer pure-HP multiplicative scales to right before exit (after liquidation)
+    if scale_mask and perf_counter() < deadline:
+        chain = _chain_nodes(best)
+        scale_positions = [
+            (k, chain[k].event)
+            for k in range(1, len(chain))
+            if isinstance(chain[k].event, int)
+            and (scale_mask & (1 << chain[k].event))
+            and _is_pure_hp_scale(tower, chain[k].event)
+        ]
+        for _k, sc_ev in scale_positions:
+            if perf_counter() >= deadline:
+                break
+            chain = _chain_nodes(best)
+            cur_pos = None
+            for idx_c in range(1, len(chain)):
+                if chain[idx_c].event == sc_ev:
+                    cur_pos = idx_c
+                    break
+            if cur_pos is None:
+                continue
+            end_pos = _exit_liq_idx(chain)
+            if cur_pos >= end_pos:
+                continue
+            mid_evs = [n.event for n in chain[cur_pos + 1:end_pos + 1]]
+            tail_evs = [n.event for n in chain[end_pos + 1:]]
+            mid_end = _replay_shop_events(tower, analysis, chain[cur_pos - 1], mid_evs, deadline=deadline)
+            if mid_end is None:
+                # Try liquidating surplus before cur_pos to survive mid_evs without early scale
+                pre_res_k = _suffix_needed_keys(tower, mid_evs + [sc_ev] + tail_evs)
+                pre_liq = _liquidate_node_surplus(tower, analysis, chain[cur_pos - 1], pre_res_k)
+                if pre_liq is not chain[cur_pos - 1]:
+                    mid_end = _replay_shop_events(tower, analysis, pre_liq, mid_evs, deadline=deadline)
+            if mid_end is None:
+                continue
+            reserve_k = _suffix_needed_keys(tower, [sc_ev] + tail_evs)
+            liq_mid = _liquidate_node_surplus(tower, analysis, mid_end, reserve_k)
+            fin = _replay_shop_events(tower, analysis, liq_mid, [sc_ev] + tail_evs, deadline=deadline)
+            if fin is not None and fin.state.done == target_done and fin.state.hp > best.state.hp:
+                best = fin
+
+    # Pass 3: Excess stat buy -> HP buy / drop-and-reinvest polish
+    if perf_counter() < deadline:
+        for _round in range(4):
+            if perf_counter() >= deadline:
+                break
+            improved_any = False
+            chain = _chain_nodes(best)
+            by_shop_opt = {}
+            for k in range(1, len(chain)):
+                ev = chain[k].event
+                if isinstance(ev, tuple) and ev[0] == "shop":
+                    si, oi = ev[1], ev[2]
+                    opt = tower.shops[si].options[oi]
+                    if (getattr(opt, "attack", 0) > 0 or getattr(opt, "defense", 0) > 0) and not getattr(opt, "keys", ()):
+                        by_shop_opt.setdefault((si, oi), []).append(k)
+            ordered_keys = sorted(
+                by_shop_opt.keys(),
+                key=lambda key: (
+                    1 if getattr(tower.shops[key[0]].options[key[1]], "defense", 0) > 0 else 0,
+                    len(by_shop_opt[key]),
+                ),
+                reverse=True,
+            )
+            for si, oi in ordered_keys:
+                if perf_counter() >= deadline:
+                    break
+                sh = tower.shops[si]
+                same_hp_oi = None
+                best_same_hp = 0.0
+                for o2, opt2 in enumerate(sh.options):
+                    if o2 == oi or getattr(opt2, "hp", 0) <= 0 or getattr(opt2, "keys", ()):
+                        continue
+                    c2 = opt2.cost if opt2.cost is not None else 1
+                    rate2 = opt2.hp / max(c2, 1)
+                    if rate2 > best_same_hp:
+                        best_same_hp = rate2
+                        same_hp_oi = o2
+
+                while perf_counter() < deadline:
+                    chain = _chain_nodes(best)
+                    occ = [
+                        k for k in range(1, len(chain))
+                        if chain[k].event == ("shop", si, oi)
+                    ]
+                    if not occ:
+                        break
+                    batch = min(_SHOP_SWAP_MAX_BATCH, 1 << (len(occ).bit_length() - 1))
+                    step_improved = False
+                    while batch >= 1 and perf_counter() < deadline:
+                        drop_set = set(occ[-batch:])
+                        first_k = min(drop_set)
+                        liq_k = _exit_liq_idx(chain)
+                        if scale_mask:
+                            for sk in range(first_k, len(chain)):
+                                sev = chain[sk].event
+                                if isinstance(sev, int) and (scale_mask & (1 << sev)) and _is_pure_hp_scale(tower, sev):
+                                    liq_k = sk - 1
+                                    break
+
+                        evs_pre = [
+                            chain[idx_c].event
+                            for idx_c in range(first_k, liq_k + 1)
+                            if idx_c not in drop_set
+                        ]
+                        evs_post = [
+                            chain[idx_c].event
+                            for idx_c in range(liq_k + 1, len(chain))
+                            if idx_c not in drop_set
+                        ]
+                        mid_nd = _replay_shop_events(tower, analysis, chain[first_k - 1], evs_pre, deadline=deadline)
+                        cand_best = None
+                        if mid_nd is not None:
+                            res_k = _suffix_needed_keys(tower, evs_post)
+                            liq_nd = _liquidate_node_surplus(tower, analysis, mid_nd, res_k)
+                            fin_b = _replay_shop_events(tower, analysis, liq_nd, evs_post, deadline=deadline)
+                            if fin_b is not None and fin_b.state.done == target_done and fin_b.state.hp > best.state.hp:
+                                cand_best = fin_b
+
+                        if same_hp_oi is not None and perf_counter() < deadline:
+                            evs_rep = [
+                                ("shop", si, same_hp_oi) if idx_c in drop_set else chain[idx_c].event
+                                for idx_c in range(first_k, len(chain))
+                            ]
+                            fin_a = _replay_shop_events(tower, analysis, chain[first_k - 1], evs_rep, deadline=deadline)
+                            if fin_a is not None and fin_a.state.done == target_done:
+                                ref_hp = cand_best.state.hp if cand_best is not None else best.state.hp
+                                if fin_a.state.hp > ref_hp:
+                                    cand_best = fin_a
+
+                        if cand_best is not None:
+                            best = cand_best
+                            step_improved = True
+                            improved_any = True
+                            break
+                        batch //= 2
+                    if not step_improved:
+                        break
+            if not improved_any:
+                break
+
+    # Pass 4: Cross-shop ATK <-> DEF ratio swap polish
+    if perf_counter() < deadline:
+        for si, sh in enumerate(tower.shops):
+            if perf_counter() >= deadline:
+                break
+            atk_ois = [
+                oi for oi, o in enumerate(sh.options)
+                if getattr(o, "attack", 0) > 0 and getattr(o, "defense", 0) == 0 and not getattr(o, "keys", ())
+            ]
+            def_ois = [
+                oi for oi, o in enumerate(sh.options)
+                if getattr(o, "defense", 0) > 0 and getattr(o, "attack", 0) == 0 and not getattr(o, "keys", ())
+            ]
+            if not atk_ois or not def_ois:
+                continue
+            for src_oi, dst_oi in ((atk_ois[0], def_ois[0]), (def_ois[0], atk_ois[0])):
+                while perf_counter() < deadline:
+                    chain = _chain_nodes(best)
+                    occ = [k for k in range(1, len(chain)) if chain[k].event == ("shop", si, src_oi)]
+                    if not occ:
+                        break
+                    batch = min(8, 1 << (len(occ).bit_length() - 1))
+                    swapped = False
+                    while batch >= 1 and perf_counter() < deadline:
+                        swap_set = set(occ[-batch:])
+                        first_k = min(swap_set)
+                        evs_sw = [
+                            ("shop", si, dst_oi) if idx_c in swap_set else chain[idx_c].event
+                            for idx_c in range(first_k, len(chain))
+                        ]
+                        fin_sw = _replay_shop_events(tower, analysis, chain[first_k - 1], evs_sw)
+                        if fin_sw is not None and fin_sw.state.done == target_done and fin_sw.state.hp > best.state.hp:
+                            best = fin_sw
+                            swapped = True
+                            break
+                        batch //= 2
+                    if not swapped:
+                        break
+
+    # Pass 4b: Re-try pure-HP scale deferral after stat->HP conversion freed HP buffer
+    if scale_mask and perf_counter() < deadline:
+        chain = _chain_nodes(best)
+        scale_positions = [
+            (k, chain[k].event)
+            for k in range(1, len(chain))
+            if isinstance(chain[k].event, int)
+            and (scale_mask & (1 << chain[k].event))
+            and _is_pure_hp_scale(tower, chain[k].event)
+        ]
+        for _k, sc_ev in scale_positions:
+            if perf_counter() >= deadline:
+                break
+            chain = _chain_nodes(best)
+            cur_pos = None
+            for idx_c in range(1, len(chain)):
+                if chain[idx_c].event == sc_ev:
+                    cur_pos = idx_c
+                    break
+            if cur_pos is None:
+                continue
+            end_pos = _exit_liq_idx(chain)
+            if cur_pos >= end_pos:
+                continue
+            mid_evs = [n.event for n in chain[cur_pos + 1:end_pos + 1]]
+            tail_evs = [n.event for n in chain[end_pos + 1:]]
+            mid_end = _replay_shop_events(tower, analysis, chain[cur_pos - 1], mid_evs, deadline=deadline)
+            if mid_end is None:
+                continue
+            reserve_k = _suffix_needed_keys(tower, [sc_ev] + tail_evs)
+            liq_mid = _liquidate_node_surplus(tower, analysis, mid_end, reserve_k)
+            fin = _replay_shop_events(tower, analysis, liq_mid, [sc_ev] + tail_evs, deadline=deadline)
+            if fin is not None and fin.state.done == target_done and fin.state.hp > best.state.hp:
+                best = fin
+
+    # Pass 5: Final liquidation sweep
+    if perf_counter() < deadline:
+        chain = _chain_nodes(best)
+        cand = _liquidate_route_at_idx(tower, analysis, chain, _exit_liq_idx(chain), target_done, deadline=deadline)
+        if cand is not None:
+            best = cand
+    return best

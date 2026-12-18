@@ -16,7 +16,7 @@ from mota.lns_polish import (
     scarce_tool_polish,
     windowed_exact_polish,
 )
-from mota.static_solver import DynamicHeuristic, Node, TowerAnalysis
+from mota.static_solver import DynamicHeuristic, Node, TowerAnalysis, solve_tower
 
 
 def _step_resolve(tower, cur, ev_idx, *, choice_idx=None, bomb=False):
@@ -203,19 +203,178 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, polished.state.hp)
         self.assertGreater(low, 0)
 
+    def test_s2_prescale_harvest_and_decoupled_anchors(self):
+        """Wave 2(a): Harvesting safe potions before double x2 holy water unlocks high-HP boss clear."""
+        from mota.s2_accel import (
+            s2_decoupled_scale_anchors,
+            s2_harvest_prescale_potions,
+            s2_prescale_defer_polish,
+            s2_prescale_hp_terms,
+        )
+
+        # Verify exact conservation at gamma=1.0: drinking x2 prematurely must not beat keeping potions
+        hp_pre, pot_pre = s2_prescale_hp_terms(
+            500, 1000, 0, 4.0, scale_phase=True, bv_p=1000, scc_p=1000, gamma=1.0
+        )
+        hp_post, pot_post = s2_prescale_hp_terms(
+            1000, 1000, 0, 2.0, scale_phase=True, bv_p=1000, scc_p=1000, gamma=1.0
+        )
+        self.assertGreater(hp_pre + pot_pre, hp_post + pot_post)
+
+        # Build real S2 StaticTowerIR with 2 potions (+300 each), 2 x2 HP scales, and boss needing >2000 HP
+        # Start (1,0,0) with 100 HP.
+        # Potions at (1,1,0) and (1,0,1) (+300 each).
+        # Scales at (1,2,0) and (1,3,0) (x2 HP each).
+        # Boss at (1,4,0): hp=40, atk=250, def=0 -> hero atk=10 takes 3 hits * (250-0) = 750? Make boss loss = 2100:
+        # Boss (40, 700, 0) -> 4 hits by hero (atk=10), 3 enemy hits * 700 = 2100 loss!
+        # If scales taken before potions: 100*4 + 600 = 1000 < 2100 (DEAD).
+        # If potions harvested before scales: (100+600)*4 = 2800 > 2100 -> 700 HP clear!
+        cells = {(1, x, y) for x in range(5) for y in (0, 1)}
+        events = (
+            EventIR(1, (1, 0, 1), "hp", 300, "Pot1"),
+            EventIR(2, (1, 1, 1), "hp", 300, "Pot2"),
+            EventIR(3, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HolyWater1"),
+            EventIR(4, (1, 3, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HolyWater2"),
+            EventIR(5, (1, 4, 0), "monster", (40, 700, 0, 0, 0, False, 1, 0, 0), "Boss"),
+        )
+        init = IRState((1, 0, 0), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_s2_double_holy_water",
+            cells,
+            {},
+            list(events),
+            init,
+            (1, 4, 0),
+            (1, 4, 0),
+            objective="reach_goal",
+        )
+        analysis = TowerAnalysis(tower)
+        root = Node(tower.initial)
+
+        # Direct harvest should collect both +300 HP potions -> 700 HP
+        harv = s2_harvest_prescale_potions(tower, analysis, root)
+        self.assertEqual(harv.state.hp, 700)
+
+        # Decoupled anchors should include chained 2800 HP post-scale seed
+        dec = s2_decoupled_scale_anchors(tower, analysis, [root])
+        self.assertTrue(any(n.state.hp == 2800 for n in dec))
+
+        # Premature scale chain (scale1 -> pot1 -> pot2) should be improved by s2_prescale_defer_polish
+        c0 = root
+        for ev_i in (2, 0, 1):
+            contacts, _, dist = tower.reach_with_costs(c0.state.done, c0.state.at)
+            orig, _ = contacts[ev_i]
+            nxt = tower.resolve(c0.state, ev_i, orig, walk_loss=dist[orig])
+            self.assertIsNotNone(nxt)
+            c0 = Node(nxt, c0, ev_i)
+        # Before polish: 100*2 + 600 = 800; after polish: (100+600)*2 = 1400
+        self.assertEqual(c0.state.hp, 800)
+        pol = s2_prescale_defer_polish(tower, analysis, c0)
+        self.assertEqual(pol.state.hp, 1400)
+
+        # End-to-end solve_tower must clear with 700 HP and pass verify_records
+        sol, _meta = solve_tower(tower, seconds=3.0)
+        self.assertIsNotNone(sol)
+        self.assertEqual(sol.state.hp, 700)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 700)
+        self.assertGreater(low, 0)
+
+    def test_shop_sequence_polish_liquidation_scale_defer_and_stat_to_hp(self):
+        """Wave 2(b): Cross-shop polish liquidates surplus keys/gold before one-way boss, swaps excess DEF->HP, and defers pure-HP scale."""
+        from mota.ir import ShopIR, ShopOption
+        from mota.lns_polish import shop_sequence_polish
+
+        # Floor 1: start (1,0,0), shop (1,1,0) & key-sell (1,0,1), pure-HP x2 scale (1,2,0), one-way portal (1,3,0)->(2,0,0)
+        # Floor 2 (one-way, no shops): boss (2,1,0) (hp=20, atk=10, def=0 -> 0 dmg if def>=10)
+        cells = {(1, x, y) for x in range(4) for y in (0, 1)} | {(2, 0, 0), (2, 1, 0)}
+        portals = {(1, 3, 0): (2, 0, 0)}
+        events = (
+            EventIR(1, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HolyWater"),
+            EventIR(2, (2, 1, 0), "monster", (20, 10, 0, 0, 0, False, 1, 0, 0), "Boss"),
+        )
+        shops = (
+            ShopIR(
+                100,
+                (1, 1, 1),
+                "GoldShop",
+                "gold",
+                ("fixed",),
+                -1,
+                (
+                    ShopOption("+200HP", 20, hp=200),
+                    ShopOption("+5DEF", 20, defense=5),
+                    ShopOption("+5ATK", 20, attack=5),
+                ),
+                remote=False,
+            ),
+            ShopIR(
+                101,
+                (1, 0, 1),
+                "KeyBuyer",
+                "gold",
+                ("fixed",),
+                -1,
+                (ShopOption("SellYKey", -20, keys=((0, -1),)),),
+                remote=False,
+            ),
+        )
+        # Initial: 100 HP, 10 ATK, 10 DEF (already 0 dmg vs boss!), 40 Gold, 2 Yellow Keys
+        init = IRState((1, 0, 0), 100, 10, 10, 0, 0, 0, (2, 0, 0, 0), 0, gold=40, shop_counts=())
+        tower = StaticTowerIR(
+            "ratchet_shop_oneway_polish",
+            cells,
+            portals,
+            list(events),
+            init,
+            (2, 1, 0),
+            (2, 1, 0),
+            objective="reach_goal",
+            shops=shops,
+        )
+        analysis = TowerAnalysis(tower)
+
+        # Build a suboptimal route: drink HolyWater early (100->200), buy excess +5DEF (20G), leave 20G+2keys unspent, fight Boss -> 200 HP
+        cur = Node(tower.initial)
+        # Step 1: HolyWater (ev 0)
+        cs, _ = tower.reach(cur.state.done, cur.state.at)
+        cur = Node(tower.resolve(cur.state, 0, cs[0][0]), cur, 0)
+        # Step 2: Buy +5DEF at shop 0 opt 1
+        vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+        orig = analysis.pick_shop_origin(vis, 0, cur.state.at)
+        cur = Node(tower.resolve_shop(cur.state, 0, 1, orig), cur, ("shop", 0, 1))
+        # Step 3: Boss (ev 1) on one-way floor 2
+        cs, _ = tower.reach(cur.state.done, cur.state.at)
+        cur = Node(tower.resolve(cur.state, 1, cs[1][0]), cur, 1)
+        self.assertEqual(cur.state.hp, 200)
+
+        polished = shop_sequence_polish(tower, analysis, cur, perf_counter() + 2.0)
+        # Optimal: sell 2 keys (+40G -> 80G), drop excess DEF (+20G already in 80G), buy 4x +200HP (+800 -> 900 HP),
+        # defer HolyWater x2 -> 1800 HP, beat boss -> 1800 HP!
+        self.assertEqual(polished.state.hp, 1800)
+        recs = tower.unpack_route(polished)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 1800)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
-        src = (Path(__file__).resolve().parent.parent / "mota" / "lns_polish.py").read_text(encoding="utf-8")
-        for forbidden in (
-            "h5_oracle",
-            "leaderboard",
-            "top1_score",
-            "Hedgehogqinmin1",
-            "h5mota_jdst",
-            "point_practice",
-            "wucengxiaota",
-            "zhlx10",
-        ):
-            self.assertNotIn(forbidden, src)
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("mota/lns_polish.py", "mota/s2_accel.py"):
+            src = (root / rel).read_text(encoding="utf-8")
+            for forbidden in (
+                "h5_oracle",
+                "leaderboard",
+                "top1_score",
+                "Hedgehogqinmin1",
+                "h5mota_jdst",
+                "point_practice",
+                "wucengxiaota",
+                "zhlx10",
+                "h5mota_24",
+                "拯救小红",
+            ):
+                self.assertNotIn(forbidden, src)
 
 
 if __name__ == "__main__":

@@ -943,6 +943,270 @@ def s2_merge_diverse_anchors(anchor_pools, analysis, *, hp_scale_prod=1.0, limit
     return picked
 
 
+_PRESCALE_HARVEST_MAX_STEPS = 64
+
+
+def _s2_pure_hp_mask(tower, analysis):
+    """Return bitmask of pure-HP recovery events (excluding multiplicative scales)."""
+    cached = getattr(analysis, "_s2_pure_hp_mask_cache", None)
+    if cached is not None:
+        return cached
+    scale_mask = getattr(analysis, "scale_mask", 0)
+    mask = 0
+    for idx, ev in enumerate(tower.events):
+        if scale_mask & (1 << idx):
+            continue
+        if ev.kind in ("hp", "potion"):
+            if isinstance(ev.value, (int, float)) and ev.value > 0:
+                mask |= 1 << idx
+        elif ev.kind == "stat" and isinstance(ev.value, tuple) and ev.value:
+            if isinstance(ev.value[0], int):
+                if ev.value[0] == 0 and len(ev.value) >= 2 and ev.value[1] > 0:
+                    mask |= 1 << idx
+            else:
+                if all(isinstance(p, tuple) and len(p) >= 2 and p[0] == 0 and p[1] > 0 for p in ev.value):
+                    mask |= 1 << idx
+    try:
+        analysis._s2_pure_hp_mask_cache = mask
+    except Exception:
+        pass
+    return mask
+
+
+def s2_harvest_prescale_potions(tower, analysis, node, *, max_steps=_PRESCALE_HARVEST_MAX_STEPS):
+    """Greedily collect reachable net-HP-positive potions before multiplicative HP scales.
+
+    Only collects pure-HP recovery events (excluding `scale_mask`) that
+    strictly increase HP with zero degradation to hatred, combat stats, keys, or
+    snipe positions. Zero-walk-loss potions are collected ahead of low-loss ones.
+    """
+    from .static_solver import Node
+
+    potion_mask = _s2_pure_hp_mask(tower, analysis)
+    if not potion_mask or node is None:
+        return node
+
+    uses_dyn = bool(getattr(tower, "uses_dynamic_walk", False))
+    cur = node
+    for _ in range(max_steps):
+        st = cur.state
+        rem_pots = potion_mask & ~st.done
+        if not rem_pots:
+            break
+        if uses_dyn:
+            sc = tower.state_contacts(st, need_moves=False)
+            avail = sc.items()
+        else:
+            contacts, _, dist = tower.reach_with_costs(st.done, st.at)
+            avail = ((ev_i, (orig, dist[orig], None)) for ev_i, (orig, _) in contacts.items())
+
+        st_hat = getattr(st, "hatred", 0)
+        st_snipe = getattr(st, "snipe_pos", ())
+        best_pick = None
+        best_key = None
+        for ev_idx, (origin, wloss, arr_sn) in avail:
+            if not (rem_pots & (1 << ev_idx)):
+                continue
+            if st.hp <= wloss:
+                continue
+            nxt = tower.resolve(st, ev_idx, origin, walk_loss=wloss, snipe_pos=arr_sn)
+            if nxt is None or nxt.hp <= st.hp:
+                continue
+            if (
+                getattr(nxt, "hatred", 0) > st_hat
+                or nxt.keys != st.keys
+                or nxt.attack < st.attack
+                or nxt.defense < st.defense
+                or nxt.ward < st.ward
+                or getattr(nxt, "snipe_pos", ()) != st_snipe
+            ):
+                continue
+            gain = nxt.hp - st.hp
+            key = (1 if wloss == 0 else 0, gain, -wloss)
+            if best_key is None or key > best_key:
+                best_key = key
+                best_pick = (ev_idx, nxt)
+
+        if best_pick is None:
+            break
+        cur = Node(best_pick[1], cur, best_pick[0])
+    return cur
+
+
+def s2_decoupled_scale_anchors(tower, analysis, anchors, *, max_anchors=10):
+    """Build decoupled pre-scale harvested and chained-scale anchors for Phase 2.
+
+    For towers with multiplicative HP scales (especially multiple x2 holy waters),
+    harvesting safe unlocked potions before entering Phase 2 prevents beam search
+    from triggering a scale event at low lazy-HP while sitting on a large pool of
+    unlocked potions. Also attempts a direct harvest->scale->harvest chain when
+    multiple scales are immediately reachable, while retaining original anchors
+    for vampire-bank completeness.
+    """
+    from .static_solver import Node
+
+    if not anchors:
+        return []
+    scale_mask = getattr(analysis, "scale_mask", 0)
+    hp_factors = s2_hp_scale_factors(tower, scale_mask)
+    if not hp_factors:
+        return list(anchors)[:max_anchors]
+
+    uses_dyn = bool(getattr(tower, "uses_dynamic_walk", False))
+    hp_scale_bits = [sb for sb, _ in hp_factors]
+
+    out = []
+    seen = set()
+
+    def _add(nd):
+        if nd is None:
+            return
+        st = nd.state
+        sig = (st.done, st.hp, getattr(st, "hatred", 0))
+        if sig not in seen:
+            seen.add(sig)
+            out.append(nd)
+
+    harvested_list = []
+    for cand in anchors:
+        harv = s2_harvest_prescale_potions(tower, analysis, cand)
+        harvested_list.append((cand, harv))
+        _add(harv)
+
+    # When multiple multiplicative HP scales exist, try chaining harvest -> scale -> harvest
+    if len(hp_scale_bits) >= 2:
+        for _cand, harv in harvested_list[:4]:
+            cur = harv
+            took_any = False
+            for _ in range(len(hp_scale_bits)):
+                st = cur.state
+                rem_sc = 0
+                for sb in hp_scale_bits:
+                    if not (st.done & sb):
+                        rem_sc |= sb
+                if not rem_sc:
+                    break
+                if uses_dyn:
+                    sc = tower.state_contacts(st, need_moves=False)
+                    avail = sc.items()
+                else:
+                    contacts, _, dist = tower.reach_with_costs(st.done, st.at)
+                    avail = ((ev_i, (orig, dist[orig], None)) for ev_i, (orig, _) in contacts.items())
+                best_sc = None
+                best_hp = st.hp
+                st_hat = getattr(st, "hatred", 0)
+                for ev_idx, (origin, wloss, arr_sn) in avail:
+                    if not (rem_sc & (1 << ev_idx)):
+                        continue
+                    if st.hp <= wloss:
+                        continue
+                    nxt = tower.resolve(st, ev_idx, origin, walk_loss=wloss, snipe_pos=arr_sn)
+                    if nxt is not None and nxt.hp > best_hp and getattr(nxt, "hatred", 0) <= st_hat:
+                        best_hp = nxt.hp
+                        best_sc = (ev_idx, nxt)
+                if best_sc is None:
+                    break
+                cur = Node(best_sc[1], cur, best_sc[0])
+                cur = s2_harvest_prescale_potions(tower, analysis, cur)
+                took_any = True
+            if took_any:
+                _add(cur)
+
+    # Retain original un-harvested anchors as fallback (e.g., vampire-bank routes)
+    for cand, _harv in harvested_list:
+        _add(cand)
+
+    return out[:max_anchors]
+
+
+def s2_prescale_defer_polish(tower, analysis, node):
+    """Harvest reachable net-HP-positive potions right before multiplicative HP scales in a chain.
+
+    For each multiplicative HP scale event in `node`'s route, attempts inserting
+    `s2_harvest_prescale_potions` immediately before the scale pickup and replaying
+    the remaining suffix (skipping any potions already collected during harvest).
+    Accepts strictly higher final HP (with non-worse hatred and required progress).
+    """
+    from .static_solver import Node, _chain_nodes
+
+    if node is None:
+        return node
+    scale_mask = getattr(analysis, "scale_mask", 0)
+    hp_factors = s2_hp_scale_factors(tower, scale_mask)
+    if not hp_factors:
+        return node
+    hp_scale_mask = 0
+    for sb, _ in hp_factors:
+        hp_scale_mask |= sb
+
+    uses_dyn = bool(getattr(tower, "uses_dynamic_walk", False))
+    pure_hp_mask = _s2_pure_hp_mask(tower, analysis)
+    best = node
+
+    chain = _chain_nodes(best)
+    scale_indices = [
+        k for k in range(1, len(chain))
+        if isinstance(chain[k].event, int) and (hp_scale_mask & (1 << chain[k].event))
+    ]
+    for _sc_k in scale_indices:
+        chain = _chain_nodes(best)
+        # Re-locate scale index in current best
+        cur_k = None
+        for k in range(1, len(chain)):
+            if isinstance(chain[k].event, int) and (hp_scale_mask & (1 << chain[k].event)):
+                if k >= _sc_k:
+                    cur_k = k
+                    break
+        if cur_k is None or cur_k <= 0:
+            continue
+        harv = s2_harvest_prescale_potions(tower, analysis, chain[cur_k - 1])
+        if harv is chain[cur_k - 1]:
+            continue
+        cur = harv
+        ok = True
+        for suf_nd in chain[cur_k:]:
+            ev = suf_nd.event
+            if isinstance(ev, int) and (cur.state.done & (1 << ev)):
+                if pure_hp_mask & (1 << ev):
+                    continue
+                ok = False
+                break
+            if isinstance(ev, int):
+                if uses_dyn:
+                    sc = tower.state_contacts(cur.state, need_moves=False)
+                    it = sc.get(ev)
+                    if it is None or cur.state.hp <= it[1]:
+                        ok = False
+                        break
+                    nxt = tower.resolve(cur.state, ev, it[0], walk_loss=it[1], snipe_pos=it[2])
+                else:
+                    contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+                    it = contacts.get(ev)
+                    if it is None:
+                        ok = False
+                        break
+                    wl = dist[it[0]]
+                    if cur.state.hp <= wl:
+                        ok = False
+                        break
+                    nxt = tower.resolve(cur.state, ev, it[0], walk_loss=wl)
+                if nxt is None:
+                    ok = False
+                    break
+                cur = Node(nxt, cur, ev)
+            else:
+                ok = False
+                break
+        if (
+            ok
+            and (cur.state.done & best.state.done) == best.state.done
+            and cur.state.hp > best.state.hp
+            and getattr(cur.state, "hatred", 0) <= getattr(best.state, "hatred", 0)
+        ):
+            best = cur
+    return best
+
+
 def _s2_stat_or_equip_gain(ev):
     """Return total absolute combat stat gain for a StaticTowerIR stat/equip event."""
     val = ev.value

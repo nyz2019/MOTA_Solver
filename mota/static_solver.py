@@ -9325,6 +9325,9 @@ def _scale_deferral_search(
             (anchor_pool, anchor_pool_b), analysis, hp_scale_prod=hp_sc_prod, limit=8
         )
         if picked:
+            if hp_sc_prod > 1.0:
+                from .s2_accel import s2_decoupled_scale_anchors
+                picked = s2_decoupled_scale_anchors(tower, analysis, picked, max_anchors=10)
             pre_cp = picked[0]
             extra_starts = picked[1:]
     else:
@@ -9393,6 +9396,9 @@ def _scale_deferral_search(
                 picked.insert(0, pre_cp)
                 picked = picked[:6]
             if picked:
+                if s2_sp and hp_sc_prod > 1.0:
+                    from .s2_accel import s2_decoupled_scale_anchors
+                    picked = s2_decoupled_scale_anchors(tower, analysis, picked, max_anchors=8)
                 pre_cp = picked[0]
                 extra_starts = picked[1:]
     if pre_cp is None or perf_counter() >= deadline:
@@ -9410,7 +9416,7 @@ def _scale_deferral_search(
             ward_mult=0.40 if use_s2_dual else 0.45,
             key_weight=0.38 if use_s2_dual else 0.45,
             scale_phase=True,
-            prescale_gamma=(0.60 if use_s2_dual else 0.50) if hp_sc_prod > 1.0 else 0.0,
+            prescale_gamma=(1.0 if use_s2_dual else 0.85) if hp_sc_prod > 1.0 else 0.0,
         )
         if (s2_sp and score_mode != "max_ad" and not analysis.has_shops and not _ad_scale_mask(tower, analysis))
         else heur
@@ -10474,6 +10480,11 @@ def solve_tower(
                     (0.75, cp_bal_heur, False, 300.0, 0.25, 1, "75_nohp"),
                     (0.62, cp_bal_heur, True, 0.0, 0.35, cp_dmode, "62_roll_hp"),
                 ]
+                if len(analysis.shops) > 1 and cp_hd:
+                    cp_hd_atk_heur = _shop_exchange_priority(
+                        analysis, 2.4, 0.7, 0.33, horizon_decay=True
+                    )
+                    rescue_specs.insert(0, (0.85, cp_hd_atk_heur, True, 0.0, 0.35, cp_dmode, "85_hd_defer"))
                 if len(analysis.shops) > 1 and not cp_hd and len(tower.events) < 500:
                     cp_hd_heur = _shop_exchange_priority(
                         analysis, 1.8, 1.2, 0.5, horizon_decay=True
@@ -10543,6 +10554,7 @@ def solve_tower(
                             lazy_hp=True,
                             diagnostics=rdiag,
                             allow_hp_buys=r_cp_hp,
+                            defer_hp_buys=(r_suffix == "85_hd_defer"),
                             goal_progress_bonus=r_gbonus,
                             macro_cap_frac=r_mcap,
                             diversity_mode=r_dm,
@@ -10648,6 +10660,8 @@ def solve_tower(
 
     # Stage 3: Sliding-window LNS polishing (remaining budget)
     if analysis.has_shops and score_mode == "hp" and best is not None and deadline - perf_counter() >= 0.25:
+        from .lns_polish import shop_sequence_polish
+
         lns_start = perf_counter()
         before_hp = best.state.hp
         lns_heur = (
@@ -10655,16 +10669,22 @@ def solve_tower(
             if best_heur is not None
             else _shop_exchange_priority(analysis, 1.5, 1.4, 0.5)
         )
-        lns_dl = min(deadline, lns_start + min(2.0, (deadline - lns_start) * 0.60))
-        best = _shop_lns_polish(
-            tower,
-            analysis,
-            best,
-            lns_heur,
-            lns_dl,
-            width=min(max(width // 4, 48), 80),
-            preserve_terminal_resources=False,
-        )
+        seq_dl = min(deadline, lns_start + min(1.5, (deadline - lns_start) * 0.45))
+        best = shop_sequence_polish(tower, analysis, best, seq_dl)
+        if deadline - perf_counter() >= 0.25:
+            lns_dl = min(deadline, perf_counter() + min(2.0, (deadline - perf_counter()) * 0.65))
+            best = _shop_lns_polish(
+                tower,
+                analysis,
+                best,
+                lns_heur,
+                lns_dl,
+                width=min(max(width // 4, 48), 80),
+                preserve_terminal_resources=False,
+            )
+        if deadline - perf_counter() >= 0.15:
+            seq2_dl = min(deadline, perf_counter() + 1.2)
+            best = shop_sequence_polish(tower, analysis, best, seq2_dl)
         log_run({
             "run": "shop_lns_exit",
             "seconds": round(perf_counter() - lns_start, 2),
@@ -10775,6 +10795,8 @@ def solve_tower(
         lns_start = perf_counter()
         before_hp = best_near.state.hp
         run_diagnostics = new_diagnostics()
+        from .s2_accel import s2_prescale_defer_polish
+        best_near = s2_prescale_defer_polish(tower, analysis, best_near)
         improved_near = lns_optimize(
             tower,
             analysis,
