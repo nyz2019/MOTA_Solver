@@ -27,27 +27,107 @@
       "records": [
         {
           "difficulty": "Blind",
-          "ending": "default",
+          "ending": "萌新王中王",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 84233,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Blind",
+          "ending": "蓝海王中王",
+          "metric": "exit_hp",
+          "top1_score": 5732843,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Blind",
+          "ending": "红海王中王",
+          "metric": "exit_hp",
+          "top1_score": 519860935,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Blind",
+          "ending": "伯力征服者",
+          "metric": "exit_hp",
+          "top1_score": 2108961231,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         },
         {
           "difficulty": "Easy",
-          "ending": "default",
+          "ending": "萌新王中王",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 53122,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Easy",
+          "ending": "蓝海王中王",
+          "metric": "exit_hp",
+          "top1_score": 5155513,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Easy",
+          "ending": "红海王中王",
+          "metric": "exit_hp",
+          "top1_score": 403566279,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Easy",
+          "ending": "伯力征服者",
+          "metric": "exit_hp",
+          "top1_score": 1578355061,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         },
         {
           "difficulty": "Hard",
-          "ending": "default",
+          "ending": "萌新王中王",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 22307,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "蓝海王中王",
+          "metric": "exit_hp",
+          "top1_score": 4309051,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "红海王中王",
+          "metric": "exit_hp",
+          "top1_score": 322440183,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "伯力征服者",
+          "metric": "exit_hp",
+          "top1_score": 967456422,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "血海王中王",
+          "metric": "exit_hp",
+          "top1_score": 1391067791,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -113,11 +193,251 @@
       "records": [
         {
           "difficulty": "default",
-          "ending": "default",
+          "ending": "24层结局（最高攻防和）",
+          "metric": "non_hp",
+          "top1_score": 10088,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（生命）",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 251957,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最高攻击）",
+          "metric": "non_hp",
+          "top1_score": 7293,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（等级）",
+          "metric": "non_hp",
+          "top1_score": 200,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（金币）",
+          "metric": "non_hp",
+          "top1_score": 6660,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（经验）",
+          "metric": "non_hp",
+          "top1_score": 7140,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最高商店购买次数）",
+          "metric": "non_hp",
+          "top1_score": 870,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最高经验老人购买次数）",
+          "metric": "non_hp",
+          "top1_score": 554,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（存活怪物数量）",
+          "metric": "non_hp",
+          "top1_score": 62,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最低商店购买次数）",
+          "metric": "non_hp",
+          "top1_score": 9983900161,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最低经验老人购买次数）",
+          "metric": "non_hp",
+          "top1_score": 9995100049,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最低防御）",
+          "metric": "non_hp",
+          "top1_score": 999645000355,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "24层结局（最低攻防和）",
+          "metric": "non_hp",
+          "top1_score": 993773006227,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最高攻防和）",
+          "metric": "non_hp",
+          "top1_score": 6694,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（生命）",
+          "metric": "exit_hp",
+          "top1_score": 361827,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最高攻击）",
+          "metric": "non_hp",
+          "top1_score": 5124,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（等级）",
+          "metric": "non_hp",
+          "top1_score": 114,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（金币）",
+          "metric": "non_hp",
+          "top1_score": 7283,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（经验）",
+          "metric": "non_hp",
+          "top1_score": 6911,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最高商店购买次数）",
+          "metric": "non_hp",
+          "top1_score": 475,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最高经验老人购买次数）",
+          "metric": "non_hp",
+          "top1_score": 328,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（存活怪物数量）",
+          "metric": "non_hp",
+          "top1_score": 123,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最低商店购买次数）",
+          "metric": "non_hp",
+          "top1_score": 9995100049,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最低经验老人购买次数）",
+          "metric": "non_hp",
+          "top1_score": 9998500015,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最低防御）",
+          "metric": "non_hp",
+          "top1_score": 999979000021,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "21层结局（最低攻防和）",
+          "metric": "non_hp",
+          "top1_score": 997148002852,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "Normal End(LowAD)",
+          "metric": "non_hp",
+          "top1_score": 3863,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "True End(HighHP)",
+          "metric": "exit_hp",
+          "top1_score": 324272,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "True End(LowAD)",
+          "metric": "non_hp",
+          "top1_score": 2397,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "通关21层魔塔",
+          "metric": "exit_hp",
+          "top1_score": 5865,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "通关21层魔塔(LowAD)",
+          "metric": "non_hp",
+          "top1_score": 7236,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
         }
       ]
     },
@@ -133,11 +453,555 @@
       "records": [
         {
           "difficulty": "default",
-          "ending": "default",
+          "ending": "纯净版-NE（生命）",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 26165,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（生命）",
+          "metric": "exit_hp",
+          "top1_score": 41656,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（生命）",
+          "metric": "exit_hp",
+          "top1_score": 29848,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（生命）",
+          "metric": "exit_hp",
+          "top1_score": 50675,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最高攻击）",
+          "metric": "non_hp",
+          "top1_score": 558,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最高攻击）",
+          "metric": "non_hp",
+          "top1_score": 523,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最高攻击）",
+          "metric": "non_hp",
+          "top1_score": 569,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最高攻击）",
+          "metric": "non_hp",
+          "top1_score": 534,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最高防御）",
+          "metric": "non_hp",
+          "top1_score": 744,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最高防御）",
+          "metric": "non_hp",
+          "top1_score": 655,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最高防御）",
+          "metric": "non_hp",
+          "top1_score": 752,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最高防御）",
+          "metric": "non_hp",
+          "top1_score": 686,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最高攻防和）",
+          "metric": "non_hp",
+          "top1_score": 1117,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最高攻防和）",
+          "metric": "non_hp",
+          "top1_score": 1030,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最高攻防和）",
+          "metric": "non_hp",
+          "top1_score": 1125,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最高攻防和）",
+          "metric": "non_hp",
+          "top1_score": 1059,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（金币）",
+          "metric": "non_hp",
+          "top1_score": 26651,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（金币）",
+          "metric": "non_hp",
+          "top1_score": 16988,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（金币）",
+          "metric": "non_hp",
+          "top1_score": 30122,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（金币）",
+          "metric": "non_hp",
+          "top1_score": 20163,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（存活怪物数量）",
+          "metric": "non_hp",
+          "top1_score": 233,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（存活怪物数量）",
+          "metric": "non_hp",
+          "top1_score": 214,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（存活怪物数量）",
+          "metric": "non_hp",
+          "top1_score": 234,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（存活怪物数量）",
+          "metric": "non_hp",
+          "top1_score": 245,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（持有道具数量）",
+          "metric": "non_hp",
+          "top1_score": 13,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（持有道具数量）",
+          "metric": "non_hp",
+          "top1_score": 13,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（持有道具数量）",
+          "metric": "non_hp",
+          "top1_score": 14,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（持有道具数量）",
+          "metric": "non_hp",
+          "top1_score": 13,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（黄钥匙）",
+          "metric": "non_hp",
+          "top1_score": 61,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（黄钥匙）",
+          "metric": "non_hp",
+          "top1_score": 57,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（黄钥匙）",
+          "metric": "non_hp",
+          "top1_score": 77,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（黄钥匙）",
+          "metric": "non_hp",
+          "top1_score": 82,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（蓝钥匙）",
+          "metric": "non_hp",
+          "top1_score": 22,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（蓝钥匙）",
+          "metric": "non_hp",
+          "top1_score": 22,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（蓝钥匙）",
+          "metric": "non_hp",
+          "top1_score": 23,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（蓝钥匙）",
+          "metric": "non_hp",
+          "top1_score": 24,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（红钥匙）",
+          "metric": "non_hp",
+          "top1_score": 6,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（红钥匙）",
+          "metric": "non_hp",
+          "top1_score": 6,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（红钥匙）",
+          "metric": "non_hp",
+          "top1_score": 6,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（红钥匙）",
+          "metric": "non_hp",
+          "top1_score": 6,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-疯狂加血模式-NE（最高血量）",
+          "metric": "exit_hp",
+          "top1_score": 8595948,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-疯狂加血模式-TE（最高血量）",
+          "metric": "exit_hp",
+          "top1_score": 8454522,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-疯狂加血模式-NE（最高血量）",
+          "metric": "exit_hp",
+          "top1_score": 10180268,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-疯狂加血模式-TE（最高血量）",
+          "metric": "exit_hp",
+          "top1_score": 8716096,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最高商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 18,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最高商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 22,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最高商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 18,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最高商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 21,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最低攻击）",
+          "metric": "non_hp",
+          "top1_score": 974900251,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最低攻击）",
+          "metric": "non_hp",
+          "top1_score": 986900131,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最低攻击）",
+          "metric": "non_hp",
+          "top1_score": 970300297,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最低攻击）",
+          "metric": "non_hp",
+          "top1_score": 971500285,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最低防御）",
+          "metric": "non_hp",
+          "top1_score": 997500025,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最低防御）",
+          "metric": "non_hp",
+          "top1_score": 997800022,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最低防御）",
+          "metric": "non_hp",
+          "top1_score": 998700013,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最低防御）",
+          "metric": "non_hp",
+          "top1_score": 998900011,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最低攻防和）",
+          "metric": "non_hp",
+          "top1_score": 953800462,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最低攻防和）",
+          "metric": "non_hp",
+          "top1_score": 964800352,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最低攻防和）",
+          "metric": "non_hp",
+          "top1_score": 959800402,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最低攻防和）",
+          "metric": "non_hp",
+          "top1_score": 977800222,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-NE（最低商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 95005,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "纯净版-TE（最低商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 96004,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-NE（最低商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 98002,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "特性版-TE（最低商店加点次数）",
+          "metric": "non_hp",
+          "top1_score": 98002,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "Normal End",
+          "metric": "exit_hp",
+          "top1_score": 874912,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "True End",
+          "metric": "exit_hp",
+          "top1_score": 50658,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "Normal End（不穿墙通关）",
+          "metric": "non_hp",
+          "top1_score": 1000000000000299,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "True End（不穿墙通关）",
+          "metric": "non_hp",
+          "top1_score": 10002999,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
+        },
+        {
+          "difficulty": "default",
+          "ending": "通关疯狂加血版魔塔",
+          "metric": "non_hp",
+          "top1_score": 2500000000000738,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (non-HP leaderboard category)"
         }
       ]
     },
@@ -163,19 +1027,19 @@
       "records": [
         {
           "difficulty": "Looming",
-          "ending": "default",
+          "ending": "你是神仙吧！",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 3916,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         },
         {
           "difficulty": "Haunting",
-          "ending": "default",
+          "ending": "你是若愚吧！",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 4658,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -205,27 +1069,27 @@
       "records": [
         {
           "difficulty": "Blind",
-          "ending": "default",
+          "ending": "YouWin!",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 157,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         },
         {
           "difficulty": "Easy",
-          "ending": "default",
+          "ending": "YouWin!",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 49,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         },
         {
           "difficulty": "Normal",
-          "ending": "default",
+          "ending": "YouWin!",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 9,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -251,19 +1115,19 @@
       "records": [
         {
           "difficulty": "Easy",
-          "ending": "default",
+          "ending": "击败boss",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 3719,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         },
         {
           "difficulty": "Normal",
-          "ending": "default",
+          "ending": "击败boss",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 803,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -287,9 +1151,9 @@
           "difficulty": "Easy",
           "ending": "default",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 99000000001,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -330,14 +1194,6 @@
           "note": ""
         },
         {
-          "difficulty": "Normal",
-          "ending": "default",
-          "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
-        },
-        {
           "difficulty": "Hard",
           "ending": "default",
           "metric": "exit_hp",
@@ -352,6 +1208,14 @@
           "top1_score": null,
           "captured_at": null,
           "note": ""
+        },
+        {
+          "difficulty": "Normal",
+          "ending": "太强了！",
+          "metric": "exit_hp",
+          "top1_score": 13021,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -369,9 +1233,9 @@
           "difficulty": "default",
           "ending": "default",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 901,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     },
@@ -387,11 +1251,11 @@
       "records": [
         {
           "difficulty": "default",
-          "ending": "default",
+          "ending": "完成练习",
           "metric": "exit_hp",
-          "top1_score": null,
-          "captured_at": null,
-          "note": ""
+          "top1_score": 10,
+          "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
         }
       ]
     }

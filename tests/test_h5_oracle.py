@@ -12,6 +12,7 @@ from mota.h5_oracle import (
     compute_h5_project_digest,
     evaluate_against_oracle,
     fetch_h5_for_oracle,
+    fetch_h5_leaderboard_scores,
     format_oracle_cell,
     generate_oracle_gap_report,
     ingest_local_h5,
@@ -21,6 +22,7 @@ from mota.h5_oracle import (
     parse_leaderboard_text,
     record_oracle_score,
     save_oracle_file,
+    sync_oracle_scores,
 )
 from mota.h5_screen import render_h5_report, screen_h5_corpus
 from mota.paths import PROJECT_ROOT
@@ -346,6 +348,139 @@ class H5OracleTests(unittest.TestCase):
             )
             self.assertEqual(len(evals), 2)
             self.assertIn("50.0%（差 46）", gap_md)
+
+    def test_sync_scores_ssr_parsing_multi_ending_unlisted_and_fetch_with_scores(self):
+        def make_ssr_html(payload):
+            body = json.dumps(payload, ensure_ascii=False)
+            return (
+                '<!DOCTYPE html><html><body>'
+                '<script data-ssr="base" type="application/json">{"code":-1}</script>'
+                f'<script data-ssr="tower" type="application/json">{body}</script>'
+                '</body></html>'
+            ).encode("utf-8")
+
+        ssr_pages = {
+            "24": make_ssr_html({
+                "tower": {"name": "24", "title": "24层魔塔"},
+                "record": [{
+                    "label": "",
+                    "name": "24",
+                    "endings": [
+                        {"name": "24层结局（最高攻防和）", "norank": "0", "submissions": [{"score": 10088}]},
+                        {"name": "24层结局（生命）", "norank": "0", "submissions": [{"score": 251957}, {"score": 240000}]},
+                        {"name": "21层结局（生命）", "norank": "0", "submissions": [{"score": 361827}]},
+                        {"name": "Normal End(HighHP)", "norank": "0", "submissions": [{"score": 9223372036854775807}, {"score": 8720960}]},
+                        {"name": "回味经典（不计榜）", "norank": "1", "submissions": [{"score": 485862}]},
+                    ],
+                }],
+            }),
+            "CustomSlug": make_ssr_html({
+                "tower": {"name": "CustomSlug", "title": "跨源上架塔"},
+                "record": [
+                    {"label": "Easy", "endings": [{"name": "击败boss", "norank": "0", "submissions": [{"score": 3719}]}]},
+                    {"label": "", "endings": [{"name": "[困难] 真结局", "norank": "0", "submissions": [{"score": 1888}]}]},
+                ],
+            }),
+            "newfetch": make_ssr_html({
+                "tower": {"name": "newfetch", "title": "一键拉取塔"},
+                "record": [{"label": "", "endings": [{"name": "完成", "norank": "0", "submissions": [{"score": 46}]}]}],
+            }),
+        }
+        project_files = _sample_files(shop=False)
+
+        def mock_opener(url, timeout):
+            if "/project/" in url:
+                rel = url.split("/project/", 1)[1]
+                src = project_files.get(rel)
+                return (200, src.encode("utf-8")) if src is not None else (404, b"")
+            if "name=" in url:
+                slug = url.split("name=", 1)[1].split("&", 1)[0]
+                if slug in ssr_pages:
+                    return 200, ssr_pages[slug]
+                return 404, b""
+            return 404, b""
+
+        # 1. Direct SSR parsing check (filters norank=1 & BIGINT_MAX sentinel, classifies non_hp vs exit_hp).
+        direct = fetch_h5_leaderboard_scores("24", opener=mock_opener)
+        self.assertEqual(direct["status"], "ok")
+        by_end = {r["ending"]: r for r in direct["records"]}
+        self.assertNotIn("回味经典（不计榜）", by_end)
+        self.assertNotIn("Normal End(HighHP)", by_end)
+        self.assertEqual((by_end["24层结局（最高攻防和）"]["metric"], by_end["24层结局（最高攻防和）"]["top1_score"]), ("non_hp", 10088))
+        self.assertEqual((by_end["21层结局（生命）"]["metric"], by_end["21层结局（生命）"]["top1_score"]), ("exit_hp", 361827))
+
+        # 2. Batch sync-scores --all across listed, GitHub-slug-mapped, and unlisted template towers.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            corpus = root / "corpus"
+            _write_sample_tree(corpus / "h5mota_24" / "project", _sample_files(shop=False))
+
+            tpl_files = dict(_sample_files(shop=False))
+            tpl_files["data.js"] = tpl_files["data.js"].replace(
+                "firstData: {title: '测试H5塔'", "firstData: {name: 'template', title: '魔塔样板'"
+            )
+            _write_sample_tree(corpus / "ckcz123__mota-js" / "project", tpl_files)
+
+            gh_files = dict(_sample_files(shop=False))
+            gh_files["data.js"] = (
+                "var data_t = {\n"
+                "  main: {floorIds: ['F1'], levelChoose: [{title: '简单', name: 'Easy', action: []}, {title: '困难', name: 'Hard', action: []}]},\n"
+                "  firstData: {name: 'CustomSlug', title: '跨源上架塔', floorId: 'F1', hero: {loc: {x: 0, y: 0}, hp: 50, atk: 5, def: 2, money: 0}},\n"
+                "  values: {redGem: 2, redPotion: 10}\n"
+                "};"
+            )
+            _write_sample_tree(corpus / "Owner__RepoTower" / "project", gh_files)
+
+            oracle_path = root / "oracle.json"
+            save_oracle_file(build_oracle_skeleton(corpus, fallback_roots=()), oracle_path)
+
+            sync_res = sync_oracle_scores(
+                oracle_path,
+                sync_all=True,
+                delay=0.0,
+                corpus_root=corpus,
+                fallback_roots=(),
+                opener=mock_opener,
+            )
+            self.assertEqual(sorted(sync_res["synced"]), ["Owner__RepoTower", "h5mota_24"])
+            self.assertEqual(sync_res["unlisted"], ["ckcz123__mota-js"])
+
+            oracle_data = load_oracle_file(oracle_path)
+            evals = evaluate_against_oracle(
+                [
+                    {"rel_path": "h5mota_24", "tier": "S1_classic_static", "trial": {"status": "verified", "exit_hp": 14180}},
+                    {"rel_path": "Owner__RepoTower", "tier": "S0_pure_static", "trial": {"status": "verified", "difficulty": "Hard", "exit_hp": 1888}},
+                    {"rel_path": "ckcz123__mota-js", "tier": "S2_gimmick_or_unsupported"},
+                ],
+                oracle_data,
+                corpus_root=corpus,
+                fallback_roots=(),
+            )
+            self.assertEqual(evals[0]["oracle_status"], "SUBOPTIMAL_GAP")
+            self.assertEqual((evals[0]["top1_score"], evals[0]["ending"]), (361827, "21层结局（生命）"))
+            self.assertEqual(evals[1]["oracle_status"], "OPTIMAL_MATCH")
+            self.assertEqual((evals[1]["top1_score"], evals[1]["ending"]), (1888, "真结局"))
+            self.assertEqual(evals[2]["oracle_status"], "pending_score")
+
+            # 3. One-command fetch --with-scores ingests both text scripts and leaderboard top1_score.
+            fetch_res = fetch_h5_for_oracle(
+                "newfetch",
+                dest_root=corpus,
+                delay=0.0,
+                opener=mock_opener,
+                with_scores=True,
+                oracle_path=oracle_path,
+            )
+            self.assertEqual(fetch_res["stage"], "full")
+            self.assertEqual(fetch_res["score_sync"]["synced"], ["h5mota_newfetch"])
+            updated_oracle = load_oracle_file(oracle_path)
+            nf_eval = evaluate_against_oracle(
+                [{"rel_path": "h5mota_newfetch", "tier": "S0_pure_static", "trial": {"status": "verified", "exit_hp": 46}}],
+                updated_oracle,
+                corpus_root=corpus,
+                fallback_roots=(),
+            )[0]
+            self.assertEqual(nf_eval["oracle_status"], "OPTIMAL_MATCH")
 
     def test_checked_in_oracle_skeleton_schema_and_hashes(self):
         self.assertTrue(DEFAULT_H5_ORACLE.is_file(), "datasets/h5_leaderboard_oracle.json missing")

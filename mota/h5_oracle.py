@@ -13,6 +13,8 @@ from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
+from time import sleep
+from urllib.parse import urlencode, urlsplit, urlunsplit
 import zipfile
 
 from .adapters.h5mota import _actions, _array, _object, _parse_source, load_h5mota, screen_h5mota_project
@@ -21,6 +23,7 @@ from .h5_screen import (
     DEFAULT_H5_CORPUS,
     DEFAULT_LOCAL_H5_ROOT,
     _SKIP_DIRS,
+    _default_opener,
     _md_cell,
     _primary_blocker,
     _resolve_direct_project_dir,
@@ -88,6 +91,18 @@ _ENDING_PATTERNS = (
     re.compile(r"(?:结局|ending)\s*[:：=]\s*([^\s|,，;；\])\t]+)", re.IGNORECASE),
 )
 _HEADER_KEYWORDS = frozenset({"排名", "昵称", "玩家", "分数", "得分", "提交时间", "难度", "结局", "rank", "player", "score"})
+_SSR_TOWER_JSON_RE = re.compile(
+    r'<script\s+data-ssr=["\']tower["\']\s+type=["\']application/json["\']>([\s\S]*?)</script>',
+    re.IGNORECASE,
+)
+_FROZEN_SCORE_SENTINEL = 1 << 62
+_NON_HP_BOARD_RE = re.compile(
+    r"(?:攻防和|最高攻击|最高防御|最低攻击|最低防御|最低攻防|HighAD|LowAD"
+    r"|[（(](?:等级|金币|经验|黄钥匙|蓝钥匙|红钥匙)[）)]"
+    r"|最高等级|最多金币|最多经验|购买次数|加点次数|存活怪物|持有道具"
+    r"|不穿墙通关|通关疯狂加血版)",
+    re.IGNORECASE,
+)
 
 
 def _validate_safe_token(value, label="identifier"):
@@ -434,6 +449,8 @@ def fetch_h5_for_oracle(
     offline=False,
     refresh=False,
     opener=None,
+    with_scores=False,
+    oracle_path=DEFAULT_H5_ORACLE,
 ):
     """Fetch text-only H5 scripts via `h5_screen` helpers and stamp local `manifest.json`."""
     ckey, tid = _normalize_corpus_and_tower_id(tower_id=tower_id)
@@ -466,15 +483,26 @@ def fetch_h5_for_oracle(
     except FileNotFoundError:
         res["project_sha256"] = None
         res["manifest_path"] = None
+
+    if with_scores and not offline:
+        sync_res = sync_oracle_scores(
+            oracle_path,
+            corpus_key=ckey,
+            delay=0.0,
+            corpus_root=dest_root,
+            opener=opener,
+        )
+        res["score_sync"] = sync_res
     return res
 
 
 def extract_h5_project_meta(project_dir, fallback_name="h5_project"):
-    """Extract Chinese `title`, `available_difficulties`, `default_difficulty`, and aliases from `data.js`."""
+    """Extract Chinese `title`, `h5_name`, `available_difficulties`, `default_difficulty`, and aliases."""
     pdir = _locate_project_dir_for_digest(project_dir)
     data_path = pdir / "data.js"
     meta = {
         "title": fallback_name,
+        "h5_name": None,
         "available_difficulties": [],
         "default_difficulty": "default",
         "difficulty_aliases": {},
@@ -487,6 +515,10 @@ def extract_h5_project_meta(project_dir, fallback_name="h5_project"):
     main = _object(data.get("main", {}), "data.js main")
     if first.get("title"):
         meta["title"] = str(first["title"]).strip()
+    if first.get("name"):
+        raw_h5_name = str(first["name"]).strip()
+        if raw_h5_name and "/" not in raw_h5_name and "\\" not in raw_h5_name and ".." not in raw_h5_name:
+            meta["h5_name"] = raw_h5_name
 
     common = {}
     events_path = pdir / "events.js"
@@ -920,6 +952,323 @@ def parse_board_file_into_oracle(
     return parsed_rows, updated_entry
 
 
+def _classify_board_metric_and_note(ending_name, top1_score):
+    if ending_name and _NON_HP_BOARD_RE.search(ending_name):
+        return "non_hp", "auto-sync (non-HP leaderboard category)"
+    if top1_score is not None and int(top1_score) >= 10**14:
+        return "non_hp", "auto-sync (composite constraint-encoded score)"
+    return "exit_hp", "auto-sync (official H5 leaderboard)"
+
+
+def _split_group_and_ending(grp_label, raw_ending_name, entry=None):
+    ending_clean = str(raw_ending_name or "").strip()
+    label_clean = str(grp_label or "").strip()
+    if label_clean:
+        return _canonical_difficulty(label_clean, entry), (ending_clean or "default")
+
+    avail = list((entry or {}).get("available_difficulties") or ())
+    alias_map = {}
+    if entry and isinstance(entry.get("difficulty_aliases"), dict):
+        for k, v in entry["difficulty_aliases"].items():
+            alias_map[str(k).strip().lower()] = v
+    for d in avail:
+        alias_map[d.lower()] = d
+    if not alias_map:
+        for k, v in _BUILTIN_DIFF_ALIASES.items():
+            if k not in ("default", "默认", "默认难度", "无"):
+                alias_map[k.lower()] = v
+
+    if ending_clean and alias_map:
+        tokens = sorted(alias_map.items(), key=lambda kv: -len(kv[0]))
+        for tok, canon in tokens:
+            pat = re.compile(
+                rf"^\s*(?:[\[\(【（]\s*{re.escape(tok)}\s*[\]\)】）]\s*[-—:：/]*\s*"
+                rf"|{re.escape(tok)}\s*[-—:：/]+\s*)(.+)$",
+                re.IGNORECASE,
+            )
+            m = pat.match(ending_clean)
+            if m:
+                if not avail or canon in avail:
+                    rem = m.group(1).strip() or "default"
+                    return _canonical_difficulty(canon, entry), rem
+
+    fallback = _canonical_difficulty((entry or {}).get("default_difficulty") or "default", entry)
+    return fallback, (ending_clean or "default")
+
+
+def parse_h5_ssr_tower_payload(payload, *, entry=None):
+    """Extract ranked `(difficulty, ending, metric, top1_score)` records from H5 SSR tower JSON."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("tower"), dict) or not payload["tower"]:
+        return None
+    tower_info = payload["tower"]
+    raw_groups = payload.get("record")
+    if not isinstance(raw_groups, list):
+        raw_groups = []
+
+    best_by_key = {}
+    for grp in raw_groups:
+        if not isinstance(grp, dict):
+            continue
+        grp_label = grp.get("label") or ""
+        endings = grp.get("endings")
+        if not isinstance(endings, list):
+            continue
+        for end_obj in endings:
+            if not isinstance(end_obj, dict):
+                continue
+            raw_end_name = str(end_obj.get("name") or "").strip()
+            norank = str(end_obj.get("norank") or "0").strip().lower()
+            if norank not in ("0", "", "false") or "不计榜" in raw_end_name or "娱乐模式" in raw_end_name:
+                continue
+            subs = end_obj.get("submissions")
+            if not isinstance(subs, list) or not subs:
+                continue
+            valid_scores = []
+            frozen_board = False
+            for sub in subs:
+                if not isinstance(sub, dict):
+                    continue
+                sc = sub.get("score")
+                if isinstance(sc, bool) or not isinstance(sc, (int, float)):
+                    continue
+                sc_int = int(sc)
+                if sc_int >= _FROZEN_SCORE_SENTINEL:
+                    frozen_board = True
+                    break
+                valid_scores.append(sc_int)
+            if frozen_board or not valid_scores:
+                continue
+            top1 = max(valid_scores)
+            diff, ending_label = _split_group_and_ending(grp_label, raw_end_name, entry=entry)
+            metric, note = _classify_board_metric_and_note(raw_end_name, top1)
+            rk = (diff, ending_label)
+            prev = best_by_key.get(rk)
+            if prev is None or top1 > prev["top1_score"]:
+                best_by_key[rk] = {
+                    "difficulty": diff,
+                    "ending": ending_label,
+                    "metric": metric,
+                    "top1_score": top1,
+                    "note": note,
+                }
+
+    return {
+        "online_name": tower_info.get("name"),
+        "online_title": tower_info.get("title"),
+        "records": list(best_by_key.values()),
+    }
+
+
+def _build_h5_tower_page_url(slug):
+    clean_slug = _validate_safe_token(slug, "online tower slug")
+    parts = urlsplit(resolve_target_url(":".join(("h5mota", clean_slug))))
+    return urlunsplit((parts.scheme, parts.netloc, "/tower/", urlencode({"name": clean_slug}), ""))
+
+
+def fetch_h5_leaderboard_scores(tower_id, *, entry=None, timeout=15, opener=None):
+    """Fetch and parse official H5mota leaderboard Top-1 scores for `tower_id`."""
+    raw_id = _validate_safe_token(tower_id, "tower_id")
+    slug = raw_id.removeprefix("h5mota_") if raw_id.startswith("h5mota_") else raw_id
+    page_url = _build_h5_tower_page_url(slug)
+    fetch_fn = opener or _default_opener
+    status, raw = fetch_fn(page_url, timeout)
+    if status == 404:
+        return {"tower_id": slug, "status": "unlisted", "online_title": None, "records": []}
+    if status != 200:
+        raise OSError(f"HTTP {status} while querying leaderboard for {slug!r}")
+
+    html = raw.decode("utf-8", errors="replace")
+    m_ssr = _SSR_TOWER_JSON_RE.search(html)
+    if not m_ssr:
+        return {"tower_id": slug, "status": "unlisted", "online_title": None, "records": []}
+    try:
+        payload = json.loads(m_ssr.group(1))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Malformed SSR leaderboard JSON for {slug!r}: {exc}") from exc
+
+    parsed = parse_h5_ssr_tower_payload(payload, entry=entry)
+    if parsed is None:
+        return {"tower_id": slug, "status": "unlisted", "online_title": None, "records": []}
+    return {
+        "tower_id": slug,
+        "status": "ok",
+        "online_title": parsed["online_title"],
+        "records": parsed["records"],
+    }
+
+
+def _resolve_online_slug_candidates(ckey, tid, meta):
+    h5_name = (meta or {}).get("h5_name")
+    if h5_name == "template" and ckey == "ckcz123__mota-js":
+        return ("template",)
+    out = []
+    if h5_name:
+        out.append(h5_name)
+    if tid and tid not in out and "__" not in tid:
+        out.append(tid)
+    return tuple(out)
+
+
+def sync_oracle_scores(
+    oracle_path=DEFAULT_H5_ORACLE,
+    *,
+    tower_id=None,
+    corpus_key=None,
+    sync_all=False,
+    delay=0.6,
+    timeout=15,
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+    opener=None,
+    captured_at=None,
+):
+    """Automatically sync online H5mota Top-1 scores into `datasets/h5_leaderboard_oracle.json`."""
+    path = Path(oracle_path)
+    if path.is_file():
+        oracle_data = load_oracle_file(path)
+    elif sync_all and Path(corpus_root).is_dir():
+        oracle_data = build_oracle_skeleton(corpus_root, fallback_roots=fallback_roots)
+    else:
+        oracle_data = {"schema_version": ORACLE_SCHEMA_VERSION, "towers": []}
+
+    entry_map = _oracle_entry_map(oracle_data)
+    if sync_all:
+        if Path(corpus_root).is_dir():
+            for d in sorted(Path(corpus_root).iterdir()):
+                if d.is_dir() and not d.name.startswith(".") and d.name not in entry_map:
+                    _, dtid = _normalize_corpus_and_tower_id(corpus_key=d.name)
+                    entry_map[d.name] = {
+                        "corpus_key": d.name,
+                        "tower_id": dtid,
+                        "title": d.name,
+                        "split": "calibration",
+                        "project_sha256": None,
+                        "available_difficulties": [],
+                        "default_difficulty": "default",
+                        "difficulty_aliases": {},
+                        "records": [],
+                    }
+        target_keys = sorted(entry_map)
+    else:
+        ckey, tid = _normalize_corpus_and_tower_id(tower_id=tower_id, corpus_key=corpus_key)
+        if ckey not in entry_map:
+            entry_map[ckey] = {
+                "corpus_key": ckey,
+                "tower_id": tid,
+                "title": ckey,
+                "split": "calibration",
+                "project_sha256": None,
+                "available_difficulties": [],
+                "default_difficulty": "default",
+                "difficulty_aliases": {},
+                "records": [],
+            }
+        target_keys = [ckey]
+
+    stamp = captured_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    synced = []
+    unlisted = []
+    empty = []
+    total_records_updated = 0
+    did_request = False
+
+    for ckey in target_keys:
+        entry = dict(entry_map[ckey])
+        _, tid = _normalize_corpus_and_tower_id(corpus_key=ckey)
+        pdir = resolve_h5_project_dir(ckey, corpus_root=corpus_root, fallback_roots=fallback_roots)
+        meta = None
+        if pdir is not None:
+            entry["project_sha256"] = compute_h5_project_digest(pdir)
+            meta = extract_h5_project_meta(pdir, fallback_name=entry.get("title") or ckey)
+            if not entry.get("title") or entry["title"] == ckey:
+                entry["title"] = meta["title"]
+            if not entry.get("available_difficulties"):
+                entry["available_difficulties"] = meta["available_difficulties"]
+            entry["default_difficulty"] = meta["default_difficulty"]
+            entry["difficulty_aliases"] = {**meta["difficulty_aliases"], **(entry.get("difficulty_aliases") or {})}
+
+        slugs = _resolve_online_slug_candidates(ckey, entry.get("tower_id") or tid, meta)
+        if not slugs:
+            unlisted.append(ckey)
+            _upsert_oracle_tower_list(oracle_data, entry)
+            continue
+
+        fetch_res = None
+        for slug in slugs:
+            if did_request and delay and delay > 0:
+                sleep(delay)
+            fetch_res = fetch_h5_leaderboard_scores(slug, entry=entry, timeout=timeout, opener=opener)
+            did_request = True
+            if fetch_res["status"] == "ok":
+                break
+
+        if fetch_res is None or fetch_res["status"] == "unlisted":
+            unlisted.append(ckey)
+            _upsert_oracle_tower_list(oracle_data, entry)
+            continue
+
+        online_recs = fetch_res["records"]
+        if not online_recs:
+            empty.append(ckey)
+            _upsert_oracle_tower_list(oracle_data, entry)
+            continue
+
+        diffs_with_online = {r["difficulty"] for r in online_recs}
+        kept_records = [
+            dict(r)
+            for r in (entry.get("records") or ())
+            if not str(r.get("note") or "").startswith("auto-sync")
+            and not (
+                r.get("top1_score") is None
+                and (str(r.get("ending") or "default").strip() or "default") == "default"
+                and _canonical_difficulty(r.get("difficulty"), entry) in diffs_with_online
+            )
+        ]
+        by_rk = {
+            (
+                _canonical_difficulty(r.get("difficulty"), entry),
+                str(r.get("ending") or "default").strip() or "default",
+            ): r
+            for r in kept_records
+        }
+        for orec in online_recs:
+            rk = (orec["difficulty"], orec["ending"])
+            if rk in by_rk:
+                by_rk[rk].update(
+                    difficulty=orec["difficulty"],
+                    ending=orec["ending"],
+                    metric=orec["metric"],
+                    top1_score=orec["top1_score"],
+                    captured_at=stamp,
+                    note=orec["note"],
+                )
+            else:
+                new_r = {
+                    "difficulty": orec["difficulty"],
+                    "ending": orec["ending"],
+                    "metric": orec["metric"],
+                    "top1_score": orec["top1_score"],
+                    "captured_at": stamp,
+                    "note": orec["note"],
+                }
+                kept_records.append(new_r)
+                by_rk[rk] = new_r
+            total_records_updated += 1
+
+        entry["records"] = kept_records
+        _upsert_oracle_tower_list(oracle_data, entry)
+        synced.append(ckey)
+
+    save_oracle_file(oracle_data, path)
+    return {
+        "synced": synced,
+        "unlisted": unlisted,
+        "empty": empty,
+        "total_records_updated": total_records_updated,
+        "oracle_path": str(path),
+    }
+
+
 def _select_aligned_record(entry, trial):
     records = list(entry.get("records") or ())
     if not records:
@@ -1176,7 +1525,13 @@ def render_oracle_gap_report(screen_records, evaluations, oracle_data):
             sol_col = f"`{t_status}`"
 
         top1 = ev.get("top1_score")
-        top1_col = str(top1) if top1 is not None else "待录入"
+        ending_tag = ev.get("ending")
+        if top1 is None:
+            top1_col = "待录入"
+        elif ending_tag and ending_tag != "default":
+            top1_col = f"{top1}（{ending_tag}）"
+        else:
+            top1_col = str(top1)
         ostatus = ev["oracle_status"]
         if ostatus == "OPTIMAL_MATCH":
             gap_col = "100.0%（差 0）"
@@ -1305,6 +1660,18 @@ def main(argv=None):
     p_fet.add_argument("--max-floors", type=int, default=40, help="Pre-screen floor count cap")
     p_fet.add_argument("--offline", action="store_true", help="Inspect cached local files only")
     p_fet.add_argument("--refresh", action="store_true", help="Re-fetch files even when cached")
+    p_fet.add_argument("--with-scores", action="store_true", help="Also sync online H5 leaderboard top-1 scores")
+    p_fet.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Oracle JSON path when --with-scores is used")
+
+    p_syn = sub.add_parser("sync-scores", help="Automatically sync official H5mota leaderboard Top-1 scores")
+    p_syn_grp = p_syn.add_mutually_exclusive_group(required=True)
+    p_syn_grp.add_argument("--id", dest="tower_id", help="Single H5mota tower ID to sync")
+    p_syn_grp.add_argument("--corpus-key", help="Single corpus key to sync")
+    p_syn_grp.add_argument("--all", dest="sync_all", action="store_true", help="Sync all cataloged local H5 towers")
+    p_syn.add_argument("--delay", type=float, default=0.6, help="Polite delay in seconds between tower requests")
+    p_syn.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout per request in seconds")
+    p_syn.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Target oracle JSON path")
+    p_syn.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
 
     p_init = sub.add_parser("init-skeleton", help="Initialize or refresh datasets/h5_leaderboard_oracle.json")
     p_init.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
@@ -1360,9 +1727,27 @@ def main(argv=None):
             max_floors=args.max_floors,
             offline=args.offline,
             refresh=args.refresh,
+            with_scores=args.with_scores,
+            oracle_path=args.oracle,
         )
         sha_short = (res.get("project_sha256") or "-")[:12]
-        print(f"{res['name']}: stage={res['stage']} fetched={len(res['fetched_files'])} sha256={sha_short}")
+        sync_info = res.get("score_sync")
+        extra = f" scores_updated={sync_info['total_records_updated']}" if sync_info else ""
+        print(f"{res['name']}: stage={res['stage']} fetched={len(res['fetched_files'])} sha256={sha_short}{extra}")
+    elif args.cmd == "sync-scores":
+        res = sync_oracle_scores(
+            args.oracle,
+            tower_id=args.tower_id,
+            corpus_key=args.corpus_key,
+            sync_all=args.sync_all,
+            delay=args.delay,
+            timeout=args.timeout,
+            corpus_root=args.corpus,
+        )
+        print(
+            f"Synced {len(res['synced'])} tower(s) ({res['total_records_updated']} records), "
+            f"unlisted={res['unlisted']}, empty={res['empty']} -> {res['oracle_path']}"
+        )
     elif args.cmd == "init-skeleton":
         existing = load_oracle_file(args.oracle) if args.oracle.is_file() else None
         data = build_oracle_skeleton(args.corpus, existing_oracle=existing, default_split=args.split)

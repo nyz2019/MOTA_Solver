@@ -4,32 +4,32 @@
 
 - **物理隔离契约**：求解内核（`static_solver` / `s2_accel` / `ir` / `rust_core` / `mota_rs`）零读取榜首标尺；本报告全部对标指标均在求解与 `verify_records(require_economy=True)` 彻底完成后离线计算。
 - 标尺库收录塔数：**11**（当前筛查对齐条目：**11**，静态可建模塔：**7**）
-- 对标状态统计：`pending_score` **11**
+- 对标状态统计：`OPTIMAL_MATCH` **1**，`OVER_ORACLE_ALERT` **1**，`SUBOPTIMAL_GAP` **4**，`UNSOLVED_TARGET` **1**，`blocked_with_oracle` **3**，`pending_score` **1**
 
 ## 二、静态塔求解与榜首差距明细
 
 | 标识 | 标题 | 分级 | 对齐难度 | 求解状态 / 出塔 HP | 榜首标尺分 | 达成率 / 差距 | 对标判定 | 未通塔前沿诊断 |
 | :--- | :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |
-| `h5mota_24` | 24层魔塔 | `S1_classic_static` | `default` | `verified` / **14180**（最低 1，826 步） | 待录入 | — | `pending_score` | — |
-| `h5mota_wucengxiaota` | 5层小塔 | `S2_spatial_or_tool_static` | `Normal` | `no_solution_within_budget`（15s） | 待录入 | — | `pending_score` | near_req=233/440, near_hp=188 (ATK=38/DEF=31/MDEF=34, hatred=515) |
-| `h5mota_zhlxxttwo` | 转换练习小塔2 | `S0_pure_static` | `default` | `verified` / **10**（最低 4，176 步） | 待录入 | — | `pending_score` | — |
-| `h5mota_Hedgehogqinmin1` | 小刺猬亲民塔1 | `S0_pure_static` | `Blind` | `verified` / **119**（最低 100，110 步） | 待录入 | — | `pending_score` | — |
-| `h5mota_point_practice` | 加点练习小塔 | `S2_spatial_or_tool_static` | `Easy` | `verified` / **35000000065**（最低 2，178 步） | 待录入 | — | `pending_score` | — |
-| `h5mota_zhlx10` | 转换练习小塔10 | `S1_classic_static` | `default` | `verified` / **6116**（最低 35，438 步） | 待录入 | — | `pending_score` | — |
-| `h5mota_jdst` | 简单水塔 | `S2_spatial_or_tool_static` | `Easy` | `verified` / **1211**（最低 24，99 步） | 待录入 | — | `pending_score` | — |
+| `h5mota_24` | 24层魔塔 | `S1_classic_static` | `default` | `verified` / **14180**（最低 1，826 步） | 361827（21层结局（生命）） | 3.9%（差 347647） | `SUBOPTIMAL_GAP` | — |
+| `h5mota_wucengxiaota` | 5层小塔 | `S2_spatial_or_tool_static` | `Normal` | `no_solution_within_budget`（15s） | 13021（太强了！） | — | `UNSOLVED_TARGET` | near_req=215/440, near_hp=1 (ATK=36/DEF=33/MDEF=36, hatred=465) |
+| `h5mota_zhlxxttwo` | 转换练习小塔2 | `S0_pure_static` | `default` | `verified` / **10**（最低 4，176 步） | 10（完成练习） | 100.0%（差 0） | `OPTIMAL_MATCH` | — |
+| `h5mota_Hedgehogqinmin1` | 小刺猬亲民塔1 | `S0_pure_static` | `Blind` | `verified` / **119**（最低 100，110 步） | 157（YouWin!） | 75.8%（差 38） | `SUBOPTIMAL_GAP` | — |
+| `h5mota_point_practice` | 加点练习小塔 | `S2_spatial_or_tool_static` | `Easy` | `verified` / **35000000065**（最低 2，178 步） | 99000000001 | 35.4%（差 63999999936） | `SUBOPTIMAL_GAP` | — |
+| `h5mota_zhlx10` | 转换练习小塔10 | `S1_classic_static` | `default` | `verified` / **6116**（最低 35，438 步） | 901 | **超出 +5215** | `OVER_ORACLE_ALERT` | — |
+| `h5mota_jdst` | 简单水塔 | `S2_spatial_or_tool_static` | `Easy` | `verified` / **1257**（最低 24，99 步） | 3719（击败boss） | 33.8%（差 2462） | `SUBOPTIMAL_GAP` | — |
 
 ## 三、标尺库指纹与录入台账（全量）
 
 | 标识 | 标题 | 划分 (`split`) | 脚本指纹 (`project_sha256` 前12位) | 可用难度 | 已录入标尺条数 |
 | :--- | :--- | :--- | :--- | :--- | ---: |
-| `FishieJ__OneStepToHell` | 一夜登天！ | `calibration` | `d364bd391609` | Blind, Easy, Hard | 0/3 |
+| `FishieJ__OneStepToHell` | 一夜登天！ | `calibration` | `d364bd391609` | Blind, Easy, Hard | 13/13 |
 | `ckcz123__mota-js` | 魔塔样板 | `calibration` | `847aa524111c` | Easy, Normal, Hard | 0/3 |
-| `h5mota_24` | 24层魔塔 | `calibration` | `9f35b434611c` | default | 0/1 |
-| `h5mota_51` | 50层魔塔 | `calibration` | `18095abbea71` | default | 0/1 |
-| `h5mota_5cengxiaota9` | 5层小塔9 | `calibration` | `4221d80395bc` | Looming, Haunting | 0/2 |
-| `h5mota_Hedgehogqinmin1` | 小刺猬亲民塔1 | `calibration` | `ad0b25556d24` | Blind, Easy, Normal | 0/3 |
-| `h5mota_jdst` | 简单水塔 | `calibration` | `218633e41c7a` | Easy, Normal | 0/2 |
-| `h5mota_point_practice` | 加点练习小塔 | `calibration` | `082619c25e4d` | Easy | 0/1 |
-| `h5mota_wucengxiaota` | 5层小塔 | `calibration` | `dfb1f29da166` | Easy, Normal, Hard, Hell | 0/4 |
-| `h5mota_zhlx10` | 转换练习小塔10 | `calibration` | `2b8d020af4c2` | default | 0/1 |
-| `h5mota_zhlxxttwo` | 转换练习小塔2 | `calibration` | `29f491d3f554` | default | 0/1 |
+| `h5mota_24` | 24层魔塔 | `calibration` | `9f35b434611c` | default | 31/31 |
+| `h5mota_51` | 50层魔塔 | `calibration` | `18095abbea71` | default | 69/69 |
+| `h5mota_5cengxiaota9` | 5层小塔9 | `calibration` | `4221d80395bc` | Looming, Haunting | 2/2 |
+| `h5mota_Hedgehogqinmin1` | 小刺猬亲民塔1 | `calibration` | `ad0b25556d24` | Blind, Easy, Normal | 3/3 |
+| `h5mota_jdst` | 简单水塔 | `calibration` | `218633e41c7a` | Easy, Normal | 2/2 |
+| `h5mota_point_practice` | 加点练习小塔 | `calibration` | `082619c25e4d` | Easy | 1/1 |
+| `h5mota_wucengxiaota` | 5层小塔 | `calibration` | `dfb1f29da166` | Easy, Normal, Hard, Hell | 1/4 |
+| `h5mota_zhlx10` | 转换练习小塔10 | `calibration` | `2b8d020af4c2` | default | 1/1 |
+| `h5mota_zhlxxttwo` | 转换练习小塔2 | `calibration` | `29f491d3f554` | default | 1/1 |
