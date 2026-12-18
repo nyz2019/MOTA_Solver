@@ -1012,30 +1012,55 @@ class H5motaAdapterTests(unittest.TestCase):
         fin, _, _ = tower.verify_records(list(tower.replay(sol)))
         self.assertEqual(fin.hp, 10)
 
-    def test_classic_instant_equips_and_equipbox_rejection(self):
+    def test_classic_items_vs_equips_slot_semantics(self):
+        # 1) cls='items' ignores residual `equip` field and applies `itemEffect` additively.
         self.edit("data.js", "values: {redGem: 1, redPotion: 4,},",
                   "values: {redGem: 1, redPotion: 4,},\n  flags: {equipboxButton: false},")
         self.edit("items.js", "redGem: {cls: 'items', name: '红宝石',\n"
                   "                     itemEffect: 'core.status.hero.atk += core.values.redGem * core.status.thisMap.ratio'},",
-                  "sword1: {cls: 'equips', name: '铁剑', equip: {type: 0}, "
+                  "sword1: {cls: 'items', name: '铁剑', equip: {type: 0, value: {atk: 1}},\n"
                   "itemEffect: 'core.status.hero.atk += 2; core.status.hero.def += 1'},\n"
-                  "shield1: {cls: 'equips', name: '铁盾', equip: {type: 1}, "
-                  "itemEffect: 'core.status.hero.def += 2; core.status.hero.mdef += 1'},\n"
+                  "sword2: {cls: 'items', name: '银剑', equip: {type: 0, value: {atk: 3}},\n"
+                  "itemEffect: 'core.status.hero.atk += 3'},\n"
                   "redGem: {cls: 'items', name: '红宝石',\n"
                   "                     itemEffect: 'core.status.hero.atk += core.values.redGem * core.status.thisMap.ratio'},")
         self.edit("maps.js", "31: {cls: 'items', id: 'redGem'},",
-                  "31: {cls: 'items', id: 'sword1'},\n32: {cls: 'items', id: 'shield1'},")
+                  "31: {cls: 'items', id: 'sword1'},\n32: {cls: 'items', id: 'sword2'},")
         self.edit("floors/F1.js", "map: [[0,21,81,31,27,201,87], [1,1,1,1,1,101,1]],",
                   "map: [[0,21,81,31,32,201,87], [1,1,1,1,1,101,1]],")
         tower = load_h5mota(self.root)
-        self.assertGreater(len(tower.events), 2)
+        self.assertFalse(tower.uses_equip_state)
         sol, _ = solve_tower(tower, seconds=2, width=80)
         self.assertIsNotNone(sol)
         fin, _, _ = tower.verify_records(list(tower.replay(sol)), require_economy=True)
-        self.assertEqual((fin.attack, fin.defense), (9, 5))
+        # Base atk=7, def=2 + sword1(+2,+1) + sword2(+3) => (12, 3)
+        self.assertEqual((fin.attack, fin.defense), (12, 3))
 
-        self.edit("data.js", "flags: {equipboxButton: false},", "flags: {equipboxButton: true},")
-        self.assert_unsupported("equippable item")
+        # 2) cls='equips' NEVER executes itemEffect even when equipboxButton=false;
+        #    it uses single-slot replacement via equip.value.
+        self.edit("items.js",
+                  "sword1: {cls: 'items', name: '铁剑', equip: {type: 0, value: {atk: 1}},\n"
+                  "itemEffect: 'core.status.hero.atk += 2; core.status.hero.def += 1'},\n"
+                  "sword2: {cls: 'items', name: '银剑', equip: {type: 0, value: {atk: 3}},\n"
+                  "itemEffect: 'core.status.hero.atk += 3'},",
+                  "sword1: {cls: 'equips', name: '铁剑', equip: {type: 0, value: {atk: 2}, percentage: {}},\n"
+                  "itemEffect: 'core.status.hero.atk += 50'},\n"
+                  "sword2: {cls: 'equips', name: '银剑', equip: {type: 0, value: {atk: 3, def: 1}, percentage: {}},\n"
+                  "itemEffect: 'core.status.hero.atk += 99'},")
+        for btn_val in ("false", "true"):
+            self.edit("data.js", "flags: {equipboxButton: false}," if btn_val == "true" else "flags: {equipboxButton: false},",
+                      f"flags: {{equipboxButton: {btn_val}}},")
+            tower_eq = load_h5mota(self.root)
+            self.assertTrue(tower_eq.uses_equip_state)
+            sol_eq, _ = solve_tower(tower_eq, seconds=2, width=80)
+            self.assertIsNotNone(sol_eq)
+            fin_eq, _, _ = tower_eq.verify_records(list(tower_eq.replay(sol_eq)), require_economy=True)
+            # Slot 0 replaces sword1(+2 atk) with sword2(+3 atk, +1 def) => base(7,2) + (3,1) = (10,3), NOT +50/+99
+            self.assertEqual((fin_eq.attack, fin_eq.defense), (10, 3))
+
+        # 3) Percentage equips are Fail-Closed rejected.
+        self.edit("items.js", "percentage: {}", "percentage: {atk: 10}")
+        self.assert_unsupported("percentage equip")
 
     def test_conditional_steel_key_and_steel_door(self):
         # Baseline 4-key tower stays 4-tuple.
@@ -2627,6 +2652,36 @@ class H5motaAdapterTests(unittest.TestCase):
         ]
         with self.assertRaises(ValueError):
             plain_tower.verify_records(forged_plain, require_economy=True)
+
+    def test_h5mota_51_plugins_and_functions_pass_full_screening_fail_closed(self):
+        root51 = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "51"
+        if not root51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        audit = screen_h5mota_project(root51)
+        self.assertIsNone(audit["parse_error"])
+        self.assertIsNone(audit["custom_combat_formula"])
+        self.assertEqual(audit["total_maps"], 51)
+        self.assertGreaterEqual(audit["playable_maps"], 1)
+        self.assertIn("MT1.js firstArrive", audit["nonstandard_gimmick"] or "")
+        # Verify all 9 spatial tools of classic 50F extract without ID hardcoding.
+        from mota.adapters.h5mota import _Project
+        from mota.h5_spatial_tools import extract_spatial_tool_spec
+        proj = _Project(root51)
+        data = proj.read("data")
+        items = proj.read("items")
+        extracted = {
+            iid: extract_spatial_tool_spec(iid, item, flags=data.get("flags", {}), values=data.get("values", {}))
+            for iid, item in items.items()
+            if isinstance(item, dict)
+        }
+        for req_id in ("snow", "pickaxe", "icePickaxe", "bomb", "centerFly", "upFly", "downFly", "earthquake", "centerFly3"):
+            self.assertIsNotNone(extracted.get(req_id), f"missing spatial spec for {req_id}")
+        # Verify combat-formula plugin override remains strictly Fail-Closed.
+        root_hell = Path(__file__).resolve().parents[1] / "魔塔大集合" / "h5mota" / "OneStepToHell" / "如沐东风一夜登天"
+        if root_hell.is_dir():
+            hell_audit = screen_h5mota_project(root_hell)
+            self.assertIn("getDamage", hell_audit["custom_combat_formula"] or "")
+
 
 
 

@@ -46,11 +46,24 @@ def _node_better(tower, analysis, cand_state, ref_state) -> bool:
     return False
 
 
+def _reach_costs(tower, done, start):
+    if hasattr(tower, "reach_with_costs"):
+        return tower.reach_with_costs(done, start)
+    contacts, parents = tower.reach(done, start)
+    return contacts, parents, {c: 0 for c in parents}
+
+
+def _resolve_ev(tower, st, ev_idx, origin, wloss=0, c_idx=None, arr_sn=None):
+    if wloss or c_idx is not None or arr_sn is not None:
+        return tower.resolve(st, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn)
+    return tower.resolve(st, ev_idx, origin)
+
+
 def _try_lazy_wand_resolve(tower, cur_node, ev_idx, origin, wloss, c_idx, arr_sn, Node, battle_loss_fn):
     """Resolve an event, inserting minimum required wand heals on death if available."""
     st = cur_node.state
     nxt = (
-        tower.resolve(st, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn)
+        _resolve_ev(tower, st, ev_idx, origin, wloss, c_idx, arr_sn)
         if st.hp > wloss
         else None
     )
@@ -61,7 +74,7 @@ def _try_lazy_wand_resolve(tower, cur_node, ev_idx, origin, wloss, c_idx, arr_sn
         return cur_node, None
     e_obj = tower.events[ev_idx]
     if e_obj.kind == "monster":
-        m_val = tower.effective_enemy(ev_idx, st.done) if tower.enemy_mutations else e_obj.value
+        m_val = tower.effective_enemy(ev_idx, st.done) if getattr(tower, "enemy_mutations", None) else e_obj.value
         loss = battle_loss_fn(
             tower, m_val, st.attack, st.defense, st.ward,
             max(st.hp - wloss, 1), getattr(st, "hatred", 0),
@@ -83,7 +96,7 @@ def _try_lazy_wand_resolve(tower, cur_node, ev_idx, origin, wloss, c_idx, arr_sn
         if it2 is None:
             return cur_node, None
         origin, wloss, arr_sn = it2
-    nxt2 = tower.resolve(ws, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn)
+    nxt2 = _resolve_ev(tower, ws, ev_idx, origin, wloss, c_idx, arr_sn)
     return w_node, nxt2
 
 
@@ -170,7 +183,7 @@ def exact_window_reorder(
                 contacts, dist = None, None
             else:
                 dyn_sc = None
-                contacts, _, dist = tower.reach_with_costs(st.done, st.at)
+                contacts, _, dist = _reach_costs(tower, st.done, st.at)
 
             # Iterate only over reachable events inside rem_mask
             avail = dyn_sc.items() if uses_dyn_walk else contacts.items()
@@ -206,8 +219,10 @@ def exact_window_reorder(
                             next_layer[k] = Node(nxt, p_node, ev_idx)
 
                 # Option 2: bomb monster if hero holds a bomb and monster is bombable
+                b_spec = getattr(tower, "bomb_spec", None)
                 if (
                     getattr(st, "bombs", 0) > 0
+                    and (b_spec is None or b_spec.scope != "ADJ_4")
                     and events[ev_idx].kind == "monster"
                     and (bombable_mask & (1 << ev_idx))
                     and st.hp > wloss
@@ -251,7 +266,7 @@ def _build_window_pairs(chain, tower, analysis, win_size: int, stride: int):
             or (isinstance(chain[k].event, int) and tower.events[chain[k].event].kind == "door")
             or (
                 isinstance(chain[k].event, tuple)
-                and chain[k].event[0] in ("bomb", "battle_choice", "use_wand", "use_tool")
+                and chain[k].event[0] in ("bomb", "bomb_adj4", "break", "fly", "battle_choice", "use_wand", "use_tool")
             )
         )
     ]
@@ -426,10 +441,10 @@ def battle_choice_polish(tower, analysis, route_node, deadline: float):
         ev = chain[k].event
         if isinstance(ev, tuple) and ev[0] == "use_wand":
             continue
-        if isinstance(ev, tuple) and ev[0] in ("use_tool", "shop"):
+        if isinstance(ev, tuple) and ev[0] in ("use_tool", "shop", "bomb_adj4", "break", "fly"):
             return route_node
         prev = chain[k - 1].state
-        contacts, _, dist = tower.reach_with_costs(prev.done, prev.at)
+        contacts, _, dist = _reach_costs(tower, prev.done, prev.at)
         ev_idx = ev[1] if isinstance(ev, tuple) else ev
         item = contacts.get(ev_idx)
         if item is None:
@@ -456,11 +471,11 @@ def battle_choice_polish(tower, analysis, route_node, deadline: float):
                     _, ev_idx, c_idx = ev
                 else:
                     ev_idx, c_idx = ev, None
-                nxt = tower.resolve(st, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx) if st.hp > wloss else None
+                nxt = _resolve_ev(tower, st, ev_idx, origin, wloss, c_idx) if st.hp > wloss else None
                 if nxt is None and wand_heal > 0 and getattr(st, "wands", 0) > 0:
                     e_obj = tower.events[ev_idx]
                     if e_obj.kind == "monster":
-                        m_val = tower.effective_enemy(ev_idx, st.done) if tower.enemy_mutations else e_obj.value
+                        m_val = tower.effective_enemy(ev_idx, st.done) if getattr(tower, "enemy_mutations", None) else e_obj.value
                         loss = _tower_battle_loss(
                             tower, m_val, st.attack, st.defense, st.ward,
                             max(st.hp - wloss, 1), getattr(st, "hatred", 0),
@@ -474,7 +489,7 @@ def battle_choice_polish(tower, analysis, route_node, deadline: float):
                             st = tower.resolve_wand(st, kk)
                             if st is None:
                                 return None
-                            nxt = tower.resolve(st, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx)
+                            nxt = _resolve_ev(tower, st, ev_idx, origin, wloss, c_idx)
             if nxt is None:
                 return None
             st = nxt
@@ -561,7 +576,8 @@ def _direct_bomb_swap_polish(tower, analysis, route_node, deadline: float):
         return route_node
     best = route_node
     bombable_mask = getattr(tower, "bombable_mask", 0)
-    if not bombable_mask:
+    b_spec = getattr(tower, "bomb_spec", None)
+    if not bombable_mask or (b_spec is not None and b_spec.scope == "ADJ_4"):
         return best
 
     while perf_counter() < deadline:
@@ -604,7 +620,7 @@ def _direct_bomb_swap_polish(tower, analysis, route_node, deadline: float):
                             break
                         cur = Node(nxt, cur, ev)
                         continue
-                    contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+                    contacts, _, dist = _reach_costs(tower, cur.state.done, cur.state.at)
                     if s_idx == bp:
                         item = contacts.get(old_ev)
                         if item is None:
@@ -868,7 +884,7 @@ def _replay_shop_events(tower, analysis, start_node, events_seq, deadline=None):
                 if key == cached_key and cached_contacts is not None:
                     contacts, dist = cached_contacts, cached_dist
                 else:
-                    contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+                    contacts, _, dist = _reach_costs(tower, cur.state.done, cur.state.at)
                 item = contacts.get(ev)
                 if item is None:
                     return None

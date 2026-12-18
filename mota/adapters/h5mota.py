@@ -6,6 +6,14 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 
+from ..h5_spatial_tools import (
+    BombSpec,
+    BreakSpec,
+    FlySpec,
+    PickupGrantSpec,
+    extract_spatial_tool_spec,
+    select_tactical_break_targets,
+)
 from ..ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR, UnsupportedTowerError
 
 
@@ -58,6 +66,8 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
     # v2.6.6-release (verified identical specials 1-11 & 20 combat/event semantics).
     "a40fa2678d7f4799a722a797b12f3fc3c666cea49aef118b6929dee89bcfed2c",
+    # h5mota 51F classic (verified identical combat/event semantics; UI/sound/flyTo wrappers).
+    "1b50f43b86b19d8ea0a94faf9093d1e32a44d774091342d9ae865f8c3e0f0519",
 })
 _V28_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
@@ -140,8 +150,9 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
         (4383, "a97d9ae8c36ee2d81e30aa7d8611fbb8c9fa70a784e6ad6922f5df6291a38f54"),
     ),
     "drawHero": ((1516, "f75642fd70fe5c2009bd504e713207eea95c10940adeef93a3e98c2b256ad7fd"),),
-    # h5mota.com/games/51/project/plugins.js: only the viewport-size entry.
+    # h5mota.com/games/51/project/plugins.js: audited UI/FX/statusBar & 11x11 viewport entries.
     "resizeTo11": ((691, "162f7be7fcbcc51d3e552d9b5357b175e479696e117e40fb9b5595ba93b038f2"),),
+    "statusBar": ((204052, "68e9c207382b94ebeb021bf0fc3bf9a31b42a99ecbf8a49c9eff25297784e5e8"),),
     # Audited pure UI/FX/UX convenience plugins (non-combat, deterministic).
     "函数覆写": ((37036, "32cf0ccf938fbb7263d323568463081e5ce4663ade7c514026e0a463317f79e2"),),
     "animate": ((23513, "5414e151625663cd39bdd16797aa29e0f8a6d4c9a544fbc8e3c8513bdb641730"),),
@@ -1369,6 +1380,14 @@ class _Project:
         self.tool_slot_by_id = {}
         self.init_tools = {}
         self.tool_items_count = 0
+        self.spatial_tool_defs = []
+        self.spatial_tool_slot_by_id = {}
+        self.init_spatial_tools = {}
+        self.spatial_tool_items_count = 0
+        self.bomb_spec = None
+        self.breakable_tiles = {"canBreak": set(), "ice": set(), "lava": set()}
+        self.fly_blocked_cells = set()
+        self.airwall_cells = set()
         self.pincer_enemies = []
         self.pincer_cells = {}
         self.snipe_enemies = []
@@ -1386,6 +1405,7 @@ class _Project:
         self.level_choices = []
         self.functions_sha256 = None
         self.special22_field = "damage"
+        self.equip_names = ()
 
     def scan(self, *, keep_post_win=False):
         self.keep_post_win = bool(keep_post_win)
@@ -1407,6 +1427,24 @@ class _Project:
         data = self.read("data")
         main = _object(data.get("main", {}), "data.js main")
         first = _object(data.get("firstData"), "data.js firstData")
+        raw_styles = main.get("styles") if isinstance(main.get("styles"), dict) else {}
+        raw_gattr = (
+            data.get("globalAttribute")
+            if isinstance(data.get("globalAttribute"), dict)
+            else main.get("globalAttribute")
+            if isinstance(main.get("globalAttribute"), dict)
+            else first.get("globalAttribute")
+            if isinstance(first.get("globalAttribute"), dict)
+            else raw_styles
+        )
+        raw_eq_names = (
+            main.get("equipName")
+            if isinstance(main.get("equipName"), list)
+            else raw_gattr.get("equipName")
+            if isinstance(raw_gattr, dict)
+            else None
+        )
+        self.equip_names = tuple(raw_eq_names) if isinstance(raw_eq_names, list) else ()
         self.first = first
         self.hero = _object(first.get("hero"), "data.js hero")
         self.flags = _object(data.get("flags", {}), "data.js flags")
@@ -1499,6 +1537,8 @@ class _Project:
         self.initial = self._initial_state()
         self._finalize_invincibles()
         self._finalize_s2_mechanics()
+        self._finalize_spatial_tools()
+        self._validate_equip_monotonicity()
         if self.ui_flags_set & self.flags_read:
             _reject("dynamic_event", "firstArrive", "UI flag referenced by gameplay condition")
         if self.has_fly and (
@@ -1812,6 +1852,14 @@ class _Project:
             if t_slot is not None:
                 self.init_tools[t_slot] = self.init_tools.get(t_slot, 0) + inv_count
                 continue
+            sp_res = self._register_spatial_tool("data.js hero.items", inv_name)
+            if sp_res is not None:
+                if sp_res[0] == "bomb":
+                    self.init_bombs += sp_res[1] * inv_count
+                else:
+                    _, s_idx, s_qty = sp_res
+                    self.init_spatial_tools[s_idx] = self.init_spatial_tools.get(s_idx, 0) + s_qty * inv_count
+                continue
             _reject("unsupported_item", "data.js hero.items", inv_name)
         if inventory.get("fly", 0) > 0:
             self._validate_fly_item("data.js hero.items")
@@ -1857,6 +1905,16 @@ class _Project:
             if stats["hp"] < 1:
                 _reject("unsupported_value", "data.js main.levelChoose", "hero hp must be >= 1")
         active_keys = _ALL_KEYS if self.uses_steel_key else _KEYS
+        total_tools = len(self.tool_defs) + len(self.spatial_tool_defs)
+        init_tool_vec = ()
+        if total_tools:
+            offset = len(self.tool_defs)
+            init_tool_vec = tuple(
+                self.init_tools.get(i, 0)
+                if i < offset
+                else self.init_spatial_tools.get(i - offset, 0)
+                for i in range(total_tools)
+            )
         return IRState(
             at=at, hp=stats["hp"],
             attack=stats["atk"], defense=stats["def"],
@@ -1867,7 +1925,7 @@ class _Project:
                               for name in self.counters),
             bombs=self.init_bombs,
             wands=self.init_wands,
-            tools=tuple(self.init_tools.get(i, 0) for i in range(len(self.tool_defs))) if self.tool_defs else (),
+            tools=init_tool_vec,
         )
 
     def _effect(self, raw, where, allowed=()):
@@ -1952,31 +2010,95 @@ class _Project:
         ):
             _reject("unsupported_item", where, f"custom effect on {item_id!r}")
 
-    def _validate_bomb_item(self, where):
-        item = _object(self.items.get("bomb"), f"{where} item bomb")
+    def _validate_bomb_item(self, where, tile_id="bomb"):
+        item = _object(self.items.get(tile_id), f"{where} item {tile_id}")
         _executables(item, where)
         if item.get("cls") != "tools" or any(
             item.get(k) for k in ("itemEffect", "useItemEvent", "equip")
         ):
-            _reject("unsupported_item", where, "custom effect on 'bomb'")
-        if self.flags.get("bombFourDirections"):
-            _reject("unsupported_item", where, "four-direction bomb flag enabled")
+            _reject("unsupported_item", where, f"custom effect on {tile_id!r}")
         use_effect = item.get("useItemEffect")
-        if use_effect is not None:
-            if not isinstance(use_effect, str):
-                _reject("unsupported_item", where, "custom useItemEffect on 'bomb'")
-            norm = re.sub(r"\s+", "", _code(use_effect))
-            is_standard_v28_plus = (
-                "!enemy.notBomb" in norm
-                and "if(false){" in norm
-                and "bomb(core.nextX(),core.nextY())" in norm
-                and "core.removeBlock(x,y)" in norm
-                and "hero.money+=" not in norm
-                and "hero.exp+=" not in norm
-                and "insertAction(todo)" not in norm
+        if use_effect is None:
+            if self.flags.get("bombFourDirections"):
+                _reject("unsupported_item", where, "four-direction bomb flag enabled")
+            spec = BombSpec(
+                item_id=tile_id,
+                name=str(item.get("name") or tile_id),
+                scope="FACING_1",
+                pred="not_not_bomb",
+                hp_lt=None,
+                grant_gold=False,
+                grant_xp=False,
+                run_after_battle=False,
+                reusable=False,
             )
-            if not is_standard_v28_plus:
-                _reject("unsupported_item", where, "custom useItemEffect on 'bomb'")
+        else:
+            spec = extract_spatial_tool_spec(tile_id, item, flags=self.flags, values=self.values)
+            if not isinstance(spec, BombSpec):
+                _reject("unsupported_item", where, f"custom useItemEffect on {tile_id!r}")
+        if self.bomb_spec is not None and self.bomb_spec != spec:
+            _reject("unsupported_item", where, f"conflicting bomb definition on {tile_id!r}")
+        self.bomb_spec = spec
+
+    def _register_spatial_tool(self, where, tile_id, _depth=0):
+        if _depth > 2:
+            return None
+        item = self.items.get(tile_id)
+        if not isinstance(item, dict):
+            return None
+        spec = extract_spatial_tool_spec(tile_id, item, flags=self.flags, values=self.values)
+        if spec is None:
+            return None
+        if isinstance(spec, PickupGrantSpec):
+            target_res = self._register_spatial_tool(where, spec.grant_item_id, _depth=_depth + 1)
+            if target_res is None:
+                return None
+            if target_res[0] == "bomb":
+                return ("bomb", target_res[1] * spec.quantity)
+            return ("spatial", target_res[1], target_res[2] * spec.quantity)
+        if isinstance(spec, BombSpec):
+            if self.bomb_spec is not None and self.bomb_spec != spec:
+                _reject("unsupported_item", where, f"conflicting bomb definition for {tile_id!r}")
+            self.bomb_spec = spec
+            return ("bomb", 1)
+        existing = self.spatial_tool_slot_by_id.get(tile_id)
+        if existing is not None:
+            if self.spatial_tool_defs[existing] != spec:
+                _reject("unsupported_item", where, f"conflicting spatial tool definition for {tile_id!r}")
+            return ("spatial", existing, 1)
+        slot = len(self.spatial_tool_defs)
+        self.spatial_tool_defs.append(spec)
+        self.spatial_tool_slot_by_id[tile_id] = slot
+        return ("spatial", slot, 1)
+
+    def _finalize_spatial_tools(self):
+        offset = len(self.tool_defs)
+        for pos, ev in list(self.events.items()):
+            if ev.kind == "spatial_tool":
+                s_idx, s_qty = ev.value
+                self.events[pos] = EventIR(
+                    ev.id, ev.at, "tool", (offset + s_idx, s_qty), ev.name, ev.display_name
+                )
+        active_breaks = [s for s in self.spatial_tool_defs if isinstance(s, BreakSpec)]
+        if active_breaks:
+            shop_pos = {s.at for s in self.shops if not s.remote}
+            blocking_cells = {
+                pos for pos, ev in self.events.items()
+                if ev.kind in ("door", "monster", "toll", "trap", "trade")
+            } | set(self.cell_hazards.keys()) | set(self.special_doors)
+            tactical = select_tactical_break_targets(
+                self.cells,
+                set(self.events.keys()),
+                shop_pos,
+                self.breakable_tiles,
+                active_breaks,
+                hazard_cells=set(self.cell_hazards.keys()),
+                blocking_cells=blocking_cells,
+            )
+            for pos, filt in sorted(tactical.items()):
+                if pos not in self.events and pos not in self.free_doors and pos not in self.special_doors:
+                    self.cells.add(pos)
+                    self._add_event(pos, "breakable", filt, f"可破({filt})")
 
     def _validate_lifewand_item(self, where):
         item = _object(self.items.get("lifeWand"), f"{where} item lifeWand")
@@ -2417,7 +2539,7 @@ class _Project:
         raw_ratio = floor.get("ratio")
         if raw_ratio is None:
             raw_ratio = floor.get("item_ratio", 1)
-        ratio = _number(raw_ratio, f"{where} ratio", 1)
+        ratio = _number(raw_ratio, f"{where} ratio", 0)
         floor_num = self.floor_numbers[floor_id]
         self.floor_dims[floor_num] = (width, height)
         self.can_fly_floor[floor_num] = (bool(floor.get("canFlyFrom")), floor.get("canFlyTo") is not False)
@@ -2634,10 +2756,18 @@ class _Project:
                 _reject("unsupported_tile", where, f"active event on {tile_id!r}")
             walkable = True
             self.lava_net_positions.add(at)
+        elif tile_id == "ice" and not walkable and trigger in (None, "null") and not event:
+            self.breakable_tiles["ice"].add(at)
         elif tile_id in ("poisonNet", "weakNet", "curseNet", "ice"):
             _reject("unsupported_tile", where, f"hazard {tile_id!r}")
         elif trigger not in (None, "null", "action", "changeFloor"):
             _reject("unsupported_tile", where, f"{tile_id!r} uses trigger {trigger!r}")
+        else:
+            if not walkable and not is_enemy and not is_door and not is_item and trigger in (None, "null") and not event:
+                if tile_id == "lava":
+                    self.breakable_tiles["lava"].add(at)
+                if tile.get("canBreak"):
+                    self.breakable_tiles["canBreak"].add(at)
 
         for key, applies in (("afterBattle", is_enemy), ("afterOpenDoor", is_door), ("afterGetItem", is_item)):
             if key != "afterBattle" or not applies:
@@ -2652,6 +2782,9 @@ class _Project:
             self.cells.add(at)
         if tile_key != "0" and not (is_enemy or is_door or is_item or passive_hidden):
             self.snipe_static_blocks.add(at)
+            if tile_id == "airwall":
+                self.airwall_cells.add(at)
+            self.fly_blocked_cells.add(at)
         if cell_disabled:
             self.disabled_cells.add(at)
         if passive_hidden:
@@ -3850,21 +3983,24 @@ class _Project:
             self._add_event(at, "key", idx, name)
             return
         cls = item.get("cls", "items")
-        if (
-            cls in ("constants", "items")
-            and tile_id not in _ITEMS
-            and not any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip"))
-        ):
-            self.item_positions.setdefault(tile_id, []).append(at)
-            self._add_event(at, "item", tile_id, name)
-            return
-        is_classic_equip = (
-            cls in ("items", "equips")
-            and not self.flags.get("equipboxButton")
-            and not item.get("useItemEvent")
-            and not item.get("useItemEffect")
-            and bool(item.get("itemEffect"))
-        )
+        if cls == "constants":
+            sp_res = self._register_spatial_tool(where, tile_id)
+            if sp_res is not None:
+                if sp_res[0] == "bomb":
+                    self.bomb_items_count += sp_res[1]
+                    self._add_event(at, "bomb", sp_res[1], name)
+                else:
+                    self.spatial_tool_items_count += sp_res[2]
+                    self._add_event(at, "spatial_tool", (sp_res[1], sp_res[2]), name)
+                return
+            if (
+                tile_id not in _ITEMS
+                and not any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip"))
+            ):
+                self.item_positions.setdefault(tile_id, []).append(at)
+                self._add_event(at, "item", tile_id, name)
+                return
+            _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
         if tile_id in _DEBUFF_WINE_ITEMS:
             self._validate_debuff_wine_item(where, tile_id)
             self.item_positions.setdefault(tile_id, []).append(at)
@@ -3876,8 +4012,35 @@ class _Project:
                 self.tool_items_count += 1
                 self._add_event(at, "tool", (t_slot, 1), name)
                 return
-        if item.get("useItemEvent") or (not is_classic_equip and (item.get("equip") or cls != "items")):
+            sp_res = self._register_spatial_tool(where, tile_id)
+            if sp_res is not None:
+                if sp_res[0] == "bomb":
+                    self.bomb_items_count += sp_res[1]
+                    self._add_event(at, "bomb", sp_res[1], name)
+                else:
+                    self.spatial_tool_items_count += sp_res[2]
+                    self._add_event(at, "spatial_tool", (sp_res[1], sp_res[2]), name)
+                return
+        if cls == "equips":
+            equip_val = self._parse_equip_value(tile_id, item, where)
+            self._add_event(at, "equip", equip_val, name)
+            return
+        if cls == "items" and item.get("itemEffect"):
+            sp_res = self._register_spatial_tool(where, tile_id)
+            if sp_res is not None:
+                if sp_res[0] == "bomb":
+                    self.bomb_items_count += sp_res[1]
+                    self._add_event(at, "bomb", sp_res[1], name)
+                else:
+                    self.spatial_tool_items_count += sp_res[2]
+                    self._add_event(at, "spatial_tool", (sp_res[1], sp_res[2]), name)
+                return
+        if cls != "items" or item.get("useItemEvent"):
             _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
+        if tile_id not in _ITEMS and not item.get("itemEffect"):
+            self.item_positions.setdefault(tile_id, []).append(at)
+            self._add_event(at, "item", tile_id, name)
+            return
         effects = _item_effects(
             tile_id, item, ratio, self.values, f"{where} item {tile_id}",
             enable_level_up=bool(self.flags.get("enableLevelUp")),
@@ -3914,6 +4077,69 @@ class _Project:
             self._add_event(at, "trade", ("gold", -gold_d, hp_d, atk_d, def_d, ward_d, k_pairs), name)
         else:
             _reject("unsupported_item", where, "mixed hp and stat itemEffect")
+
+    def _parse_equip_value(self, tile_id, item, where):
+        if item.get("useItemEvent"):
+            _reject("unsupported_item", where, f"equippable item {tile_id!r} has useItemEvent")
+        can_use = item.get("canUseItemEffect")
+        if can_use not in (None, "", "true", True):
+            _reject("unsupported_item", where, f"conditional equippable item {tile_id!r}")
+        equip = item.get("equip")
+        if not isinstance(equip, dict):
+            _reject("unsupported_item", where, f"equippable item {tile_id!r} missing equip spec")
+        if equip.get("equipEvent") or equip.get("unequipEvent"):
+            _reject("unsupported_item", where, f"equippable item {tile_id!r} has equip/unequip event")
+        pct = equip.get("percentage")
+        if pct is not None:
+            if not isinstance(pct, dict):
+                _reject("unsupported_item", where, f"invalid percentage equip {tile_id!r}")
+            for pk, pv in pct.items():
+                if pv not in (None, 0, 0.0):
+                    _reject("unsupported_item", where, f"percentage equip {tile_id!r} ({pk}={pv!r})")
+        raw_type = equip.get("type")
+        if isinstance(raw_type, int) and not isinstance(raw_type, bool) and raw_type >= 0:
+            slot_idx = int(raw_type)
+        elif isinstance(raw_type, str) and raw_type in self.equip_names:
+            slot_idx = self.equip_names.index(raw_type)
+        else:
+            _reject("unsupported_item", where, f"unsupported equip slot {raw_type!r} on {tile_id!r}")
+        raw_val = equip.get("value")
+        if raw_val is None:
+            raw_val = {}
+        if not isinstance(raw_val, dict):
+            _reject("unsupported_item", where, f"invalid equip value on {tile_id!r}")
+        stats = {"atk": 0, "def": 0, "mdef": 0}
+        for sk, sv in raw_val.items():
+            if sv in (None, 0):
+                continue
+            if sk not in stats:
+                _reject("unsupported_item", where, f"unsupported equip stat {sk!r} on {tile_id!r}")
+            if not isinstance(sv, int) or isinstance(sv, bool) or sv < 0:
+                _reject("unsupported_item", where, f"unsupported equip stat value {sk}={sv!r} on {tile_id!r}")
+            stats[sk] = int(sv)
+        return (slot_idx, stats["atk"], stats["def"], stats["mdef"])
+
+    def _validate_equip_monotonicity(self):
+        use_ward = bool(self.flags.get("enableMDef", True))
+        by_slot = {}
+        for ev in self.events.values():
+            if ev.kind == "equip":
+                slot, ea, ed, ew = ev.value
+                vec = (ea, ed, ew if use_ward else 0)
+                by_slot.setdefault(slot, []).append((vec, ev.name))
+        for slot, items in by_slot.items():
+            for i in range(len(items)):
+                a, na = items[i]
+                for j in range(i + 1, len(items)):
+                    b, nb = items[j]
+                    a_le_b = a[0] <= b[0] and a[1] <= b[1] and a[2] <= b[2]
+                    b_le_a = b[0] <= a[0] and b[1] <= a[1] and b[2] <= a[2]
+                    if not (a_le_b or b_le_a):
+                        _reject(
+                            "unsupported_item",
+                            "items.js",
+                            f"incomparable equips in slot {slot}: {na!r} vs {nb!r}",
+                        )
 
 
     def _local_shop(self, at, event, where):
@@ -4129,14 +4355,20 @@ class _Project:
             meta["init_wands"] = self.init_wands
         key_names = _ALL_KEY_NAMES if self.uses_steel_key else _KEY_NAMES
         has_bombs = self.init_bombs > 0 or self.bomb_items_count > 0
-        bombable_events = (
-            {
-                pos for pos in self.bombable_candidates
-                if pos in self.events and self.events[pos].kind == "monster" and pos != at
+        if has_bombs and self.bomb_spec is not None and self.bomb_spec.pred == "hp_lt":
+            bombable_events = {
+                pos for pos, ev in self.events.items()
+                if ev.kind == "monster" and pos != at
             }
-            if has_bombs
-            else None
-        )
+        else:
+            bombable_events = (
+                {
+                    pos for pos in self.bombable_candidates
+                    if pos in self.events and self.events[pos].kind == "monster" and pos != at
+                }
+                if has_bombs
+                else None
+            )
         need_step_into = bool(
             self.cell_hazards
             or self.pincer_cells
@@ -4174,6 +4406,11 @@ class _Project:
             snipe_static_blocks=self.snipe_static_blocks or None,
             snipe_check_move=not self.is_legacy_v26,
             tool_defs=self.tool_defs or None,
+            spatial_tool_defs=self.spatial_tool_defs or None,
+            bomb_spec=self.bomb_spec,
+            floor_dims=self.floor_dims or None,
+            fly_blocked_cells=self.fly_blocked_cells or None,
+            airwall_cells=self.airwall_cells or None,
         )
 
 

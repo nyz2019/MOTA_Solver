@@ -121,7 +121,11 @@ def _collect_free_s2(
     tower, analysis, node, vis, raw_contacts, blocked, allowed_mask=None, *, defer_leaf_hp=False
 ):
     """Zero-hazard-component auto-collection for S2 spatial/teleport towers."""
-    skip_mask = getattr(analysis, "_collect_skip_mask", 0) | getattr(analysis, "dest_event_mask", 0)
+    skip_mask = (
+        getattr(analysis, "_collect_skip_mask", 0)
+        | getattr(analysis, "dest_event_mask", 0)
+        | getattr(tower, "breakable_mask", 0)
+    )
     vamp_mask = getattr(analysis, "vampire_mask", 0)
     leaf_hp_mask = getattr(analysis, "leaf_hp_mask", 0)
     high_purge_mask = getattr(analysis, "high_purge_mask", 0)
@@ -452,7 +456,7 @@ class TowerAnalysis:
 
     def __init__(self, tower, relaxed_keys=False):
         self.tower = tower
-        self.relaxed_keys = relaxed_keys
+        self.relaxed_keys = relaxed_keys or bool(getattr(tower, "uses_fly_tools", False))
         self.is_full_clear = getattr(tower, "objective", "full_clear") == "full_clear"
         self.use_ward = getattr(tower, "use_ward", True)
         self.num_events = len(tower.events)
@@ -5929,7 +5933,7 @@ def _expand_node_s2(
             orig_c = pick_o(vis, c_i)
             if orig_c is not None:
                 h_contacts[c_i] = (orig_c, 0, cur_snipe0)
-        if not h_contacts:
+        if not h_contacts and not getattr(tower, "uses_spatial_tools", False):
             return
 
     extra_used = (s.done & extra_door_mask).bit_count() if extra_door_mask else 0
@@ -6061,6 +6065,88 @@ def _expand_node_s2(
     direct_haz_gain = sum(direct_haz_nets)
     top2_haz_gain = sum(direct_haz_nets[:2])
     probe_bank_gain = max_zero_bank_gain + direct_haz_gain
+
+    if getattr(tower, "uses_spatial_tools", False):
+        cur_sp_tools = getattr(s, "tools", ())
+        for sp_slot, sp_spec in tower.spatial_tool_by_slot.items():
+            if sp_slot >= len(cur_sp_tools) or cur_sp_tools[sp_slot] < 1:
+                continue
+            sp_scope = getattr(sp_spec, "scope", None)
+            if sp_scope == "FACING_1":
+                f_mask = tower.breakable_by_filter.get(sp_spec.target_filter, 0) & ~s.done
+                for b_idx, (b_orig, b_wl, b_sn) in h_contacts.items():
+                    if not (f_mask & (1 << b_idx)) or b_wl >= s.hp:
+                        continue
+                    nxt_br = tower.resolve_break(s, sp_slot, b_orig, target_idx=b_idx, walk_loss=b_wl, snipe_pos=b_sn)
+                    if nxt_br is not None:
+                        nv, nc, nb = step_reach_fn(nxt_br.done, nxt_br.at, vis, raw_contacts, blocked, b_idx)
+                        yield collect_free(
+                            tower, analysis, Node(nxt_br, node, ("break", sp_slot, b_orig, b_idx)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
+            elif sp_scope == "ADJ_4":
+                f_mask = tower.breakable_by_filter.get(sp_spec.target_filter, 0) & ~s.done
+                seen_origs = {}
+                for b_idx, (b_orig, b_wl, b_sn) in h_contacts.items():
+                    if not (f_mask & (1 << b_idx)) or b_wl >= s.hp:
+                        continue
+                    prev_o = seen_origs.get(b_orig)
+                    if prev_o is None or b_wl < prev_o[0]:
+                        seen_origs[b_orig] = (b_wl, b_sn)
+                for b_orig, (b_wl, b_sn) in seen_origs.items():
+                    nxt_br = tower.resolve_break(s, sp_slot, b_orig, target_idx=None, walk_loss=b_wl, snipe_pos=b_sn)
+                    if nxt_br is not None:
+                        nv, nc, nb = analysis.init_reach(nxt_br.done, nxt_br.at, getattr(nxt_br, "snipe_pos", ()))
+                        yield collect_free(
+                            tower, analysis, Node(nxt_br, node, ("break", sp_slot, b_orig, None)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
+            elif sp_scope == "FLOOR_ALL":
+                seen_floors = {}
+                vis_iter = cur_safe_vis if has_hazards else vis
+                while vis_iter:
+                    gbit = vis_iter & -vis_iter
+                    vis_iter ^= gbit
+                    g_cells = tower.groups[gbit.bit_length() - 1]
+                    if not g_cells:
+                        continue
+                    rep = g_cells[0]
+                    fnum = rep[0]
+                    if fnum in seen_floors:
+                        continue
+                    if tower.breakable_by_floor_filter.get((fnum, sp_spec.target_filter), 0) & ~s.done:
+                        seen_floors[fnum] = rep
+                for f_orig in seen_floors.values():
+                    nxt_br = tower.resolve_break(s, sp_slot, f_orig, target_idx=None, walk_loss=0, snipe_pos=cur_snipe0)
+                    if nxt_br is not None:
+                        nv, nc, nb = analysis.init_reach(nxt_br.done, nxt_br.at, getattr(nxt_br, "snipe_pos", ()))
+                        yield collect_free(
+                            tower, analysis, Node(nxt_br, node, ("break", sp_slot, f_orig, None)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
+            elif hasattr(sp_spec, "mode"):
+                best_by_dest_g = {}
+                vis_iter = cur_safe_vis if has_hazards else vis
+                parts = tower.parts
+                while vis_iter:
+                    gbit = vis_iter & -vis_iter
+                    vis_iter ^= gbit
+                    for f_orig in tower.groups[gbit.bit_length() - 1]:
+                        dest = tower.fly_destination(s, sp_slot, f_orig)
+                        if dest is None:
+                            continue
+                        dg = parts.get(dest)
+                        if dg is None or (vis & (1 << dg)) or dg in best_by_dest_g:
+                            continue
+                        best_by_dest_g[dg] = f_orig
+                for f_orig in best_by_dest_g.values():
+                    nxt_fl = tower.resolve_fly(s, sp_slot, f_orig, walk_loss=0, snipe_pos=cur_snipe0)
+                    if nxt_fl is not None:
+                        nv, nc, nb = analysis.init_reach(nxt_fl.done, nxt_fl.at, getattr(nxt_fl, "snipe_pos", ()))
+                        yield collect_free(
+                            tower, analysis, Node(nxt_fl, node, ("fly", sp_slot, f_orig)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
     probe_hp_cap = (
         550
         if (bool(getattr(tower, "uses_snipe_state", False)) and s.at[0] in getattr(tower, "snipe_floors", ()))
@@ -6583,14 +6669,25 @@ def _expand_node_s2(
             if not must_consider:
                 continue
             if cur_bombs > 0 and walk_loss < s.hp and (bombable_mask & ebit):
-                nxt_b = tower.resolve_bomb(s, idx, origin, walk_loss=walk_loss, snipe_pos=arr_snipe)
-                if nxt_b is not None:
-                    nv, nc, nb = step_reach_fn(nxt_b.done, nxt_b.at, vis, raw_contacts, blocked, idx)
-                    yielded_any = True
-                    yield collect_free(
-                        tower, analysis, Node(nxt_b, node, ("bomb", idx)), nv, nc, nb,
-                        allowed_event_mask, defer_leaf_hp=defer_opt,
-                    )
+                b_spec = getattr(tower, "bomb_spec", None)
+                if b_spec is not None and b_spec.scope == "ADJ_4":
+                    nxt_b = tower.resolve_bomb(s, None, origin, walk_loss=walk_loss, snipe_pos=arr_snipe)
+                    if nxt_b is not None:
+                        nv, nc, nb = analysis.init_reach(nxt_b.done, nxt_b.at, getattr(nxt_b, "snipe_pos", ()))
+                        yielded_any = True
+                        yield collect_free(
+                            tower, analysis, Node(nxt_b, node, ("bomb_adj4", origin)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
+                else:
+                    nxt_b = tower.resolve_bomb(s, idx, origin, walk_loss=walk_loss, snipe_pos=arr_snipe)
+                    if nxt_b is not None:
+                        nv, nc, nb = step_reach_fn(nxt_b.done, nxt_b.at, vis, raw_contacts, blocked, idx)
+                        yielded_any = True
+                        yield collect_free(
+                            tower, analysis, Node(nxt_b, node, ("bomb", idx)), nv, nc, nb,
+                            allowed_event_mask, defer_leaf_hp=defer_opt,
+                        )
             is_choice_m = idx in battle_choices
             probe_cidx = 0 if is_choice_m else None
             m_parent, m_vis, m_rc, m_blk = node, vis, raw_contacts, blocked
@@ -8718,10 +8815,33 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
         if uses_dyn_walk:
             dyn_sc = tower.state_contacts(cur.state, need_moves=False)
             contacts, dist = None, None
-        else:
+        elif hasattr(tower, "reach_with_costs"):
             dyn_sc = None
             contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
-        if isinstance(ev, tuple) and len(ev) == 2 and ev[0] == "bomb":
+        else:
+            dyn_sc = None
+            contacts, parents = tower.reach(cur.state.done, cur.state.at)
+            dist = {c: 0 for c in parents}
+        if isinstance(ev, tuple) and len(ev) == 2 and ev[0] == "bomb_adj4":
+            if uses_dyn_walk or ev[1] not in dist:
+                return None
+            wloss = dist[ev[1]]
+            nxt = tower.resolve_bomb(cur.state, None, ev[1], walk_loss=wloss) if cur.state.hp > wloss else None
+        elif isinstance(ev, tuple) and len(ev) == 4 and ev[0] == "break":
+            if uses_dyn_walk or ev[2] not in dist:
+                return None
+            wloss = dist[ev[2]]
+            nxt = (
+                tower.resolve_break(cur.state, ev[1], ev[2], target_idx=ev[3], walk_loss=wloss)
+                if cur.state.hp > wloss
+                else None
+            )
+        elif isinstance(ev, tuple) and len(ev) == 3 and ev[0] == "fly":
+            if uses_dyn_walk or ev[2] not in dist:
+                return None
+            wloss = dist[ev[2]]
+            nxt = tower.resolve_fly(cur.state, ev[1], ev[2], walk_loss=wloss) if cur.state.hp > wloss else None
+        elif isinstance(ev, tuple) and len(ev) == 2 and ev[0] == "bomb":
             if uses_dyn_walk:
                 item = dyn_sc.get(ev[1])
                 if item is None:
@@ -8765,14 +8885,18 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
                 origin, _ = item
                 wloss, arr_sn = dist[origin], None
             nxt = (
-                tower.resolve(cur.state, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn)
+                (
+                    tower.resolve(cur.state, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn)
+                    if (wloss or c_idx is not None or arr_sn is not None)
+                    else tower.resolve(cur.state, ev_idx, origin)
+                )
                 if cur.state.hp > wloss
                 else None
             )
             if nxt is None and wand_heal > 0 and getattr(cur.state, "wands", 0) > 0:
                 e_obj = tower.events[ev_idx]
                 if e_obj.kind == "monster":
-                    m_val = tower.effective_enemy(ev_idx, cur.state.done) if tower.enemy_mutations else e_obj.value
+                    m_val = tower.effective_enemy(ev_idx, cur.state.done) if getattr(tower, "enemy_mutations", None) else e_obj.value
                     loss = _tower_battle_loss(
                         tower, m_val, cur.state.attack, cur.state.defense, cur.state.ward,
                         max(cur.state.hp - wloss, 1), getattr(cur.state, "hatred", 0),
@@ -8790,8 +8914,12 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
                                 it2 = tower.state_contacts(cur.state, need_moves=False).get(ev_idx)
                                 if it2 is not None:
                                     origin, wloss, arr_sn = it2
-                            nxt = tower.resolve(
-                                cur.state, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn
+                            nxt = (
+                                tower.resolve(
+                                    cur.state, ev_idx, origin, walk_loss=wloss, choice_idx=c_idx, snipe_pos=arr_sn
+                                )
+                                if (wloss or c_idx is not None or arr_sn is not None)
+                                else tower.resolve(cur.state, ev_idx, origin)
                             )
         else:
             return None
