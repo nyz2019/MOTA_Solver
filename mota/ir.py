@@ -180,6 +180,7 @@ class StaticTowerIR:
         deferred_spawn_events=None,
         conditional_enemy_mutations=None,
         event_forbid_prereqs=None,
+        trade_tool_deltas=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -502,6 +503,12 @@ class StaticTowerIR:
                 f_mask |= 1 << self.event_at[fp]
             if f_mask:
                 self.event_forbid_prereqs[self.event_at[target_pos]] = f_mask
+
+        self.trade_tool_deltas = {
+            pos: tuple((int(s), int(q)) for s, q in deltas)
+            for pos, deltas in (trade_tool_deltas or {}).items()
+            if deltas
+        }
 
         self.shop_unlock_mask = {}
         for sidx, sh in enumerate(self.shops):
@@ -1895,7 +1902,7 @@ class StaticTowerIR:
                 ward = (ward * ward_n) // ward_d
         elif kind == "trade":
             currency, cost, dh, da, dd, dw, keys_delta = value[:7]
-            tools_delta = value[7] if len(value) > 7 else ()
+            tools_delta = self.trade_tool_deltas.get(event.at, ()) or (value[7] if len(value) > 7 else ())
             if currency == "gold":
                 cur_gold = state.gold if is_ir else getattr(state, "gold", 0)
                 if cur_gold < cost:

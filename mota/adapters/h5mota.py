@@ -1461,6 +1461,7 @@ class _Project:
         self.pending_enemy_stat_scales = []
         self.conditional_enemy_mutations = {}
         self.event_forbid_prereqs = {}
+        self.trade_tool_deltas = {}
         self.first_arrive_show_cells = set()
         self.pending_cutscene_enemy_blockers = {}
 
@@ -2850,7 +2851,7 @@ class _Project:
                             sys_ev["keys"],
                         )
                         if trade_tools:
-                            trade_val = (*trade_val, tuple(trade_tools))
+                            self.trade_tool_deltas[at] = tuple(trade_tools)
                         self._add_event(
                             at,
                             "trade",
@@ -5402,6 +5403,7 @@ class _Project:
             deferred_spawn_events=self.deferred_spawn_events or None,
             conditional_enemy_mutations=self.conditional_enemy_mutations or None,
             event_forbid_prereqs=self.event_forbid_prereqs or None,
+            trade_tool_deltas=self.trade_tool_deltas or None,
         )
 
 

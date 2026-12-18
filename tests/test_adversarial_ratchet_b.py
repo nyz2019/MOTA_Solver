@@ -1039,6 +1039,22 @@ class AdversarialRatchetBTests(unittest.TestCase):
                     with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
                         load_h5mota(pdir)
 
+    def test_wave3_h5mota_51_full_51f_trade_tool_deltas_and_tower_analysis(self):
+        """Wave 3 ratchet: full 51F h5mota_51 (MT47 earthquake trade_tool_deltas) must pass TowerAnalysis cleanly."""
+        from mota.static_solver import TowerAnalysis
+
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(src51)
+        self.assertEqual(len(tower.floor_dims), 51)
+        self.assertTrue(tower.trade_tool_deltas, "MT47 earthquake merchant must populate trade_tool_deltas")
+        for ev in tower.events:
+            if ev.kind == "trade":
+                self.assertEqual(len(ev.value), 7, "trade event.value must stay a 7-tuple for solver compatibility")
+        analysis = TowerAnalysis(tower)
+        self.assertIsNotNone(analysis.final_stats)
+
 
 if __name__ == "__main__":
     unittest.main()
