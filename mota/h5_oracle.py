@@ -1,0 +1,1409 @@
+"""Offline H5mota local ingestion, leaderboard oracle management, and zero-leakage gap reporting.
+
+Strict physical isolation contract:
+- Solver modules (`static_solver.py`, `s2_accel.py`, `ir.py`, `rust_core.py`, and `rust/mota_rs/`)
+  MUST NEVER import or read from this module or `datasets/h5_leaderboard_oracle.json`.
+- Leaderboard oracle scores are consulted strictly post-hoc, after solving and `verify_records`
+  have completely finished.
+"""
+import argparse
+from collections import Counter
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+from pathlib import Path, PurePosixPath
+import re
+import zipfile
+
+from .adapters.h5mota import _actions, _array, _object, _parse_source, load_h5mota, screen_h5mota_project
+from .h5_screen import (
+    DEFAULT_H5_CATALOG,
+    DEFAULT_H5_CORPUS,
+    DEFAULT_LOCAL_H5_ROOT,
+    _SKIP_DIRS,
+    _md_cell,
+    _primary_blocker,
+    _resolve_direct_project_dir,
+    _resolve_local_h5_fallback,
+    _resolve_project_dir,
+    _write_atomic_bytes,
+    fetch_h5_text_project,
+    resolve_target_url,
+)
+from .ir import UnsupportedTowerError
+from .paths import PROJECT_ROOT, REPORTS_DIR
+from .static_solver import solve_tower
+
+
+ORACLE_SCHEMA_VERSION = 1
+DEFAULT_H5_ORACLE = PROJECT_ROOT / "datasets" / "h5_leaderboard_oracle.json"
+DEFAULT_H5_ORACLE_REPORT = REPORTS_DIR / "H5_ORACLE_GAP_REPORT.md"
+
+CORE_PROJECT_JS = (
+    "data.js",
+    "enemys.js",
+    "items.js",
+    "maps.js",
+    "events.js",
+    "plugins.js",
+    "functions.js",
+)
+VALID_SPLITS = ("calibration", "holdout")
+VALID_METRICS = ("exit_hp", "non_hp")
+
+_BUILTIN_DIFF_ALIASES = {
+    "default": "default",
+    "默认": "default",
+    "默认难度": "default",
+    "无": "default",
+    "easy": "Easy",
+    "简单": "Easy",
+    "normal": "Normal",
+    "普通": "Normal",
+    "一般": "Normal",
+    "hard": "Hard",
+    "困难": "Hard",
+    "hell": "Hell",
+    "噩梦": "Hell",
+    "地狱": "Hell",
+    "blind": "Blind",
+    "乱撞": "Blind",
+}
+
+_DATE_RE = re.compile(
+    r"\b20\d{2}[-/.]\d{1,2}[-/.]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?\b"
+)
+_UNIT_TOKEN_RE = re.compile(
+    r"\b\d+(?:\.\d+)?\s*(?:步|层|秒|分|小时|天|steps?|floors?|sec|ms|s)\b",
+    re.IGNORECASE,
+)
+_LEADING_RANK_RE = re.compile(r"^\s*(?:No\.?\s*|#|第)?\s*\d+\s*(?:名|[.)、\t|]|\s{2,})\s*", re.IGNORECASE)
+_SCORE_INT_RE = re.compile(r"(?<![A-Za-z0-9_.-])(?:\d{1,3}(?:,\d{3})+|\d+)(?![A-Za-z0-9_.-])")
+_ENDING_PATTERNS = (
+    re.compile(
+        r"((?:完美|真|普通|正常|好|坏|隐藏|特殊|分支|通关)结局"
+        r"|(?:True|Good|Normal|Bad|Secret|Perfect)\s+Ending)",
+        re.IGNORECASE,
+    ),
+    re.compile(r"(?:结局|ending)\s*[:：=]\s*([^\s|,，;；\])\t]+)", re.IGNORECASE),
+)
+_HEADER_KEYWORDS = frozenset({"排名", "昵称", "玩家", "分数", "得分", "提交时间", "难度", "结局", "rank", "player", "score"})
+
+
+def _validate_safe_token(value, label="identifier"):
+    text = str(value or "").strip()
+    if not text or "/" in text or "\\" in text or text in (".", "..") or ".." in text:
+        raise ValueError(f"Invalid {label}: {value!r}")
+    return text
+
+
+def _normalize_corpus_and_tower_id(*, tower_id=None, corpus_key=None, source_path=None):
+    if corpus_key:
+        ckey = _validate_safe_token(corpus_key, "corpus_key")
+        tid = ckey.removeprefix("h5mota_") if ckey.startswith("h5mota_") else ckey
+        return ckey, tid
+    if tower_id:
+        raw = _validate_safe_token(tower_id, "tower_id")
+        if raw.startswith("h5mota_"):
+            tid = _validate_safe_token(raw.removeprefix("h5mota_"), "tower_id")
+            return raw, tid
+        return f"h5mota_{raw}", raw
+    if source_path is not None:
+        stem = Path(source_path).stem.strip()
+        stem = _validate_safe_token(stem, "source stem")
+        if stem.startswith("h5mota_"):
+            return stem, stem.removeprefix("h5mota_")
+        return f"h5mota_{stem}", stem
+    raise ValueError("Specify tower_id or corpus_key")
+
+
+def _normalize_js_bytes(raw_bytes, where="script.js"):
+    text = raw_bytes.decode("utf-8-sig")
+    if "\x00" in text:
+        raise ValueError(f"Binary NUL byte rejected in {where}")
+    return text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+
+
+def resolve_h5_project_dir(
+    target,
+    *,
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+):
+    """Locate a complete `project/` directory for a path or `corpus_key`."""
+    cand = Path(target)
+    if cand.exists():
+        direct = _resolve_project_dir(cand)
+        if direct is not None:
+            return direct
+        if all((cand / name).is_file() for name in ("data.js", "enemys.js")) and (cand / "floors").is_dir():
+            return cand
+
+    key = cand.name if cand.exists() else str(target).strip()
+    if not key or "/" in key or "\\" in key:
+        return None
+
+    if corpus_root is not None:
+        cdir = Path(corpus_root) / key
+        if cdir.is_dir():
+            direct = _resolve_project_dir(cdir)
+            if direct is not None:
+                return direct
+
+    names = [key]
+    if key.startswith("h5mota_"):
+        names.append(key.removeprefix("h5mota_"))
+    if "__" in key:
+        names.append(key.split("__", 1)[1])
+
+    for fb_root in fallback_roots or ():
+        if fb_root is None or not Path(fb_root).is_dir():
+            continue
+        base = Path(fb_root)
+        for name in names:
+            sub = base / name
+            if not sub.is_dir():
+                continue
+            resolved = _resolve_project_dir(sub)
+            if resolved is not None:
+                return resolved
+            found = _find_nested_project_dir(sub)
+            if found is not None:
+                return found
+    return None
+
+
+def _find_nested_project_dir(root_dir):
+    """Find a unique mota-js `project/` directory inside an extracted local folder."""
+    root_path = Path(root_dir)
+    direct = _resolve_direct_project_dir(root_path)
+    if direct is not None:
+        return direct
+    matches = []
+    for dirpath, dirnames, _ in _walk_filtered_dirs(root_path):
+        cur = Path(dirpath)
+        if (cur / "data.js").is_file() and (cur / "enemys.js").is_file() and (cur / "floors").is_dir():
+            matches.append(cur)
+            dirnames[:] = []
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        matches.sort(key=lambda p: (len(p.parts), str(p)))
+        return matches[0]
+    return None
+
+
+def _walk_filtered_dirs(root_path):
+    import os
+
+    skip = (_SKIP_DIRS - {"floors"}) | {"libs"}
+    for dirpath, dirnames, filenames in os.walk(root_path):
+        dirnames[:] = sorted(d for d in dirnames if d.lower() not in skip)
+        yield dirpath, dirnames, filenames
+
+
+def _locate_project_dir_for_digest(project_dir):
+    path = Path(project_dir)
+    if not path.exists():
+        raise FileNotFoundError(f"H5 project path does not exist: {project_dir}")
+    resolved = _resolve_project_dir(path)
+    if resolved is not None:
+        return resolved
+    if (path / "data.js").is_file() or any((path / name).is_file() for name in CORE_PROJECT_JS):
+        return path
+    sub = path / "project"
+    if sub.is_dir() and any((sub / name).is_file() for name in CORE_PROJECT_JS):
+        return sub
+    nested = _find_nested_project_dir(path)
+    if nested is not None:
+        return nested
+    raise FileNotFoundError(f"No mota-js core .js scripts found under {project_dir}")
+
+
+def list_core_project_js_files(project_dir):
+    """Return canonical relative POSIX paths of core `project/*.js` and `floors/*.js`."""
+    pdir = _locate_project_dir_for_digest(project_dir)
+    rel_files = [name for name in CORE_PROJECT_JS if (pdir / name).is_file()]
+    floors_dir = pdir / "floors"
+    if floors_dir.is_dir():
+        floor_names = sorted(
+            f.name
+            for f in floors_dir.iterdir()
+            if f.is_file() and f.suffix.lower() == ".js"
+        )
+        rel_files.extend(f"floors/{fname}" for fname in floor_names)
+    if not rel_files:
+        raise FileNotFoundError(f"No core .js files found in {pdir}")
+    return pdir, rel_files
+
+
+def compute_h5_project_digest(project_dir):
+    """Compute a deterministic combined SHA-256 over core mota-js `.js` scripts and `floors/*.js`."""
+    pdir, rel_files = list_core_project_js_files(project_dir)
+    hasher = sha256()
+    for rel_posix in rel_files:
+        raw = (pdir / rel_posix).read_bytes()
+        norm = _normalize_js_bytes(raw, where=rel_posix)
+        header = f"{rel_posix}\0{len(norm)}\0".encode("utf-8")
+        hasher.update(header)
+        hasher.update(norm)
+        hasher.update(b"\0")
+    return hasher.hexdigest()
+
+
+def _is_allowed_project_js_rel(rel_posix):
+    parts = PurePosixPath(rel_posix).parts
+    if not parts or any(p in ("", ".", "..") for p in parts):
+        return False
+    if len(parts) == 1:
+        return parts[0].lower().endswith(".js")
+    if len(parts) == 2 and parts[0] == "floors":
+        return parts[1].lower().endswith(".js")
+    return False
+
+
+def _decode_zip_filename(info):
+    if info.flag_bits & 0x800:
+        return info.filename
+    try:
+        raw = info.filename.encode("cp437")
+    except UnicodeEncodeError:
+        return info.filename
+    for enc in ("utf-8", "gbk"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return info.filename
+
+
+def _collect_js_from_zip(zip_path, *, max_bytes=4 * 1024 * 1024):
+    entries = {}
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = []
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            decoded_name = _decode_zip_filename(info).replace("\\", "/")
+            posix = PurePosixPath(decoded_name)
+            if posix.is_absolute() or ".." in posix.parts:
+                raise ValueError(f"Unsafe path in zip archive: {decoded_name!r}")
+            infos.append((posix, info))
+
+        data_prefixes = []
+        all_posix = {p.as_posix(): info for p, info in infos}
+        for posix, _ in infos:
+            if posix.name == "data.js":
+                prefix = posix.parent
+                enemys_key = (prefix / "enemys.js").as_posix() if str(prefix) != "." else "enemys.js"
+                if enemys_key in all_posix:
+                    data_prefixes.append(prefix)
+        if not data_prefixes:
+            raise FileNotFoundError(f"Could not locate project/data.js + enemys.js inside {zip_path}")
+        data_prefixes.sort(key=lambda p: (0 if p.name == "project" else 1, len(p.parts), p.as_posix()))
+        chosen_prefix = data_prefixes[0]
+        prefix_parts = () if str(chosen_prefix) == "." else chosen_prefix.parts
+
+        for posix, info in infos:
+            parts = posix.parts
+            if len(parts) <= len(prefix_parts) or parts[: len(prefix_parts)] != prefix_parts:
+                continue
+            rel_posix = PurePosixPath(*parts[len(prefix_parts) :]).as_posix()
+            if not _is_allowed_project_js_rel(rel_posix):
+                continue
+            if info.file_size > max_bytes:
+                raise ValueError(f"{rel_posix} exceeds {max_bytes} bytes")
+            raw = zf.read(info)
+            if len(raw) > max_bytes:
+                raise ValueError(f"{rel_posix} exceeds {max_bytes} bytes")
+            _normalize_js_bytes(raw, where=rel_posix)
+            entries[rel_posix] = raw
+    if "data.js" not in entries or "enemys.js" not in entries:
+        raise FileNotFoundError(f"Incomplete mota-js scripts in {zip_path}")
+    if not any(k.startswith("floors/") for k in entries):
+        raise FileNotFoundError(f"No floors/*.js scripts found in {zip_path}")
+    return entries
+
+
+def _collect_js_from_dir(source_dir, *, max_bytes=4 * 1024 * 1024):
+    pdir = _find_nested_project_dir(source_dir)
+    if pdir is None:
+        raise FileNotFoundError(f"Could not locate mota-js project/ directory under {source_dir}")
+    entries = {}
+    for item in sorted(pdir.iterdir(), key=lambda p: p.name):
+        if item.is_file() and item.suffix.lower() == ".js":
+            raw = item.read_bytes()
+            if len(raw) > max_bytes:
+                raise ValueError(f"{item.name} exceeds {max_bytes} bytes")
+            _normalize_js_bytes(raw, where=item.name)
+            entries[item.name] = raw
+    floors_dir = pdir / "floors"
+    if floors_dir.is_dir():
+        for fitem in sorted(floors_dir.iterdir(), key=lambda p: p.name):
+            if fitem.is_file() and fitem.suffix.lower() == ".js":
+                rel = f"floors/{fitem.name}"
+                raw = fitem.read_bytes()
+                if len(raw) > max_bytes:
+                    raise ValueError(f"{rel} exceeds {max_bytes} bytes")
+                _normalize_js_bytes(raw, where=rel)
+                entries[rel] = raw
+    if "data.js" not in entries or "enemys.js" not in entries or not any(k.startswith("floors/") for k in entries):
+        raise FileNotFoundError(f"Incomplete mota-js scripts under {pdir}")
+    return entries
+
+
+def write_local_manifest(dest_dir, *, corpus_key, tower_id, source_name=None, project_dir=None):
+    """Compute `project_sha256` and write an untracked `manifest.json` inside `dest_dir`."""
+    dest_path = Path(dest_dir)
+    target_pdir = Path(project_dir) if project_dir is not None else dest_path
+    pdir, core_files = list_core_project_js_files(target_pdir)
+    all_js = sorted(
+        [f.name for f in pdir.iterdir() if f.is_file() and f.suffix.lower() == ".js"]
+        + (
+            [f"floors/{f.name}" for f in (pdir / "floors").iterdir() if f.is_file() and f.suffix.lower() == ".js"]
+            if (pdir / "floors").is_dir()
+            else []
+        )
+    )
+    digest = compute_h5_project_digest(pdir)
+    manifest = {
+        "schema_version": 1,
+        "corpus_key": corpus_key,
+        "tower_id": tower_id,
+        "project_sha256": digest,
+        "core_files": core_files,
+        "all_js_files": all_js,
+        "source_name": source_name,
+    }
+    manifest_path = dest_path / "manifest.json"
+    _write_atomic_bytes(
+        manifest_path,
+        (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+    return manifest, manifest_path
+
+
+def ingest_local_h5(source, *, tower_id=None, corpus_key=None, dest_root=DEFAULT_H5_CORPUS):
+    """Extract pure-text `.js` scripts from a local `.zip` or directory into `datasets/local/h5_corpus/`."""
+    src_path = Path(source)
+    if not src_path.exists():
+        raise FileNotFoundError(f"Ingest source does not exist: {source}")
+    ckey, tid = _normalize_corpus_and_tower_id(
+        tower_id=tower_id, corpus_key=corpus_key, source_path=src_path
+    )
+    if src_path.is_dir():
+        js_entries = _collect_js_from_dir(src_path)
+    elif zipfile.is_zipfile(src_path):
+        js_entries = _collect_js_from_zip(src_path)
+    else:
+        raise ValueError(f"Unsupported ingest source (expected directory or .zip): {source}")
+
+    dest_dir = Path(dest_root) / ckey
+    out_proj = dest_dir / "project"
+    if out_proj.is_dir():
+        for old_js in list(out_proj.glob("*.js")) + list((out_proj / "floors").glob("*.js")):
+            if old_js.is_file():
+                old_js.unlink()
+
+    for rel_posix in sorted(js_entries):
+        _write_atomic_bytes(out_proj / rel_posix, js_entries[rel_posix])
+
+    manifest, manifest_path = write_local_manifest(
+        dest_dir, corpus_key=ckey, tower_id=tid, source_name=src_path.name
+    )
+    screen = screen_h5mota_project(dest_dir)
+    return {
+        "corpus_key": ckey,
+        "tower_id": tid,
+        "dest_dir": str(dest_dir),
+        "project_sha256": manifest["project_sha256"],
+        "files": manifest["all_js_files"],
+        "manifest_path": str(manifest_path),
+        "screen": screen,
+        "tier": screen.get("tier"),
+        "blocker": _primary_blocker(screen),
+    }
+
+
+def fetch_h5_for_oracle(
+    tower_id,
+    *,
+    dest_root=DEFAULT_H5_CORPUS,
+    delay=0.8,
+    max_floors=40,
+    offline=False,
+    refresh=False,
+    opener=None,
+):
+    """Fetch text-only H5 scripts via `h5_screen` helpers and stamp local `manifest.json`."""
+    ckey, tid = _normalize_corpus_and_tower_id(tower_id=tower_id)
+    spec = ":".join(("h5mota", tid))
+    base_url = resolve_target_url(spec)
+    dest_dir = Path(dest_root) / ckey
+    fallback_dir = _resolve_local_h5_fallback(spec)
+    res = fetch_h5_text_project(
+        base_url,
+        dest_dir,
+        name=ckey,
+        delay=delay,
+        max_floors=max_floors,
+        offline=offline,
+        refresh=refresh,
+        opener=opener,
+        local_fallback_dir=fallback_dir,
+    )
+    target_pdir = Path(res["project_root"]) if res.get("project_root") else dest_dir
+    try:
+        manifest, manifest_path = write_local_manifest(
+            dest_dir,
+            corpus_key=ckey,
+            tower_id=tid,
+            source_name=ckey,
+            project_dir=target_pdir,
+        )
+        res["project_sha256"] = manifest["project_sha256"]
+        res["manifest_path"] = str(manifest_path)
+    except FileNotFoundError:
+        res["project_sha256"] = None
+        res["manifest_path"] = None
+    return res
+
+
+def extract_h5_project_meta(project_dir, fallback_name="h5_project"):
+    """Extract Chinese `title`, `available_difficulties`, `default_difficulty`, and aliases from `data.js`."""
+    pdir = _locate_project_dir_for_digest(project_dir)
+    data_path = pdir / "data.js"
+    meta = {
+        "title": fallback_name,
+        "available_difficulties": [],
+        "default_difficulty": "default",
+        "difficulty_aliases": {},
+    }
+    if not data_path.is_file():
+        return meta
+
+    data = _parse_source(data_path.read_text(encoding="utf-8-sig"), "data.js", "data")
+    first = _object(data.get("firstData", {}), "data.js firstData")
+    main = _object(data.get("main", {}), "data.js main")
+    if first.get("title"):
+        meta["title"] = str(first["title"]).strip()
+
+    common = {}
+    events_path = pdir / "events.js"
+    if events_path.is_file():
+        try:
+            ev_obj = _parse_source(events_path.read_text(encoding="utf-8-sig"), "events.js", "events")
+            if isinstance(ev_obj, dict) and isinstance(ev_obj.get("commonEvent"), dict):
+                common = ev_obj["commonEvent"]
+        except UnsupportedTowerError:
+            common = {}
+
+    raw_levels = main.get("levelChoose")
+    if not isinstance(raw_levels, list) or not raw_levels:
+        return meta
+
+    avail = []
+    aliases = {}
+    default_candidates = []
+    for idx, choice in enumerate(raw_levels, 1):
+        if isinstance(choice, list) and len(choice) >= 2 and all(isinstance(x, str) for x in choice[:2]):
+            cn_title, en_name, raw_act = choice[0].strip(), choice[1].strip(), []
+        elif isinstance(choice, dict):
+            cn_title = str(choice.get("title") or "").strip()
+            en_name = str(choice.get("name") or "").strip()
+            raw_act = choice.get("action") or []
+        else:
+            continue
+        label = en_name or cn_title or f"choice_{idx}"
+        avail.append(label)
+        if cn_title:
+            aliases[cn_title] = label
+            aliases[cn_title.lower()] = label
+        if en_name:
+            aliases[en_name] = label
+            aliases[en_name.lower()] = label
+
+        try:
+            parsed_acts = _actions(raw_act, "data.js main.levelChoose", common)
+            non_ui = [a for a in parsed_acts if a.get("type") not in ("comment", "text", "autoText", "tip", "playSound")]
+        except UnsupportedTowerError:
+            non_ui = [{"type": "unknown"}]
+        if not non_ui:
+            default_candidates.append(label)
+
+    meta["available_difficulties"] = avail
+    meta["difficulty_aliases"] = aliases
+    if len(default_candidates) == 1:
+        meta["default_difficulty"] = default_candidates[0]
+    elif len(default_candidates) > 1:
+        meta["default_difficulty"] = "Normal" if "Normal" in default_candidates else "default"
+    elif avail:
+        meta["default_difficulty"] = avail[0]
+    return meta
+
+
+def _canonical_difficulty(raw_diff, entry=None):
+    if raw_diff is None:
+        return "default"
+    text = str(raw_diff).strip()
+    if not text:
+        return "default"
+    aliases = {}
+    if entry and isinstance(entry.get("difficulty_aliases"), dict):
+        for k, v in entry["difficulty_aliases"].items():
+            aliases[str(k).strip().lower()] = v
+    low = text.lower()
+    if low in aliases:
+        return aliases[low]
+    if entry:
+        for avail in entry.get("available_difficulties") or ():
+            if avail.lower() == low:
+                return avail
+    if low in _BUILTIN_DIFF_ALIASES:
+        mapped = _BUILTIN_DIFF_ALIASES[low]
+        if entry and entry.get("available_difficulties"):
+            for avail in entry["available_difficulties"]:
+                if avail.lower() == mapped.lower():
+                    return avail
+        return mapped
+    return text
+
+
+def build_oracle_skeleton(
+    corpus_root=DEFAULT_H5_CORPUS,
+    *,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+    existing_oracle=None,
+    default_split="calibration",
+):
+    """Scan local H5 corpus directories and construct/merge `h5_leaderboard_oracle.json` skeleton."""
+    if default_split not in VALID_SPLITS:
+        raise ValueError(f"Invalid split {default_split!r}; expected one of {VALID_SPLITS}")
+    root_path = Path(corpus_root)
+    if not root_path.is_dir():
+        raise FileNotFoundError(f"H5 corpus root does not exist: {corpus_root}")
+
+    prev_map = _oracle_entry_map(existing_oracle) if existing_oracle else {}
+    corpus_keys = sorted(d.name for d in root_path.iterdir() if d.is_dir() and not d.name.startswith("."))
+
+    towers = []
+    for ckey in corpus_keys:
+        _, tid = _normalize_corpus_and_tower_id(corpus_key=ckey)
+        pdir = resolve_h5_project_dir(ckey, corpus_root=root_path, fallback_roots=fallback_roots)
+        if pdir is None:
+            pdir = _locate_project_dir_for_digest(root_path / ckey)
+        digest = compute_h5_project_digest(pdir)
+        meta = extract_h5_project_meta(pdir, fallback_name=ckey)
+
+        prev = prev_map.get(ckey, {})
+        split = prev.get("split") if prev.get("split") in VALID_SPLITS else default_split
+        diffs = meta["available_difficulties"]
+        target_diffs = list(diffs) if diffs else ["default"]
+
+        prev_records = list(prev.get("records") or [])
+        by_key = {
+            (_canonical_difficulty(r.get("difficulty"), meta), str(r.get("ending") or "default")): dict(r)
+            for r in prev_records
+            if isinstance(r, dict)
+        }
+        records = []
+        seen_keys = set()
+        for diff in target_diffs:
+            rk = (diff, "default")
+            if rk in by_key:
+                rec = by_key[rk]
+                rec["difficulty"] = diff
+                records.append(rec)
+                seen_keys.add(rk)
+            else:
+                records.append({
+                    "difficulty": diff,
+                    "ending": "default",
+                    "metric": "exit_hp",
+                    "top1_score": None,
+                    "captured_at": None,
+                    "note": "",
+                })
+                seen_keys.add(rk)
+        for rk, rec in by_key.items():
+            if rk not in seen_keys:
+                records.append(rec)
+
+        towers.append({
+            "corpus_key": ckey,
+            "tower_id": tid,
+            "title": meta["title"],
+            "split": split,
+            "project_sha256": digest,
+            "available_difficulties": diffs,
+            "default_difficulty": meta["default_difficulty"],
+            "difficulty_aliases": meta["difficulty_aliases"],
+            "records": records,
+        })
+
+    return {
+        "schema_version": ORACLE_SCHEMA_VERSION,
+        "towers": towers,
+    }
+
+
+def load_oracle_file(oracle_path=DEFAULT_H5_ORACLE):
+    path = Path(oracle_path)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("schema_version") != ORACLE_SCHEMA_VERSION:
+        raise ValueError(f"Unsupported oracle schema in {path}")
+    return data
+
+
+def save_oracle_file(oracle_data, oracle_path=DEFAULT_H5_ORACLE):
+    if not isinstance(oracle_data, dict):
+        raise ValueError("oracle_data must be a dict")
+    oracle_data.setdefault("schema_version", ORACLE_SCHEMA_VERSION)
+    path = Path(oracle_path)
+    _write_atomic_bytes(
+        path,
+        (json.dumps(oracle_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+    return path
+
+
+def _oracle_entry_map(oracle_data):
+    if not oracle_data:
+        return {}
+    raw = oracle_data.get("towers") or ()
+    if isinstance(raw, dict):
+        return {k: dict(v, corpus_key=v.get("corpus_key", k)) for k, v in raw.items()}
+    return {item["corpus_key"]: item for item in raw if isinstance(item, dict) and item.get("corpus_key")}
+
+
+def _upsert_oracle_tower_list(oracle_data, entry):
+    towers = oracle_data.setdefault("towers", [])
+    ckey = entry["corpus_key"]
+    if isinstance(towers, dict):
+        towers[ckey] = entry
+        return entry
+    for idx, existing in enumerate(towers):
+        if existing.get("corpus_key") == ckey:
+            towers[idx] = entry
+            return entry
+    towers.append(entry)
+    towers.sort(key=lambda item: item.get("corpus_key", ""))
+    return entry
+
+
+def record_oracle_score(
+    oracle_path,
+    *,
+    tower_id=None,
+    corpus_key=None,
+    top1_score,
+    difficulty="default",
+    ending="default",
+    metric="exit_hp",
+    split=None,
+    title=None,
+    captured_at=None,
+    note="",
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+):
+    """Insert or update `top1_score` for a tower difficulty/ending and backfill `project_sha256`."""
+    if metric not in VALID_METRICS:
+        raise ValueError(f"Invalid metric {metric!r}; expected one of {VALID_METRICS}")
+    if split is not None and split not in VALID_SPLITS:
+        raise ValueError(f"Invalid split {split!r}; expected one of {VALID_SPLITS}")
+    if top1_score is not None and (isinstance(top1_score, bool) or not isinstance(top1_score, int)):
+        raise ValueError(f"top1_score must be an int or None, got {top1_score!r}")
+
+    ckey, tid = _normalize_corpus_and_tower_id(tower_id=tower_id, corpus_key=corpus_key)
+    path = Path(oracle_path)
+    oracle_data = (
+        load_oracle_file(path)
+        if path.is_file()
+        else {"schema_version": ORACLE_SCHEMA_VERSION, "towers": []}
+    )
+    entry_map = _oracle_entry_map(oracle_data)
+    entry = dict(entry_map.get(ckey) or {
+        "corpus_key": ckey,
+        "tower_id": tid,
+        "title": title or ckey,
+        "split": split or "calibration",
+        "project_sha256": None,
+        "available_difficulties": [],
+        "default_difficulty": "default",
+        "difficulty_aliases": {},
+        "records": [],
+    })
+    if split is not None:
+        entry["split"] = split
+    if title:
+        entry["title"] = title
+
+    pdir = resolve_h5_project_dir(ckey, corpus_root=corpus_root, fallback_roots=fallback_roots)
+    if pdir is not None:
+        entry["project_sha256"] = compute_h5_project_digest(pdir)
+        meta = extract_h5_project_meta(pdir, fallback_name=entry.get("title") or ckey)
+        if not title and (not entry.get("title") or entry["title"] == ckey):
+            entry["title"] = meta["title"]
+        if not entry.get("available_difficulties"):
+            entry["available_difficulties"] = meta["available_difficulties"]
+        entry["default_difficulty"] = meta["default_difficulty"]
+        entry["difficulty_aliases"] = {**meta["difficulty_aliases"], **(entry.get("difficulty_aliases") or {})}
+
+    norm_diff = _canonical_difficulty(difficulty, entry)
+    norm_ending = str(ending or "default").strip() or "default"
+    stamp = captured_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    records = [dict(r) for r in (entry.get("records") or ())]
+    updated = False
+    for rec in records:
+        if (
+            _canonical_difficulty(rec.get("difficulty"), entry) == norm_diff
+            and (str(rec.get("ending") or "default").strip() or "default") == norm_ending
+        ):
+            rec.update(
+                difficulty=norm_diff,
+                ending=norm_ending,
+                metric=metric,
+                top1_score=top1_score,
+                captured_at=stamp if top1_score is not None else rec.get("captured_at"),
+                note=note if note != "" else rec.get("note", ""),
+            )
+            updated = True
+            break
+    if not updated:
+        records.append({
+            "difficulty": norm_diff,
+            "ending": norm_ending,
+            "metric": metric,
+            "top1_score": top1_score,
+            "captured_at": stamp if top1_score is not None else None,
+            "note": note,
+        })
+    entry["records"] = records
+    _upsert_oracle_tower_list(oracle_data, entry)
+    save_oracle_file(oracle_data, path)
+    return entry
+
+
+def parse_leaderboard_text(text, *, entry=None, default_difficulty=None):
+    """Parse copied H5 leaderboard lines into `{(difficulty, ending): top1_score}`."""
+    known_diffs = list((entry or {}).get("available_difficulties") or ())
+    alias_map = {}
+    for k, v in _BUILTIN_DIFF_ALIASES.items():
+        if k != "default":
+            alias_map[k.lower()] = v
+    if entry and isinstance(entry.get("difficulty_aliases"), dict):
+        for k, v in entry["difficulty_aliases"].items():
+            alias_map[str(k).strip().lower()] = v
+    for d in known_diffs:
+        alias_map[d.lower()] = d
+
+    # Sort tokens longest-first so longer labels win over substrings.
+    diff_tokens = sorted(
+        ((tok, canon) for tok, canon in alias_map.items() if tok and tok not in ("default", "默认", "无")),
+        key=lambda item: -len(item[0]),
+    )
+    fallback_diff = (
+        default_difficulty
+        or (entry or {}).get("default_difficulty")
+        or ("default" if not known_diffs else known_diffs[0])
+    )
+    active_section_diff = None
+    best_scores = {}
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("//"):
+            continue
+
+        # Section heading such as `# 简单` or `[Hard]` with no score integers.
+        cleaned_dates = _DATE_RE.sub(" ", line)
+        cleaned_units = _UNIT_TOKEN_RE.sub(" ", cleaned_dates)
+        nums_raw = [int(m.group(0).replace(",", "")) for m in _SCORE_INT_RE.finditer(cleaned_units)]
+        low_line = line.lower()
+        if not nums_raw:
+            for tok, canon in diff_tokens:
+                if tok in low_line:
+                    active_section_diff = _canonical_difficulty(canon, entry)
+                    break
+            continue
+
+        # Skip pure header lines even if they contain digits like `Top 10`.
+        header_hits = sum(1 for kw in _HEADER_KEYWORDS if kw in low_line)
+        if header_hits >= 3 and len(nums_raw) <= 1 and ("top" in low_line or "前" in low_line):
+            continue
+
+        # Strip leading rank number only if another integer score remains on the line.
+        rank_stripped = _LEADING_RANK_RE.sub("", cleaned_units, count=1)
+        nums_after_rank = [int(m.group(0).replace(",", "")) for m in _SCORE_INT_RE.finditer(rank_stripped)]
+        working = rank_stripped if nums_after_rank else cleaned_units
+
+        # Extract ending tag before scanning numbers inside ending names (e.g. `结局1`).
+        matched_ending = "default"
+        working_no_ending = working
+        for pat in _ENDING_PATTERNS:
+            m_end = pat.search(working)
+            if m_end:
+                matched_ending = m_end.group(1).strip("[]()【】（）:：-—") or "default"
+                working_no_ending = working[: m_end.start()] + " " + working[m_end.end() :]
+                break
+
+        matched_diff = None
+        low_work = working.lower()
+        for tok, canon in diff_tokens:
+            if re.fullmatch(r"[a-z]+", tok):
+                if re.search(rf"\b{re.escape(tok)}\b", low_work):
+                    matched_diff = _canonical_difficulty(canon, entry)
+                    break
+            elif tok in low_work:
+                matched_diff = _canonical_difficulty(canon, entry)
+                break
+        if matched_diff is None:
+            matched_diff = _canonical_difficulty(active_section_diff or fallback_diff, entry)
+
+        score_nums = [int(m.group(0).replace(",", "")) for m in _SCORE_INT_RE.finditer(working_no_ending)]
+        if not score_nums:
+            continue
+        line_score = max(score_nums)
+        key = (matched_diff, matched_ending)
+        if key not in best_scores or line_score > best_scores[key]:
+            best_scores[key] = line_score
+
+    return [
+        {"difficulty": diff, "ending": ending, "top1_score": score}
+        for (diff, ending), score in best_scores.items()
+    ]
+
+
+def parse_board_file_into_oracle(
+    oracle_path,
+    board_file,
+    *,
+    tower_id=None,
+    corpus_key=None,
+    metric="exit_hp",
+    note="",
+    captured_at=None,
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+):
+    """Parse a copied leaderboard text file and batch-upsert `top1_score` entries into oracle JSON."""
+    ckey, _ = _normalize_corpus_and_tower_id(tower_id=tower_id, corpus_key=corpus_key)
+    path = Path(oracle_path)
+    oracle_data = load_oracle_file(path) if path.is_file() else {"schema_version": ORACLE_SCHEMA_VERSION, "towers": []}
+    entry = _oracle_entry_map(oracle_data).get(ckey)
+    if entry is None:
+        pdir = resolve_h5_project_dir(ckey, corpus_root=corpus_root, fallback_roots=fallback_roots)
+        if pdir is not None:
+            entry = extract_h5_project_meta(pdir, fallback_name=ckey)
+
+    text = Path(board_file).read_text(encoding="utf-8-sig")
+    parsed_rows = parse_leaderboard_text(text, entry=entry)
+    if not parsed_rows:
+        raise ValueError(f"No leaderboard score rows parsed from {board_file}")
+
+    updated_entry = None
+    for row in parsed_rows:
+        updated_entry = record_oracle_score(
+            path,
+            corpus_key=ckey,
+            top1_score=row["top1_score"],
+            difficulty=row["difficulty"],
+            ending=row["ending"],
+            metric=metric,
+            note=note,
+            captured_at=captured_at,
+            corpus_root=corpus_root,
+            fallback_roots=fallback_roots,
+        )
+    return parsed_rows, updated_entry
+
+
+def _select_aligned_record(entry, trial):
+    records = list(entry.get("records") or ())
+    if not records:
+        return None, "default"
+
+    raw_diff = (trial or {}).get("difficulty")
+    if raw_diff:
+        target_diff = _canonical_difficulty(raw_diff, entry)
+        cands = [
+            r for r in records
+            if _canonical_difficulty(r.get("difficulty"), entry) == target_diff
+        ]
+        if not cands:
+            return None, target_diff
+        scored = [r for r in cands if r.get("top1_score") is not None]
+        if scored:
+            scored.sort(key=lambda r: (0 if r.get("metric", "exit_hp") == "exit_hp" else 1, -int(r["top1_score"])))
+            return scored[0], target_diff
+        return cands[0], target_diff
+
+    def_diff = _canonical_difficulty(entry.get("default_difficulty") or "default", entry)
+    pref_diffs = [def_diff]
+    if "default" not in pref_diffs:
+        pref_diffs.append("default")
+    if "Normal" not in pref_diffs and "Normal" in (entry.get("available_difficulties") or ()):
+        pref_diffs.append("Normal")
+
+    for dname in pref_diffs:
+        cands = [r for r in records if _canonical_difficulty(r.get("difficulty"), entry) == dname]
+        scored = [r for r in cands if r.get("top1_score") is not None]
+        if scored:
+            scored.sort(key=lambda r: (0 if r.get("metric", "exit_hp") == "exit_hp" else 1, -int(r["top1_score"])))
+            return scored[0], dname
+    for dname in pref_diffs:
+        cands = [r for r in records if _canonical_difficulty(r.get("difficulty"), entry) == dname]
+        if cands:
+            return cands[0], dname
+
+    if len(records) == 1:
+        only = records[0]
+        return only, _canonical_difficulty(only.get("difficulty"), entry)
+    scored_any = [r for r in records if r.get("top1_score") is not None]
+    if scored_any and def_diff == "default":
+        scored_any.sort(key=lambda r: -int(r["top1_score"]))
+        chosen = scored_any[0]
+        return chosen, _canonical_difficulty(chosen.get("difficulty"), entry)
+    return records[0], _canonical_difficulty(records[0].get("difficulty"), entry)
+
+
+def evaluate_against_oracle(
+    screen_records,
+    oracle_data,
+    *,
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+):
+    """Post-hoc compare completed H5 screening/trial records against leaderboard oracle records."""
+    entry_map = _oracle_entry_map(oracle_data)
+    evaluations = []
+
+    for rec in screen_records:
+        ckey = rec.get("rel_path") or rec.get("name") or ""
+        entry = entry_map.get(ckey)
+        trial = rec.get("trial") or {}
+        trial_status = trial.get("status")
+
+        local_sha = rec.get("project_sha256")
+        pdir = None
+        if local_sha is None or entry is None:
+            proj_hint = rec.get("project_root")
+            pdir = (
+                resolve_h5_project_dir(proj_hint, corpus_root=corpus_root, fallback_roots=fallback_roots)
+                if proj_hint
+                else None
+            )
+            if pdir is None and ckey:
+                pdir = resolve_h5_project_dir(ckey, corpus_root=corpus_root, fallback_roots=fallback_roots)
+            if pdir is None and corpus_root is not None:
+                pdir = resolve_h5_project_dir(corpus_root, corpus_root=corpus_root, fallback_roots=fallback_roots)
+            if local_sha is None and pdir is not None:
+                try:
+                    local_sha = compute_h5_project_digest(pdir)
+                except FileNotFoundError:
+                    local_sha = None
+            if entry is None and pdir is not None and pdir.parent.name in entry_map:
+                ckey = pdir.parent.name
+                entry = entry_map[ckey]
+
+        if entry is None:
+            eval_item = {
+                "corpus_key": ckey,
+                "oracle_status": "pending_score",
+                "registered": False,
+                "aligned_difficulty": trial.get("difficulty") or "default",
+                "metric": None,
+                "top1_score": None,
+                "exit_hp": trial.get("exit_hp"),
+                "optimality_ratio": None,
+                "hp_gap": None,
+                "oracle_sha256": None,
+                "local_sha256": local_sha,
+            }
+            evaluations.append(eval_item)
+            continue
+
+        oracle_sha = entry.get("project_sha256")
+        matched_rec, aligned_diff = _select_aligned_record(entry, trial)
+        metric = (matched_rec or {}).get("metric", "exit_hp")
+        top1 = (matched_rec or {}).get("top1_score")
+
+        base = {
+            "corpus_key": ckey,
+            "title": entry.get("title") or ckey,
+            "split": entry.get("split", "calibration"),
+            "registered": True,
+            "aligned_difficulty": aligned_diff,
+            "ending": (matched_rec or {}).get("ending", "default"),
+            "metric": metric,
+            "top1_score": top1,
+            "exit_hp": trial.get("exit_hp"),
+            "optimality_ratio": None,
+            "hp_gap": None,
+            "oracle_sha256": oracle_sha,
+            "local_sha256": local_sha,
+        }
+
+        if oracle_sha and local_sha and oracle_sha != local_sha:
+            base["oracle_status"] = "version_mismatch"
+        elif top1 is None:
+            base["oracle_status"] = "pending_score"
+        elif metric != "exit_hp":
+            base["oracle_status"] = "non_hp_metric"
+        elif trial_status == "verified":
+            exit_hp = int(trial["exit_hp"])
+            top1_int = int(top1)
+            if exit_hp > top1_int:
+                base["oracle_status"] = "OVER_ORACLE_ALERT"
+                base["optimality_ratio"] = (exit_hp / top1_int) if top1_int > 0 else None
+                base["hp_gap"] = top1_int - exit_hp
+            elif exit_hp == top1_int:
+                base["oracle_status"] = "OPTIMAL_MATCH"
+                base["optimality_ratio"] = 1.0
+                base["hp_gap"] = 0
+            else:
+                base["oracle_status"] = "SUBOPTIMAL_GAP"
+                base["optimality_ratio"] = (exit_hp / top1_int) if top1_int > 0 else 0.0
+                base["hp_gap"] = top1_int - exit_hp
+        elif trial_status == "no_solution_within_budget":
+            base["oracle_status"] = "UNSOLVED_TARGET"
+            for fkey in ("best_near_req", "best_near_hp", "total_events", "expanded", "near_summary"):
+                if fkey in trial:
+                    base[fkey] = trial[fkey]
+        else:
+            base["oracle_status"] = "blocked_with_oracle"
+
+        evaluations.append(base)
+
+    return evaluations
+
+
+def format_oracle_cell(oracle_info):
+    """Render a compact Markdown cell for `H5_SCREEN_REPORT.md`."""
+    if not oracle_info:
+        return "待录入"
+    status = oracle_info.get("oracle_status")
+    top1 = oracle_info.get("top1_score")
+    if status in (None, "pending_score"):
+        return "待录入"
+    if status == "version_mismatch":
+        return "版本漂移 (`version_mismatch`)"
+    if status == "non_hp_metric":
+        return f"榜首 {top1}（非HP口径 `non_hp`）"
+    if status == "OVER_ORACLE_ALERT":
+        diff = int(oracle_info["exit_hp"]) - int(top1)
+        return f"`OVER_ORACLE_ALERT`（榜首 {top1}，超出 +{diff}）"
+    if status == "OPTIMAL_MATCH":
+        return f"榜首 {top1} / 达成率 100.0%"
+    if status == "SUBOPTIMAL_GAP":
+        ratio = oracle_info.get("optimality_ratio")
+        pct = f"{ratio * 100.0:.1f}%" if ratio is not None else "—"
+        gap = oracle_info.get("hp_gap")
+        return f"榜首 {top1} / 达成率 {pct}（差 {gap}）"
+    if status == "UNSOLVED_TARGET":
+        return f"榜首 {top1} / 未通关 (`UNSOLVED_TARGET`)"
+    if status == "blocked_with_oracle":
+        return f"榜首 {top1}（机制未支持）"
+    return "待录入"
+
+
+def probe_unsolved_frontier(project_dir, *, seconds=15.0, difficulty=None):
+    """Run solver strictly without oracle data to collect frontier `best_near_req` / `near_hp`."""
+    tower = load_h5mota(project_dir, difficulty=difficulty)
+    sol, stats = solve_tower(tower, seconds=seconds)
+    near_state = stats.get("best_near_state") or {}
+    near_parts = []
+    if near_state:
+        near_parts.append(
+            f"ATK={near_state.get('attack')}/DEF={near_state.get('defense')}/MDEF={near_state.get('ward')}"
+        )
+        if near_state.get("hatred"):
+            near_parts.append(f"hatred={near_state['hatred']}")
+    out = {
+        "solved": sol is not None,
+        "exit_hp": sol.state.hp if sol is not None else None,
+        "best_near_req": stats.get("best_near_req"),
+        "best_near_hp": stats.get("best_near_hp"),
+        "total_events": len(tower.events),
+        "expanded": stats.get("expanded"),
+        "elapsed_seconds": stats.get("elapsed_seconds"),
+        "near_summary": ", ".join(near_parts) if near_parts else "",
+    }
+    return out
+
+
+def render_oracle_gap_report(screen_records, evaluations, oracle_data):
+    """Render `docs/reports/H5_ORACLE_GAP_REPORT.md`."""
+    status_counts = Counter(ev["oracle_status"] for ev in evaluations)
+    rec_by_key = {(r.get("rel_path") or r.get("name")): r for r in screen_records}
+    entry_map = _oracle_entry_map(oracle_data)
+
+    static_evals = []
+    for ev in evaluations:
+        rec = rec_by_key.get(ev["corpus_key"], {})
+        if rec.get("tier") in ("S0_pure_static", "S1_classic_static", "S2_spatial_or_tool_static"):
+            static_evals.append((rec, ev))
+
+    lines = [
+        "# H5mota 离线榜首标尺与零泄露差距对标报告",
+        "",
+        "## 一、对标总览与防作弊隔离声明",
+        "",
+        "- **物理隔离契约**：求解内核（`static_solver` / `s2_accel` / `ir` / `rust_core` / `mota_rs`）零读取榜首标尺；本报告全部对标指标均在求解与 `verify_records(require_economy=True)` 彻底完成后离线计算。",
+        f"- 标尺库收录塔数：**{len(entry_map)}**（当前筛查对齐条目：**{len(evaluations)}**，静态可建模塔：**{len(static_evals)}**）",
+        "- 对标状态统计：" + "，".join(f"`{k}` **{v}**" for k, v in sorted(status_counts.items())),
+        "",
+        "## 二、静态塔求解与榜首差距明细",
+        "",
+        "| 标识 | 标题 | 分级 | 对齐难度 | 求解状态 / 出塔 HP | 榜首标尺分 | 达成率 / 差距 | 对标判定 | 未通塔前沿诊断 |",
+        "| :--- | :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |",
+    ]
+
+    for rec, ev in static_evals:
+        ckey = ev["corpus_key"]
+        title = ev.get("title") or ckey
+        tier = f"`{rec.get('tier')}`"
+        diff = f"`{ev.get('aligned_difficulty', 'default')}`"
+        trial = rec.get("trial") or {}
+        t_status = trial.get("status") or "—"
+        if t_status == "verified":
+            sol_col = f"`verified` / **{trial['exit_hp']}**（最低 {trial.get('lowest_hp')}，{trial.get('steps')} 步）"
+        elif t_status == "no_solution_within_budget":
+            sol_col = f"`no_solution_within_budget`（{trial.get('seconds_budget', 15):g}s）"
+        else:
+            sol_col = f"`{t_status}`"
+
+        top1 = ev.get("top1_score")
+        top1_col = str(top1) if top1 is not None else "待录入"
+        ostatus = ev["oracle_status"]
+        if ostatus == "OPTIMAL_MATCH":
+            gap_col = "100.0%（差 0）"
+        elif ostatus == "SUBOPTIMAL_GAP":
+            ratio = ev.get("optimality_ratio")
+            pct = f"{ratio * 100.0:.1f}%" if ratio is not None else "—"
+            gap_col = f"{pct}（差 {ev.get('hp_gap')}）"
+        elif ostatus == "OVER_ORACLE_ALERT":
+            gap_col = f"**超出 +{int(ev['exit_hp']) - int(top1)}**"
+        elif ostatus == "non_hp_metric":
+            gap_col = "非 HP 口径豁免"
+        else:
+            gap_col = "—"
+
+        near_req = ev.get("best_near_req", trial.get("best_near_req"))
+        near_hp = ev.get("best_near_hp", trial.get("best_near_hp"))
+        tot_ev = ev.get("total_events", trial.get("total_events"))
+        near_sum = ev.get("near_summary", trial.get("near_summary", ""))
+        if t_status == "no_solution_within_budget" and near_req is not None:
+            denom = f"/{tot_ev}" if tot_ev else ""
+            frontier_col = f"near_req={near_req}{denom}, near_hp={near_hp}"
+            if near_sum:
+                frontier_col += f" ({near_sum})"
+        else:
+            frontier_col = "—"
+
+        cells = (f"`{ckey}`", title, tier, diff, sol_col, top1_col, gap_col, f"`{ostatus}`", frontier_col)
+        lines.append("| " + " | ".join(map(_md_cell, cells)) + " |")
+
+    lines.extend([
+        "",
+        "## 三、标尺库指纹与录入台账（全量）",
+        "",
+        "| 标识 | 标题 | 划分 (`split`) | 脚本指纹 (`project_sha256` 前12位) | 可用难度 | 已录入标尺条数 |",
+        "| :--- | :--- | :--- | :--- | :--- | ---: |",
+    ])
+    for ckey, entry in sorted(entry_map.items()):
+        sha_short = (entry.get("project_sha256") or "—")[:12]
+        diffs = ", ".join(entry.get("available_difficulties") or ()) or "default"
+        recs = entry.get("records") or ()
+        scored_cnt = sum(1 for r in recs if r.get("top1_score") is not None)
+        cells = (
+            f"`{ckey}`",
+            entry.get("title") or ckey,
+            f"`{entry.get('split', 'calibration')}`",
+            f"`{sha_short}`",
+            diffs,
+            f"{scored_cnt}/{len(recs)}",
+        )
+        lines.append("| " + " | ".join(map(_md_cell, cells)) + " |")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def generate_oracle_gap_report(
+    *,
+    catalog_path=DEFAULT_H5_CATALOG,
+    oracle_path=DEFAULT_H5_ORACLE,
+    report_path=DEFAULT_H5_ORACLE_REPORT,
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+    probe_seconds=15.0,
+):
+    """Load screening catalog + oracle JSON, probe unsolved frontiers if needed, and write gap report."""
+    oracle_data = load_oracle_file(oracle_path)
+    cat_file = Path(catalog_path)
+    if not cat_file.is_file():
+        from .h5_screen import screen_h5_corpus
+        _, screen_records = screen_h5_corpus(
+            corpus_root,
+            json_out=cat_file,
+            solve_seconds=probe_seconds if probe_seconds and probe_seconds > 0 else None,
+        )
+    else:
+        raw_cat = json.loads(cat_file.read_text(encoding="utf-8"))
+        screen_records = [dict(r) for r in raw_cat.get("towers", ())]
+
+    if probe_seconds is not None and probe_seconds > 0:
+        for rec in screen_records:
+            trial = dict(rec.get("trial") or {})
+            if (
+                rec.get("tier") in ("S0_pure_static", "S1_classic_static", "S2_spatial_or_tool_static")
+                and trial.get("status") == "no_solution_within_budget"
+                and "best_near_req" not in trial
+            ):
+                ckey = rec.get("rel_path") or rec.get("name")
+                pdir = resolve_h5_project_dir(ckey, corpus_root=corpus_root, fallback_roots=fallback_roots)
+                if pdir is not None:
+                    frontier = probe_unsolved_frontier(pdir, seconds=probe_seconds)
+                    trial.update(
+                        best_near_req=frontier["best_near_req"],
+                        best_near_hp=frontier["best_near_hp"],
+                        total_events=frontier["total_events"],
+                        expanded=frontier["expanded"],
+                        near_summary=frontier["near_summary"],
+                    )
+                    rec["trial"] = trial
+
+    evaluations = evaluate_against_oracle(
+        screen_records,
+        oracle_data,
+        corpus_root=corpus_root,
+        fallback_roots=fallback_roots,
+    )
+    md = render_oracle_gap_report(screen_records, evaluations, oracle_data)
+    if report_path is not None:
+        out_path = Path(report_path)
+        _write_atomic_bytes(out_path, md.encode("utf-8"))
+    return evaluations, md
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_ing = sub.add_parser("ingest-local", help="Extract pure-text .js scripts from a local .zip or folder")
+    p_ing.add_argument("source", type=Path, help="Local .zip archive or game folder")
+    p_ing.add_argument("--id", dest="tower_id", help="Tower ID (writes to h5mota_<id>)")
+    p_ing.add_argument("--corpus-key", help="Explicit corpus directory key")
+    p_ing.add_argument("--dest", type=Path, default=DEFAULT_H5_CORPUS, help="Destination H5 corpus root")
+
+    p_fet = sub.add_parser("fetch", help="Fetch text-only H5 project scripts and write local manifest.json")
+    p_fet.add_argument("--id", dest="tower_id", required=True, help="H5mota tower identifier")
+    p_fet.add_argument("--dest", type=Path, default=DEFAULT_H5_CORPUS, help="Destination H5 corpus root")
+    p_fet.add_argument("--delay", type=float, default=0.8, help="Polite delay between requests in seconds")
+    p_fet.add_argument("--max-floors", type=int, default=40, help="Pre-screen floor count cap")
+    p_fet.add_argument("--offline", action="store_true", help="Inspect cached local files only")
+    p_fet.add_argument("--refresh", action="store_true", help="Re-fetch files even when cached")
+
+    p_init = sub.add_parser("init-skeleton", help="Initialize or refresh datasets/h5_leaderboard_oracle.json")
+    p_init.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
+    p_init.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Target oracle JSON path")
+    p_init.add_argument("--split", choices=VALID_SPLITS, default="calibration")
+
+    p_rec = sub.add_parser("record-score", help="Record or update a verified leaderboard top1_score")
+    p_rec.add_argument("--id", dest="tower_id", help="Tower ID (e.g. 24)")
+    p_rec.add_argument("--corpus-key", help="Explicit corpus key (e.g. h5mota_24)")
+    p_rec.add_argument("--score", type=int, required=True, help="Top-1 integer score on official leaderboard")
+    p_rec.add_argument("--difficulty", default="default", help="Difficulty name or Chinese label")
+    p_rec.add_argument("--ending", default="default", help="Ending label (default: default)")
+    p_rec.add_argument("--metric", choices=VALID_METRICS, default="exit_hp")
+    p_rec.add_argument("--split", choices=VALID_SPLITS, help="Optional calibration/holdout split override")
+    p_rec.add_argument("--note", default="", help="Optional provenance note")
+    p_rec.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE)
+    p_rec.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS)
+
+    p_brd = sub.add_parser("parse-board", help="Batch-parse copied leaderboard text rows for a tower")
+    p_brd.add_argument("board_file", type=Path, help="Local text file containing copied leaderboard rows")
+    p_brd.add_argument("--id", dest="tower_id", help="Tower ID")
+    p_brd.add_argument("--corpus-key", help="Explicit corpus key")
+    p_brd.add_argument("--metric", choices=VALID_METRICS, default="exit_hp")
+    p_brd.add_argument("--note", default="", help="Optional provenance note")
+    p_brd.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE)
+    p_brd.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS)
+
+    p_rep = sub.add_parser("report", help="Generate offline zero-leakage H5 oracle gap report")
+    p_rep.add_argument("--catalog", type=Path, default=DEFAULT_H5_CATALOG, help="H5 screening catalog JSON")
+    p_rep.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Leaderboard oracle JSON")
+    p_rep.add_argument("--report", type=Path, default=DEFAULT_H5_ORACLE_REPORT, help="Output Markdown path")
+    p_rep.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
+    p_rep.add_argument("--probe-seconds", type=float, default=15.0, help="Frontier probe budget for unsolved towers")
+
+    args = parser.parse_args(argv)
+
+    if args.cmd == "ingest-local":
+        res = ingest_local_h5(
+            args.source,
+            tower_id=args.tower_id,
+            corpus_key=args.corpus_key,
+            dest_root=args.dest,
+        )
+        print(
+            f"{res['corpus_key']}: tier={res['tier']} files={len(res['files'])} "
+            f"sha256={res['project_sha256'][:12]} blocker={res['blocker'] or '-'}"
+        )
+    elif args.cmd == "fetch":
+        res = fetch_h5_for_oracle(
+            args.tower_id,
+            dest_root=args.dest,
+            delay=args.delay,
+            max_floors=args.max_floors,
+            offline=args.offline,
+            refresh=args.refresh,
+        )
+        sha_short = (res.get("project_sha256") or "-")[:12]
+        print(f"{res['name']}: stage={res['stage']} fetched={len(res['fetched_files'])} sha256={sha_short}")
+    elif args.cmd == "init-skeleton":
+        existing = load_oracle_file(args.oracle) if args.oracle.is_file() else None
+        data = build_oracle_skeleton(args.corpus, existing_oracle=existing, default_split=args.split)
+        save_oracle_file(data, args.oracle)
+        print(f"Initialized {len(data['towers'])} H5 oracle entries in {args.oracle}")
+    elif args.cmd == "record-score":
+        entry = record_oracle_score(
+            args.oracle,
+            tower_id=args.tower_id,
+            corpus_key=args.corpus_key,
+            top1_score=args.score,
+            difficulty=args.difficulty,
+            ending=args.ending,
+            metric=args.metric,
+            split=args.split,
+            note=args.note,
+            corpus_root=args.corpus,
+        )
+        print(f"Updated {entry['corpus_key']} ({entry['title']}) in {args.oracle}")
+    elif args.cmd == "parse-board":
+        parsed, entry = parse_board_file_into_oracle(
+            args.oracle,
+            args.board_file,
+            tower_id=args.tower_id,
+            corpus_key=args.corpus_key,
+            metric=args.metric,
+            note=args.note,
+            corpus_root=args.corpus,
+        )
+        print(f"Parsed {len(parsed)} leaderboard record(s) for {entry['corpus_key']} -> {args.oracle}")
+    elif args.cmd == "report":
+        evals, _ = generate_oracle_gap_report(
+            catalog_path=args.catalog,
+            oracle_path=args.oracle,
+            report_path=args.report,
+            corpus_root=args.corpus,
+            probe_seconds=args.probe_seconds,
+        )
+        counts = Counter(e["oracle_status"] for e in evals)
+        print(f"Wrote H5 oracle gap report ({len(evals)} towers): {dict(counts)} -> {args.report}")
+
+
+if __name__ == "__main__":
+    main()

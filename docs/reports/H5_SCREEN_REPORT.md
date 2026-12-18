@@ -21,16 +21,16 @@
 
 ## 三、逐塔筛选明细
 
-| 目标 | 阶段 | 分级 | 层数 | 怪物总数 | 商店 | 阻塞 / 说明 | 试解 |
-| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |
-| `ckcz123__mota-js` | `full` | `S2_gimmick_or_unsupported` | 4 | 3 | 0 | unsupported_item:floors/sample0.js (8,1): usable or equippable item 'earthquake' | — |
-| `FishieJ__OneStepToHell` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | custom_combat_formula:plugins.js: plugin 'init' overrides combat/damage hook 'getDamage' | — |
-| `h5mota_51` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin 'statusBar' | — |
-| `h5mota_24` | `full` | `S1_classic_static` | 27 | 245 | 6 | shops=6 | `verified`（预算 15s），出塔 HP 14180，最低 HP 1，826 条回放记录 |
-| `h5mota_wucengxiaota` | `full` | `S2_spatial_or_tool_static` | 5 | 166 | 0 | lavaNet=26，zone=25，oneWay=19，pincer=28，hatred=45，snipe=9，selfDestruct=15 | `no_solution_within_budget`（预算 15s） |
-| `h5mota_5cengxiaota9` | `full` | `S2_gimmick_or_unsupported` | 5 | 3 | 0 | unsupported_item:floors/MT0.js (0,1): usable or equippable item 'jumpShoes' | — |
-| `h5mota_zhlxxttwo` | `full` | `S0_pure_static` | 4 | 45 | 0 | — | `verified`（预算 15s），出塔 HP 10，最低 HP 4，176 条回放记录 |
-| `h5mota_Hedgehogqinmin1` | `full` | `S0_pure_static` | 5 | 55 | 0 | — | `verified`（预算 15s），难度 Blind，出塔 HP 119，最低 HP 100，110 条回放记录 |
-| `h5mota_point_practice` | `full` | `S2_spatial_or_tool_static` | 4 | 53 | 0 | afterBattle_teleport=3，addPoint=49，lifeWand=99 | `verified`（预算 15s），出塔 HP 35000000065，最低 HP 2，178 条回放记录 |
-| `h5mota_zhlx10` | `full` | `S1_classic_static` | 12 | 134 | 2 | shops=2 | `verified`（预算 15s），出塔 HP 6116，最低 HP 35，438 条回放记录 |
-| `h5mota_jdst` | `full` | `S2_spatial_or_tool_static` | 1 | 40 | 0 | lavaNet=4，zone=1，bombs=1 | `verified`（预算 15s），难度 Easy，出塔 HP 1211，最低 HP 24，99 条回放记录 |
+| 目标 | 阶段 | 分级 | 层数 | 怪物总数 | 商店 | 阻塞 / 说明 | 试解 | 榜首对标 |
+| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- | :--- |
+| `ckcz123__mota-js` | `full` | `S2_gimmick_or_unsupported` | 4 | 3 | 0 | unsupported_item:floors/sample0.js (8,1): usable or equippable item 'earthquake' | — | 待录入 |
+| `FishieJ__OneStepToHell` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | custom_combat_formula:plugins.js: plugin 'init' overrides combat/damage hook 'getDamage' | — | 待录入 |
+| `h5mota_51` | `prescreen` | `S2_gimmick_or_unsupported` | — | — | — | nonstandard_gimmick:plugins.js: unrecognized body for plugin 'statusBar' | — | 待录入 |
+| `h5mota_24` | `full` | `S1_classic_static` | 27 | 245 | 6 | shops=6 | `verified`（预算 15s），出塔 HP 14180，最低 HP 1，826 条回放记录 | 待录入 |
+| `h5mota_wucengxiaota` | `full` | `S2_spatial_or_tool_static` | 5 | 166 | 0 | lavaNet=26，zone=25，oneWay=19，pincer=28，hatred=45，snipe=9，selfDestruct=15 | `no_solution_within_budget`（预算 15s） | 待录入 |
+| `h5mota_5cengxiaota9` | `full` | `S2_gimmick_or_unsupported` | 5 | 3 | 0 | unsupported_item:floors/MT0.js (0,1): usable or equippable item 'jumpShoes' | — | 待录入 |
+| `h5mota_zhlxxttwo` | `full` | `S0_pure_static` | 4 | 45 | 0 | — | `verified`（预算 15s），出塔 HP 10，最低 HP 4，176 条回放记录 | 待录入 |
+| `h5mota_Hedgehogqinmin1` | `full` | `S0_pure_static` | 5 | 55 | 0 | — | `verified`（预算 15s），难度 Blind，出塔 HP 119，最低 HP 100，110 条回放记录 | 待录入 |
+| `h5mota_point_practice` | `full` | `S2_spatial_or_tool_static` | 4 | 53 | 0 | afterBattle_teleport=3，addPoint=49，lifeWand=99 | `verified`（预算 15s），出塔 HP 35000000065，最低 HP 2，178 条回放记录 | 待录入 |
+| `h5mota_zhlx10` | `full` | `S1_classic_static` | 12 | 134 | 2 | shops=2 | `verified`（预算 15s），出塔 HP 6116，最低 HP 35，438 条回放记录 | 待录入 |
+| `h5mota_jdst` | `full` | `S2_spatial_or_tool_static` | 1 | 40 | 0 | lavaNet=4，zone=1，bombs=1 | `verified`（预算 15s），难度 Easy，出塔 HP 1211，最低 HP 24，99 条回放记录 | 待录入 |

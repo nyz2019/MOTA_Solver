@@ -1,0 +1,399 @@
+{
+  "schema_version": 1,
+  "towers": [
+    {
+      "corpus_key": "FishieJ__OneStepToHell",
+      "tower_id": "FishieJ__OneStepToHell",
+      "title": "一夜登天！",
+      "split": "calibration",
+      "project_sha256": "d364bd3916096c31965d3ce1eb9ed40a31f9911bdaa6d0019882eafc93bc25d6",
+      "available_difficulties": [
+        "Blind",
+        "Easy",
+        "Hard"
+      ],
+      "default_difficulty": "default",
+      "difficulty_aliases": {
+        "乱撞": "Blind",
+        "Blind": "Blind",
+        "blind": "Blind",
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy",
+        "困难": "Hard",
+        "Hard": "Hard",
+        "hard": "Hard"
+      },
+      "records": [
+        {
+          "difficulty": "Blind",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "ckcz123__mota-js",
+      "tower_id": "ckcz123__mota-js",
+      "title": "魔塔样板",
+      "split": "calibration",
+      "project_sha256": "847aa524111c09d24e88e0694f8fe5b6d09227b20fa3e4abed754d83249ed070",
+      "available_difficulties": [
+        "Easy",
+        "Normal",
+        "Hard"
+      ],
+      "default_difficulty": "Normal",
+      "difficulty_aliases": {
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy",
+        "普通": "Normal",
+        "Normal": "Normal",
+        "normal": "Normal",
+        "困难": "Hard",
+        "Hard": "Hard",
+        "hard": "Hard"
+      },
+      "records": [
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Normal",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_24",
+      "tower_id": "24",
+      "title": "24层魔塔",
+      "split": "calibration",
+      "project_sha256": "9f35b434611c79be0f64b7237828c76cb67a07e4da5820b3db38f99fbbe1a8d0",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_51",
+      "tower_id": "51",
+      "title": "50层魔塔",
+      "split": "calibration",
+      "project_sha256": "18095abbea71f1f3cd1e9b8ec399cbf85b7b62cc5de359343d33d2bc821d6c3a",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_5cengxiaota9",
+      "tower_id": "5cengxiaota9",
+      "title": "5层小塔9",
+      "split": "calibration",
+      "project_sha256": "4221d80395bce61a51facc374e2174c0feccb4777783461fb12a72d614bf7ad0",
+      "available_difficulties": [
+        "Looming",
+        "Haunting"
+      ],
+      "default_difficulty": "Haunting",
+      "difficulty_aliases": {
+        "隐蔽": "Looming",
+        "Looming": "Looming",
+        "looming": "Looming",
+        "萦绕": "Haunting",
+        "Haunting": "Haunting",
+        "haunting": "Haunting"
+      },
+      "records": [
+        {
+          "difficulty": "Looming",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Haunting",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_Hedgehogqinmin1",
+      "tower_id": "Hedgehogqinmin1",
+      "title": "小刺猬亲民塔1",
+      "split": "calibration",
+      "project_sha256": "ad0b25556d24d3152479611bb3e85b6a954b6a04508a37f6bc724a57ab89b167",
+      "available_difficulties": [
+        "Blind",
+        "Easy",
+        "Normal"
+      ],
+      "default_difficulty": "Normal",
+      "difficulty_aliases": {
+        "乱撞": "Blind",
+        "Blind": "Blind",
+        "blind": "Blind",
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy",
+        "一般": "Normal",
+        "Normal": "Normal",
+        "normal": "Normal"
+      },
+      "records": [
+        {
+          "difficulty": "Blind",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Normal",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_jdst",
+      "tower_id": "jdst",
+      "title": "简单水塔",
+      "split": "calibration",
+      "project_sha256": "218633e41c7aa7788fc1d3b722f98af94687e02635980b4349d7bc3bb68d58b4",
+      "available_difficulties": [
+        "Easy",
+        "Normal"
+      ],
+      "default_difficulty": "Normal",
+      "difficulty_aliases": {
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy",
+        "普通": "Normal",
+        "Normal": "Normal",
+        "normal": "Normal"
+      },
+      "records": [
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Normal",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_point_practice",
+      "tower_id": "point_practice",
+      "title": "加点练习小塔",
+      "split": "calibration",
+      "project_sha256": "082619c25e4d25ac1a8931538b76e628d86cde1de56af6441511b250ebc51c9b",
+      "available_difficulties": [
+        "Easy"
+      ],
+      "default_difficulty": "Easy",
+      "difficulty_aliases": {
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy"
+      },
+      "records": [
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_wucengxiaota",
+      "tower_id": "wucengxiaota",
+      "title": "5层小塔",
+      "split": "calibration",
+      "project_sha256": "dfb1f29da166ae191eeac4b3ae6ead4b76c10fd383df5bf95a1d16a4e8f234d5",
+      "available_difficulties": [
+        "Easy",
+        "Normal",
+        "Hard",
+        "Hell"
+      ],
+      "default_difficulty": "Normal",
+      "difficulty_aliases": {
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy",
+        "普通": "Normal",
+        "Normal": "Normal",
+        "normal": "Normal",
+        "困难": "Hard",
+        "Hard": "Hard",
+        "hard": "Hard",
+        "噩梦": "Hell",
+        "Hell": "Hell",
+        "hell": "Hell"
+      },
+      "records": [
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Normal",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Hard",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        },
+        {
+          "difficulty": "Hell",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_zhlx10",
+      "tower_id": "zhlx10",
+      "title": "转换练习小塔10",
+      "split": "calibration",
+      "project_sha256": "2b8d020af4c27f02fb68ef5e547c2865ccded924a922940f345f8972d38b76b4",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_zhlxxttwo",
+      "tower_id": "zhlxxttwo",
+      "title": "转换练习小塔2",
+      "split": "calibration",
+      "project_sha256": "29f491d3f554be17efd495b9a025006e4be174b941c80c9cb91ca1c647767773",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": null,
+          "captured_at": null,
+          "note": ""
+        }
+      ]
+    }
+  ]
+}

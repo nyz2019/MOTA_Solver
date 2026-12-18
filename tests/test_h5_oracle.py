@@ -1,0 +1,391 @@
+import json
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
+
+from mota.h5_oracle import (
+    DEFAULT_H5_ORACLE,
+    ORACLE_SCHEMA_VERSION,
+    build_oracle_skeleton,
+    compute_h5_project_digest,
+    evaluate_against_oracle,
+    fetch_h5_for_oracle,
+    format_oracle_cell,
+    generate_oracle_gap_report,
+    ingest_local_h5,
+    load_oracle_file,
+    main as oracle_main,
+    parse_board_file_into_oracle,
+    parse_leaderboard_text,
+    record_oracle_score,
+    save_oracle_file,
+)
+from mota.h5_screen import render_h5_report, screen_h5_corpus
+from mota.paths import PROJECT_ROOT
+from tests.test_h5_screen import _sample_files
+
+
+def _write_sample_tree(project_dir, files, *, crlf=False, with_bom=False):
+    pdir = Path(project_dir)
+    for rel, text in files.items():
+        body = text.replace("\n", "\r\n") if crlf else text
+        raw = ("\ufeff" + body).encode("utf-8") if with_bom else body.encode("utf-8")
+        out = pdir / rel
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(raw)
+
+
+class H5OracleTests(unittest.TestCase):
+    def test_project_digest_is_deterministic_across_eol_bom_and_sensitive_to_js_edits(self):
+        files = _sample_files(shop=True, functions_src="var functions_t = {};")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            lf_dir = root / "lf_tower" / "project"
+            crlf_dir = root / "crlf_tower" / "dist" / "project"
+            _write_sample_tree(lf_dir, files, crlf=False, with_bom=False)
+            _write_sample_tree(crlf_dir, files, crlf=True, with_bom=True)
+            # Extra binary clutter must not alter core project digest.
+            (crlf_dir / "images").mkdir(parents=True, exist_ok=True)
+            (crlf_dir / "images" / "hero.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x01")
+            (crlf_dir.parent / "libs").mkdir(parents=True, exist_ok=True)
+            (crlf_dir.parent / "libs" / "core.js").write_text("var core = {};", encoding="utf-8")
+
+            sha_lf = compute_h5_project_digest(root / "lf_tower")
+            sha_crlf = compute_h5_project_digest(root / "crlf_tower")
+            self.assertEqual(len(sha_lf), 64)
+            self.assertEqual(sha_lf, sha_crlf)
+
+            # Mutating floor script changes digest immediately.
+            (crlf_dir / "floors" / "F1.js").write_text(
+                files["floors/F1.js"] + "\n// version 2\n", encoding="utf-8"
+            )
+            self.assertNotEqual(sha_lf, compute_h5_project_digest(root / "crlf_tower"))
+
+    def test_ingest_local_filters_binaries_from_zip_and_nested_dir_with_matching_sha(self):
+        files = _sample_files(shop=True, functions_src="var functions_t = {};")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # 1. Nested local directory with binary/junk clutter.
+            nested_src = root / "raw_dir" / "OuterFolder" / "dist" / "project"
+            _write_sample_tree(nested_src, files)
+            (nested_src / "images").mkdir(parents=True, exist_ok=True)
+            (nested_src / "images" / "bg.png").write_bytes(b"\x89PNG\x00binary")
+            (nested_src / "sounds").mkdir(parents=True, exist_ok=True)
+            (nested_src / "sounds" / "bgm.mp3").write_bytes(b"ID3\x00\xff\xfb")
+            (nested_src / "libs").mkdir(parents=True, exist_ok=True)
+            (nested_src / "libs" / "engine.js").write_text("var eng = 1;", encoding="utf-8")
+            (nested_src / "floors" / "preview.png").write_bytes(b"\x89PNG\x00floor")
+            (nested_src.parent / "launcher.exe").write_bytes(b"MZ\x90\x00\x03\x00")
+
+            # 2. Local .zip archive with wrapper directories and binary clutter.
+            zip_path = root / "bundle.zip"
+            with zipfile.ZipFile(zip_path, "w") as zf:
+                for rel, text in files.items():
+                    zf.writestr(f"ZipWrapper/GameV1/project/{rel}", text)
+                zf.writestr("ZipWrapper/GameV1/Game.exe", b"MZ\x00\x00")
+                zf.writestr("ZipWrapper/GameV1/libs/maps.js", "var libs_maps = {};")
+                zf.writestr("ZipWrapper/GameV1/project/images/title.png", b"\x89PNG\x00")
+                zf.writestr("ZipWrapper/GameV1/project/bgms/ost.mp3", b"ID3\x00")
+                zf.writestr("ZipWrapper/GameV1/project/libs/sub.js", "var sub = {};")
+
+            corpus_dest = root / "h5_corpus"
+            res_dir = ingest_local_h5(root / "raw_dir", tower_id="demo_dir", dest_root=corpus_dest)
+            res_zip = ingest_local_h5(zip_path, tower_id="demo_zip", dest_root=corpus_dest)
+
+            self.assertEqual(res_dir["corpus_key"], "h5mota_demo_dir")
+            self.assertEqual(res_zip["corpus_key"], "h5mota_demo_zip")
+            self.assertEqual(res_dir["tier"], "S1_classic_static")
+            self.assertEqual(res_zip["tier"], "S1_classic_static")
+            self.assertEqual(res_dir["project_sha256"], res_zip["project_sha256"])
+
+            expected_files = sorted(files.keys())
+            for ckey in ("h5mota_demo_dir", "h5mota_demo_zip"):
+                dest_tower = corpus_dest / ckey
+                self.assertTrue((dest_tower / "manifest.json").is_file())
+                manifest = json.loads((dest_tower / "manifest.json").read_text(encoding="utf-8"))
+                self.assertEqual(manifest["all_js_files"], expected_files)
+                # Ensure zero .png, .mp3, .exe, or libs/ exist anywhere in ingested directory.
+                all_ingested = sorted(
+                    p.relative_to(dest_tower / "project").as_posix()
+                    for p in (dest_tower / "project").rglob("*")
+                    if p.is_file()
+                )
+                self.assertEqual(all_ingested, expected_files)
+
+            # Zip-slip path traversal must be rejected.
+            bad_zip = root / "bad.zip"
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../escape.js", "var bad = 1;")
+            with self.assertRaises(ValueError):
+                ingest_local_h5(bad_zip, tower_id="bad", dest_root=corpus_dest)
+
+    def test_fetch_subcommand_uses_mock_opener_offline_and_writes_manifest(self):
+        files = _sample_files(shop=False)
+        requested = []
+
+        def mock_opener(url, timeout):
+            rel = url.split("/project/", 1)[1]
+            requested.append(rel)
+            if rel in files:
+                return 200, files[rel].encode("utf-8")
+            return 404, b""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            corpus_dest = Path(tmp) / "corpus"
+            res = fetch_h5_for_oracle(
+                "mock99",
+                dest_root=corpus_dest,
+                delay=0,
+                opener=mock_opener,
+            )
+            self.assertEqual(res["stage"], "full")
+            self.assertIsNotNone(res["project_sha256"])
+            self.assertTrue(Path(res["manifest_path"]).is_file())
+            self.assertIn("floors/F1.js", requested)
+
+            requested.clear()
+            res_offline = fetch_h5_for_oracle(
+                "mock99",
+                dest_root=corpus_dest,
+                delay=0,
+                offline=True,
+                opener=mock_opener,
+            )
+            self.assertEqual(res_offline["stage"], "full")
+            self.assertEqual(requested, [])
+            self.assertEqual(res_offline["project_sha256"], res["project_sha256"])
+
+    def test_record_score_parse_board_and_all_evaluate_branches(self):
+        files_multi = _sample_files(shop=False)
+        files_multi["data.js"] = (
+            "var data_t = {\n"
+            "  main: {\n"
+            "    floorIds: ['F1'],\n"
+            "    levelChoose: [\n"
+            "      {title: '乱撞', name: 'Blind', action: [{type: 'comment', text: 'c'}]},\n"
+            "      {title: '简单', name: 'Easy', action: []},\n"
+            "      {title: '普通', name: 'Normal', action: []}\n"
+            "    ]\n"
+            "  },\n"
+            "  firstData: {title: '多难度测试塔', floorId: 'F1', hero: {loc: {x: 0, y: 0}, hp: 50, atk: 5, def: 2, money: 0}},\n"
+            "  values: {redGem: 2, redPotion: 10}\n"
+            "};"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            corpus = root / "corpus"
+            for key, title in (
+                ("h5mota_opt", "满分塔"),
+                ("h5mota_gap", "差距塔"),
+                ("h5mota_over", "超分告警塔"),
+                ("h5mota_drift", "漂移塔"),
+                ("h5mota_unsolved", "未通目标塔"),
+                ("h5mota_nonhp", "非血量口径塔"),
+                ("h5mota_pending", "待录入塔"),
+            ):
+                custom = dict(_sample_files(shop=False))
+                custom["data.js"] = custom["data.js"].replace("测试H5塔", title)
+                _write_sample_tree(corpus / key / "project", custom)
+            _write_sample_tree(corpus / "h5mota_multi" / "project", files_multi)
+
+            oracle_path = root / "oracle.json"
+            skeleton = build_oracle_skeleton(corpus, fallback_roots=())
+            save_oracle_file(skeleton, oracle_path)
+
+            # Verify skeleton defaults all scores to None (zero fabricated scores).
+            loaded = load_oracle_file(oracle_path)
+            self.assertEqual(loaded["schema_version"], ORACLE_SCHEMA_VERSION)
+            self.assertEqual(len(loaded["towers"]), 8)
+            for t in loaded["towers"]:
+                self.assertTrue(all(r["top1_score"] is None for r in t["records"]))
+
+            # Record scores via record_oracle_score.
+            record_oracle_score(oracle_path, corpus_key="h5mota_opt", top1_score=1000, corpus_root=corpus, fallback_roots=())
+            record_oracle_score(oracle_path, corpus_key="h5mota_gap", top1_score=2000, corpus_root=corpus, fallback_roots=())
+            record_oracle_score(oracle_path, corpus_key="h5mota_over", top1_score=500, corpus_root=corpus, fallback_roots=())
+            record_oracle_score(oracle_path, corpus_key="h5mota_drift", top1_score=800, corpus_root=corpus, fallback_roots=())
+            record_oracle_score(oracle_path, corpus_key="h5mota_unsolved", top1_score=9999, corpus_root=corpus, fallback_roots=())
+            record_oracle_score(
+                oracle_path,
+                corpus_key="h5mota_nonhp",
+                top1_score=42,
+                metric="non_hp",
+                note="按攻击力计分",
+                corpus_root=corpus,
+                fallback_roots=(),
+            )
+
+            # Batch-parse copied leaderboard text for h5mota_multi (Easy & Normal scored, Blind left pending).
+            board_txt = root / "board.txt"
+            board_txt.write_text(
+                "排名\t昵称\t难度\t结局\t分数\t提交时间\n"
+                "1\tPlayerA\t简单\t完美结局\t1,500\t120步\t2026-12-10 18:30\n"
+                "2\tPlayerB\t简单\t完美结局\t1,420\t125步\t2026-12-09\n"
+                "# 普通\n"
+                "1. PlayerC  980  140步  2026-12-11\n",
+                encoding="utf-8",
+            )
+            parsed_rows, _ = parse_board_file_into_oracle(
+                oracle_path,
+                board_txt,
+                corpus_key="h5mota_multi",
+                corpus_root=corpus,
+                fallback_roots=(),
+            )
+            parsed_by_diff = {(r["difficulty"], r["ending"]): r["top1_score"] for r in parsed_rows}
+            self.assertEqual(parsed_by_diff[("Easy", "完美结局")], 1500)
+            self.assertEqual(parsed_by_diff[("Normal", "default")], 980)
+
+            # Introduce version drift on h5mota_drift AFTER recording oracle sha256.
+            drift_floor = corpus / "h5mota_drift" / "project" / "floors" / "F1.js"
+            drift_floor.write_text(drift_floor.read_text(encoding="utf-8") + "\n// hotfix\n", encoding="utf-8")
+
+            oracle_data = load_oracle_file(oracle_path)
+            screen_records = [
+                {"rel_path": "h5mota_opt", "tier": "S0_pure_static", "trial": {"status": "verified", "exit_hp": 1000}},
+                {"rel_path": "h5mota_gap", "tier": "S0_pure_static", "trial": {"status": "verified", "exit_hp": 1500}},
+                {"rel_path": "h5mota_over", "tier": "S0_pure_static", "trial": {"status": "verified", "exit_hp": 620}},
+                {"rel_path": "h5mota_drift", "tier": "S0_pure_static", "trial": {"status": "verified", "exit_hp": 800}},
+                {
+                    "rel_path": "h5mota_unsolved",
+                    "tier": "S2_spatial_or_tool_static",
+                    "trial": {"status": "no_solution_within_budget", "best_near_req": 180, "best_near_hp": 3200},
+                },
+                {"rel_path": "h5mota_nonhp", "tier": "S1_classic_static", "trial": {"status": "verified", "exit_hp": 9999}},
+                {"rel_path": "h5mota_pending", "tier": "S0_pure_static", "trial": {"status": "verified", "exit_hp": 300}},
+                # Multi-difficulty alignment: Easy solved -> matches Easy (1500)
+                {
+                    "rel_path": "h5mota_multi",
+                    "tier": "S0_pure_static",
+                    "trial": {"status": "verified", "difficulty": "Easy", "exit_hp": 1200},
+                },
+                # Multi-difficulty alignment: Blind solved -> Blind has no score -> must stay pending_score!
+                {
+                    "rel_path": "h5mota_multi",
+                    "tier": "S0_pure_static",
+                    "trial": {"status": "verified", "difficulty": "Blind", "exit_hp": 1200},
+                },
+            ]
+            evals = evaluate_against_oracle(
+                screen_records, oracle_data, corpus_root=corpus, fallback_roots=()
+            )
+
+            self.assertEqual(evals[0]["oracle_status"], "OPTIMAL_MATCH")
+            self.assertEqual((evals[0]["optimality_ratio"], evals[0]["hp_gap"]), (1.0, 0))
+
+            self.assertEqual(evals[1]["oracle_status"], "SUBOPTIMAL_GAP")
+            self.assertAlmostEqual(evals[1]["optimality_ratio"], 0.75)
+            self.assertEqual(evals[1]["hp_gap"], 500)
+
+            self.assertEqual(evals[2]["oracle_status"], "OVER_ORACLE_ALERT")
+            self.assertEqual(evals[2]["hp_gap"], -120)
+            self.assertIn("OVER_ORACLE_ALERT", format_oracle_cell(evals[2]))
+
+            self.assertEqual(evals[3]["oracle_status"], "version_mismatch")
+
+            self.assertEqual(evals[4]["oracle_status"], "UNSOLVED_TARGET")
+            self.assertEqual((evals[4]["top1_score"], evals[4]["best_near_req"]), (9999, 180))
+
+            self.assertEqual(evals[5]["oracle_status"], "non_hp_metric")
+            self.assertIsNone(evals[5]["optimality_ratio"])
+
+            self.assertEqual(evals[6]["oracle_status"], "pending_score")
+            self.assertEqual(format_oracle_cell(evals[6]), "待录入")
+
+            # Multi-difficulty Easy vs Blind
+            self.assertEqual(evals[7]["aligned_difficulty"], "Easy")
+            self.assertEqual(evals[7]["oracle_status"], "SUBOPTIMAL_GAP")
+            self.assertAlmostEqual(evals[7]["optimality_ratio"], 0.8)
+            self.assertEqual(evals[7]["hp_gap"], 300)
+
+            self.assertEqual(evals[8]["aligned_difficulty"], "Blind")
+            self.assertEqual(evals[8]["oracle_status"], "pending_score")
+
+    def test_h5_screen_oracle_integration_and_cli_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            corpus = root / "corpus"
+            _write_sample_tree(corpus / "h5mota_t1" / "project", _sample_files(shop=False))
+            _write_sample_tree(corpus / "h5mota_t2" / "project", _sample_files(shop=True))
+            oracle_path = root / "oracle.json"
+            cat_path = root / "cat.json"
+            rep_path = root / "screen.md"
+            gap_path = root / "gap.md"
+
+            with patch("builtins.print"):
+                oracle_main(["init-skeleton", "--corpus", str(corpus), "--oracle", str(oracle_path)])
+                oracle_main([
+                    "record-score", "--corpus-key", "h5mota_t1", "--score", "92",
+                    "--corpus", str(corpus), "--oracle", str(oracle_path),
+                ])
+
+            summary, records = screen_h5_corpus(
+                corpus,
+                json_out=cat_path,
+                report_out=rep_path,
+                solve_seconds=1.0,
+                oracle_path=oracle_path,
+            )
+            self.assertEqual(summary["oracle_counts"], {"SUBOPTIMAL_GAP": 1, "pending_score": 1})
+            self.assertEqual(records[0]["trial"]["exit_hp"], 46)
+            self.assertEqual(records[0]["oracle"]["oracle_status"], "SUBOPTIMAL_GAP")
+            self.assertEqual(records[1]["oracle"]["oracle_status"], "pending_score")
+            screen_md = rep_path.read_text(encoding="utf-8")
+            self.assertIn("榜首 92 / 达成率 50.0%", screen_md)
+            self.assertIn("待录入", screen_md)
+
+            evals, gap_md = generate_oracle_gap_report(
+                catalog_path=cat_path,
+                oracle_path=oracle_path,
+                report_path=gap_path,
+                corpus_root=corpus,
+                fallback_roots=(),
+                probe_seconds=0.0,
+            )
+            self.assertEqual(len(evals), 2)
+            self.assertIn("50.0%（差 46）", gap_md)
+
+    def test_checked_in_oracle_skeleton_schema_and_hashes(self):
+        self.assertTrue(DEFAULT_H5_ORACLE.is_file(), "datasets/h5_leaderboard_oracle.json missing")
+        data = load_oracle_file(DEFAULT_H5_ORACLE)
+        self.assertEqual(data["schema_version"], 1)
+        self.assertGreaterEqual(len(data["towers"]), 11)
+        for entry in data["towers"]:
+            self.assertIn(entry["split"], ("calibration", "holdout"))
+            self.assertTrue(entry["title"])
+            self.assertRegex(entry["project_sha256"], r"^[0-9a-f]{64}$")
+            self.assertTrue(entry["records"])
+            for rec in entry["records"]:
+                self.assertIn(rec["metric"], ("exit_hp", "non_hp"))
+
+    def test_solver_kernels_have_zero_oracle_references(self):
+        """Anti-cheating guard: solver and IR kernels must NEVER reference leaderboard oracle files."""
+        protected_files = [
+            PROJECT_ROOT / "mota" / "static_solver.py",
+            PROJECT_ROOT / "mota" / "s2_accel.py",
+            PROJECT_ROOT / "mota" / "ir.py",
+            PROJECT_ROOT / "mota" / "rust_core.py",
+            PROJECT_ROOT / "mota" / "fast_kernel.py",
+        ]
+        rust_src_dir = PROJECT_ROOT / "rust" / "mota_rs" / "src"
+        self.assertTrue(rust_src_dir.is_dir())
+        rs_files = sorted(rust_src_dir.glob("*.rs"))
+        self.assertTrue(rs_files)
+        protected_files.extend(rs_files)
+
+        forbidden_tokens = ("h5_oracle", "h5_leaderboard_oracle")
+        for fpath in protected_files:
+            self.assertTrue(fpath.is_file(), f"Missing protected solver file: {fpath}")
+            content = fpath.read_text(encoding="utf-8")
+            for tok in forbidden_tokens:
+                self.assertNotIn(
+                    tok,
+                    content,
+                    f"Physical isolation violation: {fpath.relative_to(PROJECT_ROOT)} references {tok!r}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()

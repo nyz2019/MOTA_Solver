@@ -578,11 +578,21 @@ def render_h5_report(summary, records):
             lines.append(f"| `{item['sha256']}` | {item['count']} | `{item['sample']}` |")
         lines.append("")
 
+    has_oracle = bool(summary.get("oracle_counts")) or any("oracle" in rec for rec in records)
+    if has_oracle:
+        from .h5_oracle import format_oracle_cell
+        header_row = "| 目标 | 阶段 | 分级 | 层数 | 怪物总数 | 商店 | 阻塞 / 说明 | 试解 | 榜首对标 |"
+        align_row = "| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- | :--- |"
+    else:
+        format_oracle_cell = None
+        header_row = "| 目标 | 阶段 | 分级 | 层数 | 怪物总数 | 商店 | 阻塞 / 说明 | 试解 |"
+        align_row = "| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |"
+
     lines.extend([
         heading("逐塔筛选明细"),
         "",
-        "| 目标 | 阶段 | 分级 | 层数 | 怪物总数 | 商店 | 阻塞 / 说明 | 试解 |",
-        "| :--- | :--- | :--- | ---: | ---: | ---: | :--- | :--- |",
+        header_row,
+        align_row,
     ])
     for rec in records:
         detail = rec["blocker"] or "，".join(rec.get("reasons", ())) or "—"
@@ -598,14 +608,25 @@ def render_h5_report(summary, records):
                 trial_text += f"，{trial['detail']}"
         tier = f"`{rec['tier']}`" if rec["tier"] else "—"
         floor_count = rec.get("total_maps", rec.get("prescreen", {}).get("floor_count", 0)) or "—"
-        cells = (f"`{rec['rel_path']}`", f"`{rec['stage']}`", tier, floor_count,
-                 rec.get("monsters_total", "—"), rec.get("shops_count", "—"), detail, trial_text)
+        cells = [f"`{rec['rel_path']}`", f"`{rec['stage']}`", tier, floor_count,
+                 rec.get("monsters_total", "—"), rec.get("shops_count", "—"), detail, trial_text]
+        if has_oracle:
+            cells.append(format_oracle_cell(rec.get("oracle")))
         lines.append("| " + " | ".join(map(_md_cell, cells)) + " |")
     lines.append("")
     return "\n".join(lines)
 
 
-def screen_h5_corpus(root, json_out=None, report_out=None, *, probes=(), solve_seconds=None):
+def screen_h5_corpus(
+    root,
+    json_out=None,
+    report_out=None,
+    *,
+    probes=(),
+    solve_seconds=None,
+    oracle_path=None,
+    oracle_data=None,
+):
     """Merge probe outcomes and discovered local projects into one catalog and report."""
     entries = [(project_root, _probe_record(result)) for project_root, result in probes]
     probed_projects = {(project_root / "project").resolve() for project_root, _ in entries}
@@ -661,6 +682,23 @@ def screen_h5_corpus(root, json_out=None, report_out=None, *, probes=(), solve_s
         ),
     }
 
+    # Post-hoc leaderboard oracle evaluation runs strictly AFTER all solving & verify_records complete.
+    active_oracle = oracle_data
+    if active_oracle is None and oracle_path is not False:
+        from .h5_oracle import DEFAULT_H5_ORACLE, load_oracle_file
+        cand_oracle = Path(oracle_path) if oracle_path is not None else DEFAULT_H5_ORACLE
+        if cand_oracle.is_file():
+            active_oracle = load_oracle_file(cand_oracle)
+    if active_oracle is not None:
+        from .h5_oracle import evaluate_against_oracle
+        corpus_base = Path(root) if root is not None else DEFAULT_H5_CORPUS
+        evals = evaluate_against_oracle(records, active_oracle, corpus_root=corpus_base)
+        oracle_counts = Counter()
+        for rec, ev in zip(records, evals):
+            rec["oracle"] = ev
+            oracle_counts[ev["oracle_status"]] += 1
+        summary["oracle_counts"] = dict(oracle_counts)
+
     if json_out is not None:
         json_path = Path(json_out)
         json_path.parent.mkdir(parents=True, exist_ok=True)
@@ -687,6 +725,8 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Only inspect already-cached local text files")
     parser.add_argument("--refresh", action="store_true", help="Re-download files even if cached locally")
     parser.add_argument("--solve-seconds", type=float, help="Search budget per S0/S1 result, followed by IR replay verification")
+    parser.add_argument("--oracle", type=Path, help="Leaderboard oracle JSON for post-solve comparison")
+    parser.add_argument("--no-oracle", action="store_true", help="Disable post-solve oracle comparison")
     parser.add_argument("--json", type=Path, help="Write JSON catalog output")
     parser.add_argument("--report", type=Path, help="Write Markdown screening report")
     args = parser.parse_args()
@@ -723,6 +763,7 @@ def main():
         report_out=args.report or DEFAULT_H5_REPORT,
         probes=probe_results,
         solve_seconds=args.solve_seconds,
+        oracle_path=False if args.no_oracle else args.oracle,
     )
     print(f"Screened {summary['total_projects']} H5 projects: {summary['tier_counts']}")
 
