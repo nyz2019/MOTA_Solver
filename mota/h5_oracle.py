@@ -1269,10 +1269,107 @@ def sync_oracle_scores(
     }
 
 
-def _select_aligned_record(entry, trial):
+_ENDING_FLOOR_RE = re.compile(r"(?:^|[^\d])(\d+)\s*(?:层|F\b|楼)", re.IGNORECASE)
+_FLOOR_ID_NUM_RE = re.compile(r"(?:MT|F|FLOOR)[_-]?(\d+)$", re.IGNORECASE)
+
+
+def _extract_ending_floor_num(text):
+    if not text:
+        return None
+    m = _ENDING_FLOOR_RE.search(str(text))
+    return int(m.group(1)) if m else None
+
+
+def _extract_floor_id_num(value):
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        return int(value)
+    s = str(value).strip()
+    if not s:
+        return None
+    m = _FLOOR_ID_NUM_RE.search(s)
+    if m:
+        return int(m.group(1))
+    m2 = _ENDING_FLOOR_RE.search(s)
+    if m2:
+        return int(m2.group(1))
+    if s.isdigit():
+        return int(s)
+    return None
+
+
+def _infer_project_exit_floor_num(project_dir):
+    if project_dir is None:
+        return None
+    try:
+        tower = load_h5mota(project_dir)
+    except Exception:
+        return None
+    exit_at = getattr(tower, "exit_at", None)
+    if not exit_at or not isinstance(exit_at, (tuple, list)):
+        return None
+    fnum = exit_at[0]
+    try:
+        data = _parse_source((Path(project_dir) / "data.js").read_text(encoding="utf-8-sig"), "data.js", "data")
+        floor_ids = _array(_object(data.get("main", {}), "main").get("floorIds"), "floorIds")
+        if 1 <= fnum <= len(floor_ids):
+            fid_num = _extract_floor_id_num(floor_ids[fnum - 1])
+            if fid_num is not None:
+                return fid_num
+    except Exception:
+        pass
+    return int(fnum)
+
+
+def _filter_by_ending_hint(scored, trial, *, project_dir=None):
+    if len(scored) <= 1:
+        return scored
+    hp_scored = [r for r in scored if r.get("metric", "exit_hp") == "exit_hp"]
+    pool = hp_scored if len(hp_scored) > 1 else scored
+    if len(pool) <= 1:
+        return scored
+
+    raw_ending = str((trial or {}).get("ending") or "").strip()
+    if raw_ending:
+        exact = [r for r in pool if str(r.get("ending") or "").strip() == raw_ending]
+        if exact:
+            return exact
+        sub = [r for r in pool if raw_ending in str(r.get("ending") or "")]
+        if sub:
+            return sub
+
+    floor_tagged = [(r, _extract_ending_floor_num(r.get("ending"))) for r in pool]
+    distinct_floors = {fn for _, fn in floor_tagged if fn is not None}
+    if len(distinct_floors) > 1:
+        target_floor = None
+        if trial:
+            for key in ("exit_floor_id", "exit_floor_num", "exit_floor"):
+                if trial.get(key) is not None:
+                    target_floor = _extract_floor_id_num(trial.get(key))
+                    if target_floor is not None:
+                        break
+        if target_floor is None and project_dir is not None:
+            target_floor = _infer_project_exit_floor_num(project_dir)
+        if target_floor is not None:
+            matched = [r for r, fn in floor_tagged if fn == target_floor]
+            if matched:
+                return matched
+    return scored
+
+
+def _select_aligned_record(entry, trial, *, project_dir=None):
     records = list(entry.get("records") or ())
     if not records:
         return None, "default"
+
+    def _pick_best(cands):
+        scored = [r for r in cands if r.get("top1_score") is not None]
+        if scored:
+            filtered = _filter_by_ending_hint(scored, trial, project_dir=project_dir)
+            filtered.sort(key=lambda r: (0 if r.get("metric", "exit_hp") == "exit_hp" else 1, -int(r["top1_score"])))
+            return filtered[0]
+        return None
 
     raw_diff = (trial or {}).get("difficulty")
     if raw_diff:
@@ -1283,11 +1380,8 @@ def _select_aligned_record(entry, trial):
         ]
         if not cands:
             return None, target_diff
-        scored = [r for r in cands if r.get("top1_score") is not None]
-        if scored:
-            scored.sort(key=lambda r: (0 if r.get("metric", "exit_hp") == "exit_hp" else 1, -int(r["top1_score"])))
-            return scored[0], target_diff
-        return cands[0], target_diff
+        best = _pick_best(cands)
+        return (best if best is not None else cands[0]), target_diff
 
     def_diff = _canonical_difficulty(entry.get("default_difficulty") or "default", entry)
     pref_diffs = [def_diff]
@@ -1298,10 +1392,9 @@ def _select_aligned_record(entry, trial):
 
     for dname in pref_diffs:
         cands = [r for r in records if _canonical_difficulty(r.get("difficulty"), entry) == dname]
-        scored = [r for r in cands if r.get("top1_score") is not None]
-        if scored:
-            scored.sort(key=lambda r: (0 if r.get("metric", "exit_hp") == "exit_hp" else 1, -int(r["top1_score"])))
-            return scored[0], dname
+        best = _pick_best(cands)
+        if best is not None:
+            return best, dname
     for dname in pref_diffs:
         cands = [r for r in records if _canonical_difficulty(r.get("difficulty"), entry) == dname]
         if cands:
@@ -1312,8 +1405,9 @@ def _select_aligned_record(entry, trial):
         return only, _canonical_difficulty(only.get("difficulty"), entry)
     scored_any = [r for r in records if r.get("top1_score") is not None]
     if scored_any and def_diff == "default":
-        scored_any.sort(key=lambda r: -int(r["top1_score"]))
-        chosen = scored_any[0]
+        filtered_any = _filter_by_ending_hint(scored_any, trial, project_dir=project_dir)
+        filtered_any.sort(key=lambda r: (0 if r.get("metric", "exit_hp") == "exit_hp" else 1, -int(r["top1_score"])))
+        chosen = filtered_any[0]
         return chosen, _canonical_difficulty(chosen.get("difficulty"), entry)
     return records[0], _canonical_difficulty(records[0].get("difficulty"), entry)
 
@@ -1375,7 +1469,16 @@ def evaluate_against_oracle(
             continue
 
         oracle_sha = entry.get("project_sha256")
-        matched_rec, aligned_diff = _select_aligned_record(entry, trial)
+        if pdir is None:
+            proj_hint = rec.get("project_root")
+            pdir = (
+                resolve_h5_project_dir(proj_hint, corpus_root=corpus_root, fallback_roots=fallback_roots)
+                if proj_hint
+                else None
+            )
+            if pdir is None and ckey:
+                pdir = resolve_h5_project_dir(ckey, corpus_root=corpus_root, fallback_roots=fallback_roots)
+        matched_rec, aligned_diff = _select_aligned_record(entry, trial, project_dir=pdir)
         metric = (matched_rec or {}).get("metric", "exit_hp")
         top1 = (matched_rec or {}).get("top1_score")
 

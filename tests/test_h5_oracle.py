@@ -521,6 +521,40 @@ class H5OracleTests(unittest.TestCase):
                     f"Physical isolation violation: {fpath.relative_to(PROJECT_ROOT)} references {tok!r}",
                 )
 
+    def test_multi_ending_alignment_by_exit_floor_and_explicit_ending(self):
+        """Multi-ending towers (e.g. h5mota_24 21F vs 24F) align to the matching ending record."""
+        oracle = load_oracle_file(DEFAULT_H5_ORACLE)
+        rows = evaluate_against_oracle(
+            [
+                {
+                    "name": "h5mota_24",
+                    "tier": "S2_mechanics",
+                    "trial": {"status": "verified", "exit_hp": 361827, "exit_floor_id": "MT21"},
+                },
+                {
+                    "name": "h5mota_24",
+                    "tier": "S2_mechanics",
+                    "trial": {"status": "verified", "exit_hp": 251957, "exit_floor_id": "MT24"},
+                },
+                {
+                    "name": "h5mota_24",
+                    "tier": "S2_mechanics",
+                    "trial": {"status": "verified", "exit_hp": 251957, "ending": "24层结局（生命）"},
+                },
+            ],
+            oracle,
+        )
+        self.assertEqual(rows[0]["oracle_status"], "OPTIMAL_MATCH")
+        self.assertEqual(rows[0]["top1_score"], 361827)
+        self.assertEqual(rows[0]["optimality_ratio"], 1.0)
+
+        self.assertEqual(rows[1]["oracle_status"], "OPTIMAL_MATCH")
+        self.assertEqual(rows[1]["top1_score"], 251957)
+        self.assertEqual(rows[1]["optimality_ratio"], 1.0)
+
+        self.assertEqual(rows[2]["oracle_status"], "OPTIMAL_MATCH")
+        self.assertEqual(rows[2]["top1_score"], 251957)
+
 
 if __name__ == "__main__":
     unittest.main()

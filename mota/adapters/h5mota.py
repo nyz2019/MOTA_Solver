@@ -1386,6 +1386,7 @@ class _Project:
         self.level_choices = []
         self.functions_sha256 = None
         self.special22_field = "damage"
+        self.equip_names = ()
 
     def scan(self, *, keep_post_win=False):
         self.keep_post_win = bool(keep_post_win)
@@ -1407,6 +1408,24 @@ class _Project:
         data = self.read("data")
         main = _object(data.get("main", {}), "data.js main")
         first = _object(data.get("firstData"), "data.js firstData")
+        raw_styles = main.get("styles") if isinstance(main.get("styles"), dict) else {}
+        raw_gattr = (
+            data.get("globalAttribute")
+            if isinstance(data.get("globalAttribute"), dict)
+            else main.get("globalAttribute")
+            if isinstance(main.get("globalAttribute"), dict)
+            else first.get("globalAttribute")
+            if isinstance(first.get("globalAttribute"), dict)
+            else raw_styles
+        )
+        raw_eq_names = (
+            main.get("equipName")
+            if isinstance(main.get("equipName"), list)
+            else raw_gattr.get("equipName")
+            if isinstance(raw_gattr, dict)
+            else None
+        )
+        self.equip_names = tuple(raw_eq_names) if isinstance(raw_eq_names, list) else ()
         self.first = first
         self.hero = _object(first.get("hero"), "data.js hero")
         self.flags = _object(data.get("flags", {}), "data.js flags")
@@ -1499,6 +1518,7 @@ class _Project:
         self.initial = self._initial_state()
         self._finalize_invincibles()
         self._finalize_s2_mechanics()
+        self._validate_equip_monotonicity()
         if self.ui_flags_set & self.flags_read:
             _reject("dynamic_event", "firstArrive", "UI flag referenced by gameplay condition")
         if self.has_fly and (
@@ -3850,21 +3870,15 @@ class _Project:
             self._add_event(at, "key", idx, name)
             return
         cls = item.get("cls", "items")
-        if (
-            cls in ("constants", "items")
-            and tile_id not in _ITEMS
-            and not any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip"))
-        ):
-            self.item_positions.setdefault(tile_id, []).append(at)
-            self._add_event(at, "item", tile_id, name)
-            return
-        is_classic_equip = (
-            cls in ("items", "equips")
-            and not self.flags.get("equipboxButton")
-            and not item.get("useItemEvent")
-            and not item.get("useItemEffect")
-            and bool(item.get("itemEffect"))
-        )
+        if cls == "constants":
+            if (
+                tile_id not in _ITEMS
+                and not any(item.get(k) for k in ("itemEffect", "useItemEffect", "useItemEvent", "equip"))
+            ):
+                self.item_positions.setdefault(tile_id, []).append(at)
+                self._add_event(at, "item", tile_id, name)
+                return
+            _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
         if tile_id in _DEBUFF_WINE_ITEMS:
             self._validate_debuff_wine_item(where, tile_id)
             self.item_positions.setdefault(tile_id, []).append(at)
@@ -3876,8 +3890,16 @@ class _Project:
                 self.tool_items_count += 1
                 self._add_event(at, "tool", (t_slot, 1), name)
                 return
-        if item.get("useItemEvent") or (not is_classic_equip and (item.get("equip") or cls != "items")):
+        if cls == "equips":
+            equip_val = self._parse_equip_value(tile_id, item, where)
+            self._add_event(at, "equip", equip_val, name)
+            return
+        if cls != "items" or item.get("useItemEvent"):
             _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
+        if tile_id not in _ITEMS and not item.get("itemEffect"):
+            self.item_positions.setdefault(tile_id, []).append(at)
+            self._add_event(at, "item", tile_id, name)
+            return
         effects = _item_effects(
             tile_id, item, ratio, self.values, f"{where} item {tile_id}",
             enable_level_up=bool(self.flags.get("enableLevelUp")),
@@ -3914,6 +3936,69 @@ class _Project:
             self._add_event(at, "trade", ("gold", -gold_d, hp_d, atk_d, def_d, ward_d, k_pairs), name)
         else:
             _reject("unsupported_item", where, "mixed hp and stat itemEffect")
+
+    def _parse_equip_value(self, tile_id, item, where):
+        if item.get("useItemEvent"):
+            _reject("unsupported_item", where, f"equippable item {tile_id!r} has useItemEvent")
+        can_use = item.get("canUseItemEffect")
+        if can_use not in (None, "", "true", True):
+            _reject("unsupported_item", where, f"conditional equippable item {tile_id!r}")
+        equip = item.get("equip")
+        if not isinstance(equip, dict):
+            _reject("unsupported_item", where, f"equippable item {tile_id!r} missing equip spec")
+        if equip.get("equipEvent") or equip.get("unequipEvent"):
+            _reject("unsupported_item", where, f"equippable item {tile_id!r} has equip/unequip event")
+        pct = equip.get("percentage")
+        if pct is not None:
+            if not isinstance(pct, dict):
+                _reject("unsupported_item", where, f"invalid percentage equip {tile_id!r}")
+            for pk, pv in pct.items():
+                if pv not in (None, 0, 0.0):
+                    _reject("unsupported_item", where, f"percentage equip {tile_id!r} ({pk}={pv!r})")
+        raw_type = equip.get("type")
+        if isinstance(raw_type, int) and not isinstance(raw_type, bool) and raw_type >= 0:
+            slot_idx = int(raw_type)
+        elif isinstance(raw_type, str) and raw_type in self.equip_names:
+            slot_idx = self.equip_names.index(raw_type)
+        else:
+            _reject("unsupported_item", where, f"unsupported equip slot {raw_type!r} on {tile_id!r}")
+        raw_val = equip.get("value")
+        if raw_val is None:
+            raw_val = {}
+        if not isinstance(raw_val, dict):
+            _reject("unsupported_item", where, f"invalid equip value on {tile_id!r}")
+        stats = {"atk": 0, "def": 0, "mdef": 0}
+        for sk, sv in raw_val.items():
+            if sv in (None, 0):
+                continue
+            if sk not in stats:
+                _reject("unsupported_item", where, f"unsupported equip stat {sk!r} on {tile_id!r}")
+            if not isinstance(sv, int) or isinstance(sv, bool) or sv < 0:
+                _reject("unsupported_item", where, f"unsupported equip stat value {sk}={sv!r} on {tile_id!r}")
+            stats[sk] = int(sv)
+        return (slot_idx, stats["atk"], stats["def"], stats["mdef"])
+
+    def _validate_equip_monotonicity(self):
+        use_ward = bool(self.flags.get("enableMDef", True))
+        by_slot = {}
+        for ev in self.events.values():
+            if ev.kind == "equip":
+                slot, ea, ed, ew = ev.value
+                vec = (ea, ed, ew if use_ward else 0)
+                by_slot.setdefault(slot, []).append((vec, ev.name))
+        for slot, items in by_slot.items():
+            for i in range(len(items)):
+                a, na = items[i]
+                for j in range(i + 1, len(items)):
+                    b, nb = items[j]
+                    a_le_b = a[0] <= b[0] and a[1] <= b[1] and a[2] <= b[2]
+                    b_le_a = b[0] <= a[0] and b[1] <= a[1] and b[2] <= a[2]
+                    if not (a_le_b or b_le_a):
+                        _reject(
+                            "unsupported_item",
+                            "items.js",
+                            f"incomparable equips in slot {slot}: {na!r} vs {nb!r}",
+                        )
 
 
     def _local_shop(self, at, event, where):
