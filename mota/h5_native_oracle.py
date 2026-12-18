@@ -47,14 +47,31 @@ def resolve_mota_libs_dir(project_dir=None, libs_dir=None):
     env_dir = os.environ.get("MOTA_H5_LIBS_DIR")
     if env_dir:
         candidates.append(Path(env_dir))
+    prefer_v210 = False
     if project_dir is not None:
         p = Path(project_dir)
         candidates.append(p.parent / "libs")
         candidates.append(p / "libs")
+        fn_file = p / "functions.js"
+        if not fn_file.is_file():
+            fn_file = p / "project" / "functions.js"
+        if fn_file.is_file():
+            try:
+                fn_txt = fn_file.read_text(encoding="utf-8-sig")
+                if "_bindRoutePush" not in fn_txt and "_resetItems" in fn_txt:
+                    prefer_v210 = True
+            except OSError:
+                pass
     for base in (PROJECT_ROOT, PROJECT_ROOT.parent / "魔塔"):
-        candidates.append(base / "魔塔大集合" / "h5mota" / "51" / "libs")
-        candidates.append(base / "魔塔大集合" / "h5mota" / "wucengxiaota" / "libs")
-        candidates.append(base / "魔塔大集合" / "h5mota" / "24" / "libs")
+        v28_libs = base / "魔塔大集合" / "h5mota" / "51" / "libs"
+        v210_libs = base / "魔塔大集合" / "h5mota" / "wucengxiaota" / "libs"
+        if prefer_v210:
+            candidates.append(v210_libs)
+            candidates.append(v28_libs)
+        else:
+            candidates.append(v28_libs)
+            candidates.append(v210_libs)
+        candidates.append(base / "魔塔大集合" / "h5mota" / "24" / "dist" / "libs")
     for cand in candidates:
         if (
             cand.is_dir()
@@ -146,6 +163,7 @@ def _serialize_records_payload(tower, records, project_dir, libs_dir, *, difficu
             "eventPos": _pos_to_dict(ev_pos, floor_id_by_num) if ev_pos is not None else None,
             "moves": moves,
             "choiceIdx": rec.get("加点选项") if "加点选项" in rec else rec.get("选项索引"),
+            "optionText": rec.get("选项"),
             "cost": rec.get("花费"),
             "currency": rec.get("货币"),
             "expected": {
@@ -354,6 +372,31 @@ function buildSandbox() {
         setRequestHeader() {}
     }
 
+    let nextTimerId = 1;
+    const timerQueue = [];
+    const canceledTimers = new Set();
+    function scheduleTimer(fn) {
+        const id = nextTimerId++;
+        if (typeof fn === "function") {
+            timerQueue.push({ id, fn });
+        }
+        return id;
+    }
+    function cancelTimer(id) {
+        canceledTimers.add(id);
+    }
+    function flushTimers(maxTicks = 4096) {
+        let ticks = 0;
+        while (timerQueue.length > 0 && ticks < maxTicks) {
+            const item = timerQueue.shift();
+            if (canceledTimers.has(item.id)) continue;
+            ticks++;
+            item.fn();
+        }
+    }
+    function hasPendingTimers() {
+        return timerQueue.length > 0;
+    }
     const lfMap = new Map();
     const localforage = {
         config() {},
@@ -362,6 +405,20 @@ function buildSandbox() {
         removeItem(k, cb) { lfMap.delete(String(k)); if (cb) cb(null); return Promise.resolve(); },
         clear(cb) { lfMap.clear(); if (cb) cb(null); return Promise.resolve(); },
         keys(cb) { const ks = Array.from(lfMap.keys()); if (cb) cb(null, ks); return Promise.resolve(ks); },
+        iterate(iterFn, cb) {
+            let idx = 1;
+            for (const [k, v] of lfMap.entries()) {
+                if (typeof iterFn === "function") {
+                    const res = iterFn(v, k, idx++);
+                    if (res !== undefined) {
+                        if (cb) cb(null, res);
+                        return Promise.resolve(res);
+                    }
+                }
+            }
+            if (cb) cb(null);
+            return Promise.resolve();
+        },
     };
 
     const sandbox = {
@@ -395,8 +452,8 @@ function buildSandbox() {
         alert() {},
         confirm() { return true; },
         prompt() { return ""; },
-        setTimeout: (fn) => { if (typeof fn === "function") fn(); return 1; },
-        clearTimeout: () => {},
+        setTimeout: scheduleTimer,
+        clearTimeout: cancelTimer,
         setInterval: () => 1,
         clearInterval: () => {},
     };
@@ -405,7 +462,7 @@ function buildSandbox() {
     sandbox.globalThis = sandbox;
     sandbox.top = sandbox;
     sandbox.parent = sandbox;
-    return { sandbox, logs, gameCanvases };
+    return { sandbox, logs, gameCanvases, flushTimers, hasPendingTimers };
 }
 
 function runScriptFile(ctx, filePath) {
@@ -415,7 +472,7 @@ function runScriptFile(ctx, filePath) {
 }
 
 function loadEngine(payload) {
-    const { sandbox, logs, gameCanvases } = buildSandbox();
+    const { sandbox, logs, gameCanvases, flushTimers, hasPendingTimers } = buildSandbox();
     const ctx = vm.createContext(sandbox);
 
     const projectDir = payload.projectDir;
@@ -567,6 +624,8 @@ function loadEngine(payload) {
         loseTriggered: false,
         loseReason: null,
         pendingChoices: [],
+        pendingInputs: [],
+        pendingConfirms: [],
     };
 
     // Initialize core inside VM realm
@@ -587,12 +646,17 @@ function loadEngine(payload) {
     for (const k of Object.keys(canvasMap)) coreData.canvas[k] = canvasMap[k];
     let inited = false;
     coreInst.init(coreData, () => { inited = true; });
+    flushTimers();
     if (!inited && typeof coreInst._afterLoadResources === "function") {
         coreInst._afterLoadResources(() => { inited = true; });
+        flushTimers();
     }
 
     if (coreInst.flags && !Array.isArray(coreInst.flags.statusBarItems)) {
         coreInst.flags.statusBarItems = [];
+    }
+    if (coreInst.initStatus && coreInst.initStatus.flags && !Array.isArray(coreInst.initStatus.flags.statusBarItems)) {
+        coreInst.initStatus.flags.statusBarItems = [];
     }
 
     // Populate visual-only image stubs so setHeroIcon/drawHero never dereference undefined images
@@ -623,6 +687,19 @@ function loadEngine(payload) {
     patchBoth("control", "autosave", noop);
     patchBoth("control", "updateStatusBar", (doNotCheckAutoEvents) => {
         if (!coreInst.isPlaying() || coreInst.hasFlag("__statistics__")) return;
+        if (coreInst.flags && !Array.isArray(coreInst.flags.statusBarItems)) {
+            coreInst.flags.statusBarItems = [];
+        }
+        if (coreInst.events && typeof coreInst.events.checkLvUp === "function") {
+            coreInst.events.checkLvUp();
+        }
+        if (coreInst.status && coreInst.status.hero) {
+            for (const k of ["hpmax", "hp", "mana", "atk", "def", "mdef", "money", "exp"]) {
+                if (typeof coreInst.status.hero[k] === "number" && Number.isFinite(coreInst.status.hero[k])) {
+                    coreInst.status.hero[k] = Math.floor(coreInst.status.hero[k]);
+                }
+            }
+        }
         if (typeof coreInst.updateCheckBlock === "function") {
             coreInst.updateCheckBlock();
         }
@@ -701,19 +778,44 @@ function loadEngine(payload) {
     };
     patchBoth("events", "changeFloor", fastChangeFloor);
 
-    // Auto-advance pure text / sleep / wait / showImage / animate actions during headless execution
+    // Auto-advance pure text / sleep / wait / showImage / animate / audio fade actions during headless execution
     const adv = function () { coreInst.events.doAction(); };
     for (const act of [
         "_action_text", "_action_autoText", "_action_scrollText", "_action_sleep",
         "_action_wait", "_action_waitAsync", "_action_animate", "_action_showImage",
         "_action_hideImage", "_action_moveImage", "_action_setCurtain", "_action_screenFlash",
         "_action_playBgm", "_action_pauseBgm", "_action_resumeBgm", "_action_playSound",
+        "_action_setVolume", "_action_setBgmSpeed",
         "_action_vibrate", "_action_tip", "_action_comment",
     ]) {
         coreInst.events[act] = adv;
     }
 
-    // Handle choices deterministically using pendingChoices queue
+    coreInst.events._action_confirm = function (data, x, y, prefix) {
+        const takeYes = stateTracker.pendingConfirms.length > 0
+            ? Boolean(stateTracker.pendingConfirms.shift())
+            : Boolean(data && data["default"]);
+        const branch = takeYes ? (data && data.yes) : (data && data.no);
+        if (branch) {
+            coreInst.insertAction(branch, x, y);
+        }
+        coreInst.events.doAction();
+    };
+
+    coreInst.events._action_input = function (data, x, y, prefix) {
+        const rawVal = stateTracker.pendingInputs.length > 0 ? stateTracker.pendingInputs.shift() : 0;
+        const val = parseInt(rawVal, 10) || 0;
+        coreInst.setFlag("input", val);
+        coreInst.events.doAction();
+    };
+
+    coreInst.events._action_input2 = function (data, x, y, prefix) {
+        const rawVal = stateTracker.pendingInputs.length > 0 ? stateTracker.pendingInputs.shift() : "";
+        coreInst.setFlag("input", String(rawVal || ""));
+        coreInst.events.doAction();
+    };
+
+    // Handle choices deterministically using pendingChoices queue (and auto-exit active @temp@shop loops)
     coreInst.events._action_choices = function (data, x, y, prefix) {
         const rawChoices = Array.isArray(data.choices) ? data.choices : [];
         const validChoices = [];
@@ -728,7 +830,40 @@ function loadEngine(payload) {
             }
             validChoices.push(c);
         }
-        let chosenIdx = stateTracker.pendingChoices.length > 0 ? stateTracker.pendingChoices.shift() : 0;
+        let chosenIdx = 0;
+        if (stateTracker.pendingChoices.length > 0) {
+            const req = stateTracker.pendingChoices.shift();
+            if (req && typeof req === "object") {
+                let found = -1;
+                if (req.text) {
+                    found = validChoices.findIndex((c) => c && c.text === req.text);
+                }
+                if (found >= 0) {
+                    chosenIdx = found;
+                } else {
+                    const buyIndices = [];
+                    for (let i = 0; i < validChoices.length; i++) {
+                        const vc = validChoices[i];
+                        const isExit = vc && Array.isArray(vc.action) && vc.action.some(
+                            (a) => a && (a.type === "break" || a.type === "exit")
+                        );
+                        if (!isExit) buyIndices.push(i);
+                    }
+                    const rIdx = Number(req.idx) || 0;
+                    chosenIdx = (rIdx >= 0 && rIdx < buyIndices.length) ? buyIndices[rIdx] : rIdx;
+                }
+            } else {
+                chosenIdx = Number(req) || 0;
+            }
+        } else if (coreInst.getFlag("@temp@shop", 0) > 0) {
+            let exitIdx = validChoices.findIndex(
+                (c) => c && Array.isArray(c.action) && c.action.some(
+                    (a) => a && (a.type === "break" || a.type === "exit")
+                )
+            );
+            if (exitIdx < 0) exitIdx = validChoices.length - 1;
+            chosenIdx = Math.max(0, exitIdx);
+        }
         if (chosenIdx < 0 || chosenIdx >= validChoices.length) {
             chosenIdx = 0;
         }
@@ -739,19 +874,35 @@ function loadEngine(payload) {
         coreInst.events.doAction();
     };
 
-    // Handle openShop synchronously
-    coreInst.events._action_openShop = function (data, x, y) {
-        const shopId = data.id;
-        if (coreInst.status.shops && coreInst.status.shops[shopId]) {
-            coreInst.status.shops[shopId].visited = true;
+    function settleEngine() {
+        for (let round = 0; round < 256; round++) {
+            flushTimers();
+            if (
+                coreInst.status &&
+                coreInst.status.event &&
+                coreInst.status.event.id === "action" &&
+                coreInst.status.event.data &&
+                coreInst.status.event.data.current &&
+                coreInst.status.event.data.current.type === "function" &&
+                coreInst.status.event.data.current.async
+            ) {
+                const parked = coreInst.status.event.data.current;
+                coreInst.events.doAction();
+                if (
+                    !hasPendingTimers() &&
+                    coreInst.status.event &&
+                    coreInst.status.event.data &&
+                    coreInst.status.event.data.current === parked
+                ) {
+                    break;
+                }
+                continue;
+            }
+            if (!hasPendingTimers()) break;
         }
-        if (typeof coreInst.setShopVisited === "function") {
-            try { coreInst.setShopVisited(shopId, true); } catch (e) {}
-        }
-        coreInst.events.doAction();
-    };
+    }
 
-    return { core: coreInst, sandbox, logs, stateTracker };
+    return { core: coreInst, sandbox, logs, stateTracker, settleEngine };
 }
 
 function snapshotHero(core, keyLen, toolIds, stateTracker) {
@@ -867,75 +1018,84 @@ function compareState(stepLabel, expected, actual, cfg, altPos) {
     return diffs.length ? { step: stepLabel, diffs, expected, actual } : null;
 }
 
-function executeShopBuy(core, shopId, optionIdx, step) {
-    // Support both standard mota-js shops (data.js firstData.shops) and local choices shops
-    const shopObj = (core.status.shops && core.status.shops[shopId])
-        || (core.firstData.shops || []).find((s) => s.id === shopId);
-    if (!shopObj) {
-        throw new Error(`Shop not found in mota-js engine: ${shopId}`);
+function findOpenShopIdInActions(evData) {
+    if (!evData) return null;
+    if (Array.isArray(evData)) {
+        for (const a of evData) {
+            const found = findOpenShopIdInActions(a);
+            if (found) return found;
+        }
+        return null;
     }
-    const useMode = shopObj.use || "money";
-    const times = core.getFlag("__shop_times_" + shopId, core.status.shops[shopId]?.times || 0);
-    // Standard shop plugin uses core.plugin.useShop or core.events._openShop_buy
-    if (core.plugin && typeof core.plugin._convertShop === "function") {
-        // Evaluate via real shop definition
-        const choices = shopObj.choices || [];
-        const opt = choices[optionIdx];
-        if (!opt) throw new Error(`Invalid shop optionIdx ${optionIdx} for shop ${shopId}`);
-        // Standard mota-js shop plugin tracks shop.times in hero.flags.__shops__[shopId].times
-        const shopsFlag = core.getFlag("__shops__", {});
-        if (!shopsFlag[shopId]) shopsFlag[shopId] = { visited: true, times: 0 };
-        const shopState = shopsFlag[shopId];
-        const prevTimes = shopState.times || 0;
-        // Set flag:times for formula evaluation (e.g. "20 + 10 * times")
-        const needExpr = opt.need != null ? String(opt.need) : String(shopObj.need || "0");
-        const prevGlobalTimes = core.status.hero.flags.times;
-        core.status.hero.flags.times = prevTimes;
-        const cost = Number(core.calValue(needExpr.replace(/\btimes\b/g, String(prevTimes))));
-        if (prevGlobalTimes === undefined) delete core.status.hero.flags.times;
-        else core.status.hero.flags.times = prevGlobalTimes;
+    if (typeof evData === "object") {
+        if (evData.type === "openShop" && evData.id) return String(evData.id);
+        for (const k of ["data", "true", "false", "action"]) {
+            if (evData[k]) {
+                const found = findOpenShopIdInActions(evData[k]);
+                if (found) return found;
+            }
+        }
+    }
+    return null;
+}
 
-        if (useMode === "money" || useMode === "gold") {
-            if (core.status.hero.money < cost) {
-                throw new Error(`Insufficient money for shop ${shopId}: need ${cost}, have ${core.status.hero.money}`);
-            }
-            core.status.hero.money -= cost;
-        } else if (useMode === "exp" || useMode === "experience") {
-            if (core.status.hero.exp < cost) {
-                throw new Error(`Insufficient exp for shop ${shopId}: need ${cost}, have ${core.status.hero.exp}`);
-            }
-            core.status.hero.exp -= cost;
+function resolveRealShopId(core, step) {
+    const shops = (core.status && core.status.shops) || {};
+    if (step.eventId != null && shops[String(step.eventId)]) {
+        return String(step.eventId);
+    }
+    if (step.eventPos && core.floors && core.floors[step.eventPos.floorId]) {
+        const floorObj = core.floors[step.eventPos.floorId];
+        const evKey = `${step.eventPos.x},${step.eventPos.y}`;
+        const sid = findOpenShopIdInActions(floorObj.events && floorObj.events[evKey]);
+        if (sid && shops[sid]) return sid;
+    }
+    for (const sid of Object.keys(shops)) {
+        const s = shops[sid];
+        if (!s) continue;
+        if (step.name && (s.id === step.name || s.textInList === step.name)) {
+            return sid;
         }
-        shopState.times = prevTimes + 1;
-        shopState.visited = true;
-        core.setFlag("__shops__", shopsFlag);
-        if (opt.effect) {
-            // Execute authentic JS effect string in engine context
-            const effectList = String(opt.effect).split(";").map((s) => s.trim()).filter(Boolean);
-            for (const eff of effectList) {
-                const m = eff.match(/^status:(\w+)\s*(\+=|-=|\*=|=)\s*(.+)$/);
-                if (m) {
-                    const stat = m[1], op = m[2], val = Number(core.calValue(m[3]));
-                    if (op === "+=") core.status.hero[stat] += val;
-                    else if (op === "-=") core.status.hero[stat] -= val;
-                    else if (op === "*=") core.status.hero[stat] *= val;
-                    else core.status.hero[stat] = val;
-                } else {
-                    const mi = eff.match(/^item:(\w+)\s*(\+=|-=)\s*(.+)$/);
-                    if (mi) {
-                        const iid = mi[1], op = mi[2], val = Number(core.calValue(mi[3]));
-                        if (op === "+=") core.addItem(iid, val);
-                        else core.removeItem(iid, val);
-                    }
-                }
-            }
+    }
+    return null;
+}
+
+function executeAuthenticShopBuy(core, stateTracker, step, settleEngine) {
+    const choiceReq = {
+        idx: step.choiceIdx != null ? step.choiceIdx : 0,
+        text: step.optionText || null,
+    };
+    const realShopId = resolveRealShopId(core, step);
+    const isLocalBump = Boolean(
+        step.contactDir && step.contactDir !== "self" && step.contactDir !== "remote"
+    );
+    if (!realShopId) {
+        if (isLocalBump) {
+            stateTracker.pendingChoices.push(choiceReq);
+            core.moveHero(step.contactDir, () => {});
+            settleEngine();
+            return;
         }
-        if (opt.action) {
-            core.insertAction(opt.action);
-        }
+        throw new Error(`Shop not found in mota-js engine: eventId=${step.eventId}, name=${step.name}`);
+    }
+    const visited = (typeof core.isShopVisited === "function")
+        ? core.isShopVisited(realShopId)
+        : Boolean(core.plugin && typeof core.plugin.isShopVisited === "function" && core.plugin.isShopVisited(realShopId));
+    if (!visited && isLocalBump) {
+        stateTracker.pendingChoices.push(choiceReq);
+        core.moveHero(step.contactDir, () => {});
+        settleEngine();
         return;
     }
-    throw new Error(`Unsupported shop engine path for ${shopId}`);
+    stateTracker.pendingChoices.push(choiceReq);
+    if (typeof core.openShop === "function") {
+        core.openShop(realShopId, false);
+    } else if (core.plugin && typeof core.plugin.openShop === "function") {
+        core.plugin.openShop(realShopId, false);
+    } else {
+        throw new Error(`mota-js openShop unavailable for ${realShopId}`);
+    }
+    settleEngine();
 }
 
 function stepDirBetween(x1, y1, x2, y2) {
@@ -947,10 +1107,11 @@ function stepDirBetween(x1, y1, x2, y2) {
     return null;
 }
 
-function moveOneStepOrOpen(core, dir, targetX, targetY, curFid) {
+function moveOneStepOrOpen(core, dir, targetX, targetY, curFid, settleEngine) {
     const bx = core.status.hero.loc.x;
     const by = core.status.hero.loc.y;
     core.moveHero(dir, () => {});
+    settleEngine();
     // In mota-js, stepping into a fake wall / free door opens it on the first bump
     // (keeping hero on (bx, by)); a second moveHero(dir) then walks into the cleared tile.
     if (
@@ -963,11 +1124,12 @@ function moveOneStepOrOpen(core, dir, targetX, targetY, curFid) {
         const bobj = blk && (blk.block || blk);
         if (!bobj || bobj.disable || !bobj.event || !bobj.event.noPass) {
             core.moveHero(dir, () => {});
+            settleEngine();
         }
     }
 }
 
-function bounceBackToFloor(core, targetFloorId, targetX, targetY) {
+function bounceBackToFloor(core, targetFloorId, targetX, targetY, settleEngine) {
     // If stepping onto a stair tile while returning to origin changed floor,
     // perform a legal 2-step stair bounce (step off to an adjacent empty tile and back onto the stair).
     if (core.status.floorId === targetFloorId) return true;
@@ -996,8 +1158,10 @@ function bounceBackToFloor(core, targetFloorId, targetX, targetY) {
         const cb = core.status.checkBlock;
         if (cb && cb.damage && cb.damage[key]) continue;
         core.moveHero(dOut, () => {});
+        settleEngine();
         if (core.status.floorId === curFid && core.status.hero.loc.x === nx && core.status.hero.loc.y === ny) {
             core.moveHero(dBack, () => {});
+            settleEngine();
             if (
                 core.status.floorId === targetFloorId &&
                 core.status.hero.loc.x === targetX &&
@@ -1010,9 +1174,151 @@ function bounceBackToFloor(core, targetFloorId, targetX, targetY) {
     return false;
 }
 
+function discoverTwoStageNpcs(core) {
+    const out = [];
+    const floors = core.floors || {};
+    for (const fid of Object.keys(floors)) {
+        const evMap = (floors[fid] && floors[fid].events) || {};
+        for (const key of Object.keys(evMap)) {
+            const raw = evMap[key];
+            const acts = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.data) ? raw.data : null);
+            if (!acts || acts.length === 0) continue;
+            for (const act of acts) {
+                if (!act || act.type !== "if" || typeof act.condition !== "string") continue;
+                const cond = act.condition.trim();
+                const swMatch = cond.match(/^switch:([A-Z])$/);
+                if (!swMatch) continue;
+                const swName = swMatch[1];
+                const tActs = Array.isArray(act["true"]) ? act["true"] : [];
+                for (const ta of tActs) {
+                    if (!ta || ta.type !== "if" || typeof ta.condition !== "string") continue;
+                    const im = ta.condition.trim().match(/^item:([\w$]+)$/);
+                    if (im) {
+                        const parts = key.split(",");
+                        out.push({
+                            floorId: fid,
+                            x: Number(parts[0]),
+                            y: Number(parts[1]),
+                            swFlag: `${fid}@${parts[0]}@${parts[1]}@${swName}`,
+                            swFlagAlt: `${fid}_${parts[0]}_${parts[1]}@${swName}`,
+                            reqItem: im[1],
+                            doneStage2: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    return out;
+}
+
+function isSafeZeroCostWalkTile(core, fid, x, y, allowStair = false) {
+    const mapObj = core.status.maps[fid];
+    const w = (mapObj && mapObj.width) || 13;
+    const h = (mapObj && mapObj.height) || 13;
+    if (x < 0 || y < 0 || x >= w || y >= h) return false;
+    const blk = core.getBlock(x, y, fid);
+    const bobj = blk && (blk.block || blk);
+    if (bobj && !bobj.disable) return false;
+    const floorDef = core.floors[fid];
+    const key = `${x},${y}`;
+    if (!allowStair && floorDef && floorDef.changeFloor && floorDef.changeFloor[key]) return false;
+    if (floorDef && floorDef.events && floorDef.events[key]) {
+        const ev = floorDef.events[key];
+        if (Array.isArray(ev) ? ev.length > 0 : (ev && ev.enable !== false)) return false;
+    }
+    if ( fid === core.status.floorId ) {
+        const cb = core.status.checkBlock;
+        if (cb && cb.damage && cb.damage[key]) return false;
+    }
+    return true;
+}
+
+function findSingleFloorZeroCostPath(core, fid, sx, sy, goalPred) {
+    const startKey = `${sx},${sy}`;
+    if (goalPred(sx, sy)) return [];
+    const queue = [[sx, sy]];
+    const parent = new Map([[startKey, null]]);
+    const dirs = [
+        ["up", 0, -1],
+        ["down", 0, 1],
+        ["left", -1, 0],
+        ["right", 1, 0],
+    ];
+    while (queue.length > 0) {
+        const [cx, cy] = queue.shift();
+        for (const [dName, dx, dy] of dirs) {
+            const nx = cx + dx, ny = cy + dy;
+            const nKey = `${nx},${ny}`;
+            if (parent.has(nKey)) continue;
+            if (!isSafeZeroCostWalkTile(core, fid, nx, ny, false)) continue;
+            parent.set(nKey, { px: cx, py: cy, dir: dName });
+            if (goalPred(nx, ny)) {
+                const path = [];
+                let cur = nKey;
+                while (parent.get(cur) !== null) {
+                    const info = parent.get(cur);
+                    path.push(info.dir);
+                    cur = `${info.px},${info.py}`;
+                }
+                path.reverse();
+                return path;
+            }
+            queue.push([nx, ny]);
+        }
+    }
+    return null;
+}
+
+function invertDir(d) {
+    if (d === "up") return "down";
+    if (d === "down") return "up";
+    if (d === "left") return "right";
+    if (d === "right") return "left";
+    return null;
+}
+
+function trySameFloorTwoStageDetours(core, twoStageNpcs, settleEngine) {
+    const curFid = core.status.floorId;
+    for (const npc of twoStageNpcs) {
+        if (npc.doneStage2 || npc.floorId !== curFid) continue;
+        const hasSw = Boolean(core.getFlag(npc.swFlag) || core.getFlag(npc.swFlagAlt));
+        if (!hasSw || !core.hasItem(npc.reqItem)) continue;
+        const sx = core.status.hero.loc.x;
+        const sy = core.status.hero.loc.y;
+        const startFloorDef = core.floors[curFid];
+        const startOnStair = Boolean(
+            startFloorDef && startFloorDef.changeFloor && startFloorDef.changeFloor[`${sx},${sy}`]
+        );
+        if (startOnStair) continue;
+        const pathToAdj = findSingleFloorZeroCostPath(
+            core,
+            curFid,
+            sx,
+            sy,
+            (x, y) => Math.abs(x - npc.x) + Math.abs(y - npc.y) === 1
+        );
+        if (!pathToAdj) continue;
+        for (const d of pathToAdj) {
+            core.moveHero(d, () => {});
+            settleEngine();
+        }
+        const bumpDir = stepDirBetween(core.status.hero.loc.x, core.status.hero.loc.y, npc.x, npc.y);
+        if (bumpDir) {
+            core.moveHero(bumpDir, () => {});
+            settleEngine();
+            npc.doneStage2 = true;
+        }
+        for (let i = pathToAdj.length - 1; i >= 0; i--) {
+            core.moveHero(invertDir(pathToAdj[i]), () => {});
+            settleEngine();
+        }
+    }
+}
+
 function mainRun() {
     const payload = readInputJson();
-    const { core, sandbox, logs, stateTracker } = loadEngine(payload);
+    const { core, sandbox, logs, stateTracker, settleEngine } = loadEngine(payload);
     const cfg = payload.initial;
     const keyLen = cfg.keys.length;
     const toolIds = cfg.toolIds || [];
@@ -1020,7 +1326,13 @@ function mainRun() {
     // Start game in authentic mota-js engine
     let started = false;
     core.events.startGame(payload.difficulty || "", 0, null, () => { started = true; });
+    settleEngine();
     if (!started && core.status && core.status.floorId) started = true;
+    // Disable pure UI turn-by-turn battle animation timer flag (same fast path as mota-js replay)
+    if (typeof core.hasFlag === "function" && core.hasFlag("战斗动画")) {
+        core.setFlag("战斗动画", false);
+    }
+    const twoStageNpcs = discoverTwoStageNpcs(core);
 
     const initActual = snapshotHero(core, keyLen, toolIds, stateTracker);
     const initMismatch = compareState(0, cfg, initActual, cfg);
@@ -1041,6 +1353,7 @@ function mainRun() {
             const mv = step.moves[mi];
             if (mv.dir === "fly") {
                 core.flyTo(mv.arrive.floorId);
+                settleEngine();
             } else if (mv.dir === "up" || mv.dir === "down" || mv.dir === "left" || mv.dir === "right") {
                 const curFid = core.status.floorId;
                 const cx = core.status.hero.loc.x;
@@ -1048,20 +1361,21 @@ function mainRun() {
                 if (mv.stepInto.floorId !== curFid) {
                     // Floor fly fallback if solver emitted cross-floor step
                     core.flyTo(mv.arrive.floorId);
+                    settleEngine();
                 } else if (cx === mv.stepInto.x && cy === mv.stepInto.y) {
                     // Hero is already standing on stepInto (entered previous noPass=false item tile)
                     continue;
                 } else {
                     const directDir = stepDirBetween(cx, cy, mv.stepInto.x, mv.stepInto.y);
                     if (directDir) {
-                        moveOneStepOrOpen(core, directDir, mv.stepInto.x, mv.stepInto.y, curFid);
+                        moveOneStepOrOpen(core, directDir, mv.stepInto.x, mv.stepInto.y, curFid, settleEngine);
                     } else {
                         // Hero ended on previous eventPos adjacent to prevOrigin; step onto prevOrigin first
                         const prevX = mv.stepInto.x - (mv.dir === "right" ? 1 : mv.dir === "left" ? -1 : 0);
                         const prevY = mv.stepInto.y - (mv.dir === "down" ? 1 : mv.dir === "up" ? -1 : 0);
                         const bridgeDir = stepDirBetween(cx, cy, prevX, prevY);
                         if (bridgeDir) {
-                            moveOneStepOrOpen(core, bridgeDir, prevX, prevY, curFid);
+                            moveOneStepOrOpen(core, bridgeDir, prevX, prevY, curFid, settleEngine);
                             if (core.status.floorId !== curFid) {
                                 // Check if stepping onto the stair already landed on a subsequent move's arrive
                                 let matchedIdx = -1;
@@ -1081,31 +1395,60 @@ function mainRun() {
                                     mi = matchedIdx;
                                     continue;
                                 }
-                                bounceBackToFloor(core, curFid, prevX, prevY);
+                                bounceBackToFloor(core, curFid, prevX, prevY, settleEngine);
                             }
                         }
-                        moveOneStepOrOpen(core, mv.dir, mv.stepInto.x, mv.stepInto.y, core.status.floorId);
+                        moveOneStepOrOpen(core, mv.dir, mv.stepInto.x, mv.stepInto.y, core.status.floorId, settleEngine);
                     }
+                }
+                if (twoStageNpcs.length > 0) {
+                    trySameFloorTwoStageDetours(core, twoStageNpcs, settleEngine);
                 }
             }
         }
+        if (twoStageNpcs.length > 0) {
+            trySameFloorTwoStageDetours(core, twoStageNpcs, settleEngine);
+        }
         // If no moves were emitted (same-origin consecutive step), ensure hero stands at step.origin before contact/use
+        let carryAltPos = null;
         if (
             step.origin &&
-            (
-                (step.contactDir && step.contactDir !== "self") ||
-                step.kind === "use_break" ||
-                step.kind === "use_fly" ||
-                step.kind === "use_bomb"
-            ) &&
             core.status.floorId === step.origin.floorId &&
             (core.status.hero.loc.x !== step.origin.x || core.status.hero.loc.y !== step.origin.y)
         ) {
+            const mustStandAtOrigin = Boolean(
+                (step.contactDir && step.contactDir !== "self" && step.contactDir !== "remote") ||
+                step.kind === "use_break" ||
+                step.kind === "use_fly" ||
+                step.kind === "use_bomb"
+            );
             const adjDir = stepDirBetween(core.status.hero.loc.x, core.status.hero.loc.y, step.origin.x, step.origin.y);
             if (adjDir) {
-                core.moveHero(adjDir, () => {});
-                if (core.status.floorId !== step.origin.floorId) {
-                    bounceBackToFloor(core, step.origin.floorId, step.origin.x, step.origin.y);
+                const curFid = core.status.floorId;
+                const floorDef = core.floors[curFid];
+                const origKey = `${step.origin.x},${step.origin.y}`;
+                const hasStair = Boolean(floorDef && floorDef.changeFloor && floorDef.changeFloor[origKey]);
+                const blk = core.getBlock(step.origin.x, step.origin.y, curFid);
+                const bobj = blk && (blk.block || blk);
+                const hasActiveBlock = Boolean(bobj && !bobj.disable);
+                const hasEvent = Boolean(floorDef && floorDef.events && floorDef.events[origKey]);
+                const cb = core.status.checkBlock;
+                const hasDmg = Boolean(cb && cb.damage && cb.damage[origKey]);
+                if (mustStandAtOrigin) {
+                    core.moveHero(adjDir, () => {});
+                    settleEngine();
+                    if (core.status.floorId !== step.origin.floorId) {
+                        bounceBackToFloor(core, step.origin.floorId, step.origin.x, step.origin.y, settleEngine);
+                    }
+                } else if (!hasStair && !hasActiveBlock && !hasEvent && !hasDmg) {
+                    core.moveHero(adjDir, () => {});
+                    settleEngine();
+                } else {
+                    carryAltPos = {
+                        floorId: curFid,
+                        x: core.status.hero.loc.x,
+                        y: core.status.hero.loc.y,
+                    };
                 }
             }
         }
@@ -1113,36 +1456,23 @@ function mainRun() {
         // 2. Execute step event
         const kind = step.kind;
         if (kind === "shop") {
-            if (step.contactDir && step.contactDir !== "self" && step.eventPos) {
-                // Local NPC shop or openShop tile
-                const floorObj = core.floors[core.status.floorId];
-                const evKey = `${step.eventPos.x},${step.eventPos.y}`;
-                const evData = floorObj && floorObj.events && floorObj.events[evKey];
-                const isChoicesShop = evData && (
-                    (Array.isArray(evData) && evData.some((a) => a && a.type === "choices")) ||
-                    (evData.data && Array.isArray(evData.data) && evData.data.some((a) => a && a.type === "choices"))
-                );
-                if (isChoicesShop) {
-                    stateTracker.pendingChoices.push(step.choiceIdx != null ? step.choiceIdx : 0);
-                    core.moveHero(step.contactDir, () => {});
-                } else {
-                    // Touch openShop tile first if needed, then execute shop buy
-                    const shopId = step.eventId;
-                    const sdef = (core.status.shops && core.status.shops[shopId]);
-                    if (sdef) {
-                        executeShopBuy(core, shopId, step.choiceIdx != null ? step.choiceIdx : 0, step);
-                    } else {
-                        stateTracker.pendingChoices.push(step.choiceIdx != null ? step.choiceIdx : 0);
-                        core.moveHero(step.contactDir, () => {});
-                    }
-                }
-            } else {
-                executeShopBuy(core, step.eventId, step.choiceIdx != null ? step.choiceIdx : 0, step);
-            }
+            executeAuthenticShopBuy(core, stateTracker, step, settleEngine);
         } else if (kind === "use_wand") {
+            const wandId = step.currency || "lifeWand";
             const cnt = Number(step.cost || 1);
-            for (let k = 0; k < cnt; k++) {
-                core.useItem("lifeWand", true);
+            const wandDef = core.material && core.material.items && core.material.items[wandId];
+            const usesInputDialog = Boolean(
+                wandDef && wandDef.useItemEvent && JSON.stringify(wandDef.useItemEvent).includes("\"input\"")
+            );
+            if (usesInputDialog) {
+                stateTracker.pendingInputs.push(cnt);
+                core.useItem(wandId, true);
+                settleEngine();
+            } else {
+                for (let k = 0; k < cnt; k++) {
+                    core.useItem(wandId, true);
+                    settleEngine();
+                }
             }
         } else if (kind === "use_bomb") {
             const bid = step.currency || "bomb";
@@ -1150,21 +1480,25 @@ function mainRun() {
                 core.setHeroLoc("direction", step.contactDir);
             }
             core.useItem(bid, true);
+            settleEngine();
         } else if (kind === "use_break") {
             const bid = step.currency;
             if (step.contactDir && step.contactDir !== "self") {
                 core.setHeroLoc("direction", step.contactDir);
             }
             core.useItem(bid, true);
+            settleEngine();
         } else if (kind === "use_fly") {
             const fid = step.currency;
             core.useItem(fid, true);
+            settleEngine();
         } else if (kind === "use_tool") {
             const tid = step.currency;
             if (step.contactDir && step.contactDir !== "self") {
                 core.setHeroLoc("direction", step.contactDir);
             }
             core.useItem(tid, true);
+            settleEngine();
         } else if (kind === "equip") {
             // Identify the exact itemId on the target tile before stepping
             let pickedItemId = null;
@@ -1177,6 +1511,7 @@ function mainRun() {
             }
             if (step.contactDir && step.contactDir !== "self") {
                 core.moveHero(step.contactDir, () => {});
+                settleEngine();
             }
             // In authentic mota-js, picking up cls='equips' adds it to hero.items.equips;
             // equip it if it is now owned and improves/matches our solver's equip slot state.
@@ -1191,6 +1526,7 @@ function mainRun() {
                     const ca = curVal.atk || 0, cd = curVal.def || 0, cw = cfg.useWard ? (curVal.mdef || 0) : 0;
                     if (na >= ca && nd >= cd && nw >= cw && (na > ca || nd > cd || nw > cw)) {
                         core.loadEquip(pickedItemId);
+                        settleEngine();
                     }
                 }
             }
@@ -1200,12 +1536,13 @@ function mainRun() {
             }
             if (step.contactDir && step.contactDir !== "self") {
                 core.moveHero(step.contactDir, () => {});
+                settleEngine();
             }
         }
 
         const actual = snapshotHero(core, keyLen, toolIds, stateTracker);
-        let altPos = null;
-        if (step.eventPos && step.origin && step.expected && step.expected.at && step.eventPos.floorId === step.origin.floorId) {
+        let altPos = carryAltPos;
+        if (!altPos && step.eventPos && step.origin && step.expected && step.expected.at && step.eventPos.floorId === step.origin.floorId) {
             if (
                 step.expected.at.floorId === step.origin.floorId &&
                 step.expected.at.x === step.origin.x &&

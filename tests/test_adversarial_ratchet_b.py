@@ -468,6 +468,52 @@ class AdversarialRatchetBTests(unittest.TestCase):
             self.assertTrue(any(r["类别"] == "use_fly" and r["货币"] == "centerFly" for r in recs))
             self._verify_native_if_available(tower, recs, proj)
 
+    def test_corpus_h5mota_24_full_native_js_replay(self):
+        """CRITIC_REJECT #1 (3d65db7): h5mota_24 (v2.6 init + 6 global shops + 2-stage thief + scale floor) full JS replay."""
+        if not self.node_exe:
+            self.skipTest("Node.js executable not available")
+        proj = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "24" / "dist" / "project"
+        if not proj.is_dir():
+            self.skipTest("Local h5mota_24 corpus not present")
+        tower = load_h5mota(proj)
+        sol, _ = solve_tower(tower, seconds=18.0)
+        self.assertIsNotNone(sol, "h5mota_24 must solve within budget")
+        recs = tower.unpack_route(sol)
+        fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertGreaterEqual(fin.hp, 14000)
+        res = verify_route_with_native_js(tower, recs, proj, timeout=45)
+        self.assertTrue(
+            res["ok"],
+            f"h5mota_24 native JS replay mismatch: {res.get('firstMismatch') or res.get('error')}",
+        )
+        self.assertTrue(res["winTriggered"])
+        self.assertEqual(res["stepsExecuted"], len(recs))
+        self.assertEqual(res["finalState"]["hp"], int(fin.hp))
+
+    def test_corpus_point_practice_full_native_js_replay(self):
+        """CRITIC_REJECT #2 (3d65db7): h5mota_point_practice (lifeWand input dialog + addPoint + afterBattle teleport) full JS replay."""
+        if not self.node_exe:
+            self.skipTest("Node.js executable not available")
+        proj = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "point_practice" / "加点练习小塔" / "project"
+        if not proj.is_dir():
+            self.skipTest("Local point_practice corpus not present")
+        tower = load_h5mota(proj)
+        sol, _ = solve_tower(tower, seconds=15.0)
+        self.assertIsNotNone(sol, "point_practice must solve within budget")
+        recs = tower.unpack_route(sol)
+        fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+        self.assertGreaterEqual(min_hp, 1)
+        self.assertGreaterEqual(fin.hp, 30_000_000_000)
+        res = verify_route_with_native_js(tower, recs, proj, timeout=45)
+        self.assertTrue(
+            res["ok"],
+            f"point_practice native JS replay mismatch: {res.get('firstMismatch') or res.get('error')}",
+        )
+        self.assertTrue(res["winTriggered"])
+        self.assertEqual(res["stepsExecuted"], len(recs))
+        self.assertEqual(res["finalState"]["hp"], int(fin.hp))
+
 
 if __name__ == "__main__":
     unittest.main()
