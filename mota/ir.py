@@ -5,6 +5,7 @@ from functools import lru_cache
 import heapq
 
 from .fast_kernel import HAS_C_KERNEL, battle_loss_fast
+from .h5_spatial_tools import BombSpec, BreakSpec, FlySpec
 from .lightq_sample import DIRECTIONS, Node, State
 from .s2_accel import s2_fast_state_contacts
 
@@ -166,6 +167,11 @@ class StaticTowerIR:
         snipe_static_blocks=None,
         snipe_check_move=False,
         tool_defs=None,
+        spatial_tool_defs=None,
+        bomb_spec=None,
+        floor_dims=None,
+        fly_blocked_cells=None,
+        airwall_cells=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -187,9 +193,14 @@ class StaticTowerIR:
         tolls = [event for event in self.events if event.kind == "toll"]
         if any(type(event.value) is not int or event.value < 1 for event in tolls):
             raise ValueError("Toll cost must be a positive integer")
+        self.bomb_spec = bomb_spec
+        self.floor_dims = dict(floor_dims or {})
+        self.fly_blocked_cells = frozenset(fly_blocked_cells or ())
+        self.airwall_cells = frozenset(airwall_cells or ())
         self.uses_gold_state = bool(
             self.shops
             or tolls
+            or (self.bomb_spec is not None and self.bomb_spec.grant_gold)
             or any(
                 e.kind == "trade" and e.value[0] == "gold" and e.value[1] != 0
                 for e in self.events
@@ -285,6 +296,34 @@ class StaticTowerIR:
             parsed_tool_defs.append((t_id, str(t_name), hp_n, hp_d, dh, da, dd, dw))
         self.tool_defs = tuple(parsed_tool_defs)
         self._tool_slot_by_id = tool_slot_by_id
+        self.spatial_tool_defs = tuple(spatial_tool_defs or ())
+        self.spatial_slot_offset = len(self.tool_defs)
+        self.spatial_tool_by_slot = {}
+        self._spatial_slot_by_id = {}
+        for s_i, s_spec in enumerate(self.spatial_tool_defs):
+            if not isinstance(s_spec, (BreakSpec, FlySpec)):
+                raise ValueError(f"Unsupported spatial_tool_def {s_spec!r}")
+            slot_idx = self.spatial_slot_offset + s_i
+            if s_spec.item_id in tool_slot_by_id or s_spec.item_id in self._spatial_slot_by_id:
+                raise ValueError(f"Duplicate spatial tool id {s_spec.item_id!r}")
+            self.spatial_tool_by_slot[slot_idx] = s_spec
+            self._spatial_slot_by_id[s_spec.item_id] = slot_idx
+        self.total_tool_slots = len(self.tool_defs) + len(self.spatial_tool_defs)
+        self.uses_spatial_tools = bool(self.spatial_tool_defs)
+        self.breakable_mask = sum(
+            1 << i for i, e in enumerate(self.events) if e.kind == "breakable"
+        )
+        brk_by_filt = {}
+        brk_by_fl_filt = {}
+        for i, e in enumerate(self.events):
+            if e.kind == "breakable":
+                filt = str(e.value)
+                ebit = 1 << i
+                brk_by_filt[filt] = brk_by_filt.get(filt, 0) | ebit
+                key_ff = (e.at[0], filt)
+                brk_by_fl_filt[key_ff] = brk_by_fl_filt.get(key_ff, 0) | ebit
+        self.breakable_by_filter = brk_by_filt
+        self.breakable_by_floor_filter = brk_by_fl_filt
         raw_init_tools = self.metadata.get("init_tools", getattr(initial, "tools", ()))
         init_tools = tuple(int(x) for x in (raw_init_tools or ()))
         if any(x < 0 for x in init_tools):
@@ -295,16 +334,16 @@ class StaticTowerIR:
                 if (
                     type(t_slot) is not int
                     or type(t_qty) is not int
-                    or not (0 <= t_slot < len(self.tool_defs))
+                    or not (0 <= t_slot < self.total_tool_slots)
                     or t_qty < 1
                 ):
                     raise ValueError(f"Invalid tool event value {ev.value!r}")
-        self.uses_tool_state = bool(self.tool_defs or any(init_tools))
+        self.uses_tool_state = bool(self.total_tool_slots or any(init_tools))
         if self.uses_tool_state:
-            if len(init_tools) > len(self.tool_defs):
+            if len(init_tools) > self.total_tool_slots:
                 raise ValueError("init_tools exceeds tool_defs length")
-            if len(init_tools) < len(self.tool_defs):
-                init_tools = init_tools + (0,) * (len(self.tool_defs) - len(init_tools))
+            if len(init_tools) < self.total_tool_slots:
+                init_tools = init_tools + (0,) * (self.total_tool_slots - len(init_tools))
 
         need_ir_state = (
             self.uses_gold_state
@@ -1719,6 +1758,8 @@ class StaticTowerIR:
             tools = tuple(t_list)
         elif kind == "item":
             pass
+        elif kind == "breakable":
+            return None
 
         done_next = state.done | ebit
         if self.step_into_item_mask & ebit:
@@ -1836,24 +1877,141 @@ class StaticTowerIR:
             tools=new_tools,
         )
 
-    def resolve_bomb(self, state, index, origin, walk_loss=0, snipe_pos=None):
-        """Use 1 bomb from adjacent origin to eliminate a bombable monster at index."""
-        if walk_loss < 0 or state.hp - walk_loss <= 0:
-            return None
+    def _monster_is_bombable(self, state, index):
         ebit = 1 << index
         if (state.done & ebit) or not (self.bombable_mask & ebit):
-            return None
+            return False
         req = self.event_prereqs.get(index, 0)
         if req and (state.done & req) != req:
+            return False
+        spec = self.bomb_spec
+        if spec is not None and spec.pred == "hp_lt" and spec.hp_lt is not None:
+            enemy_val = self.effective_enemy(index, state.done) if self.enemy_mutations else self.events[index].value
+            if int(enemy_val[0]) >= spec.hp_lt:
+                return False
+        return True
+
+    def resolve_bomb(self, state, index, origin, walk_loss=0, snipe_pos=None):
+        """Use 1 bomb from origin to eliminate bombable monster(s) per BombSpec."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
             return None
         bombs = getattr(state, "bombs", 0)
         if bombs < 1:
             return None
+        spec = self.bomb_spec
+        is_adj4 = spec is not None and spec.scope == "ADJ_4"
+        if is_adj4:
+            targets = []
+            fnum, ox, oy = origin
+            for dx, dy, _ in DIRECTIONS:
+                nb = (fnum, ox + dx, oy + dy)
+                nb_idx = self.event_at.get(nb)
+                if nb_idx is not None and self._monster_is_bombable(state, nb_idx):
+                    targets.append(nb_idx)
+            if not targets:
+                return None
+            if index is not None and index not in targets:
+                return None
+        else:
+            if index is None or not self._monster_is_bombable(state, index):
+                return None
+            targets = [index]
+
         cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
-        if self.uses_snipe_state and index in self.snipe_slot_by_idx:
-            sn_list = list(cur_snipe)
-            sn_list[self.snipe_slot_by_idx[index]] = None
+        sn_list = list(cur_snipe) if self.uses_snipe_state else None
+        cleared_mask = 0
+        gold_gain = 0
+        xp_gain = 0
+        dest_at = origin
+        for t_idx in targets:
+            cleared_mask |= 1 << t_idx
+            if sn_list is not None and t_idx in self.snipe_slot_by_idx:
+                sn_list[self.snipe_slot_by_idx[t_idx]] = None
+            if spec is not None and (spec.grant_gold or spec.grant_xp):
+                ev_val = self.effective_enemy(t_idx, state.done) if self.enemy_mutations else self.events[t_idx].value
+                if spec.grant_gold and len(ev_val) > 8:
+                    gold_gain += int(ev_val[8])
+                if spec.grant_xp and len(ev_val) > 3:
+                    xp_gain += int(ev_val[3])
+            if spec is not None and spec.run_after_battle and self.event_dests and t_idx in self.event_dests:
+                dest_at = self.event_dests[t_idx]
+        if sn_list is not None:
             cur_snipe = tuple(sn_list)
+
+        new_hp = state.hp - walk_loss
+        new_atk = state.attack
+        new_def = state.defense
+        new_ward = state.ward
+        new_xp = state.xp + xp_gain
+        new_rank = state.rank
+        if xp_gain and self.growth:
+            while new_rank < len(self.growth) and new_xp >= self.growth[new_rank][0]:
+                need, datk, ddef, dward = self.growth[new_rank]
+                new_xp -= need
+                new_atk += datk
+                new_def += ddef
+                new_ward += dward
+                new_rank += 1
+        new_bombs = bombs if (spec is not None and spec.reusable) else (bombs - 1)
+        return IRState(
+            dest_at,
+            new_hp,
+            new_atk,
+            new_def,
+            new_ward,
+            new_xp,
+            new_rank,
+            state.keys,
+            state.done | cleared_mask,
+            gold=getattr(state, "gold", 0) + gold_gain,
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=new_bombs,
+            wands=getattr(state, "wands", 0),
+            hatred=getattr(state, "hatred", 0),
+            snipe_pos=cur_snipe,
+            tools=getattr(state, "tools", ()),
+        )
+
+    def resolve_break(self, state, slot, origin, target_idx=None, walk_loss=0, snipe_pos=None):
+        """Use a BreakSpec spatial tool from origin to clear breakable tile(s)."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        spec = self.spatial_tool_by_slot.get(slot)
+        if not isinstance(spec, BreakSpec):
+            return None
+        tools = getattr(state, "tools", ())
+        if slot >= len(tools) or tools[slot] < 1:
+            return None
+        fnum, ox, oy = origin
+        if spec.scope == "FACING_1":
+            if target_idx is None:
+                return None
+            ebit = 1 << target_idx
+            if (state.done & ebit) or not (self.breakable_by_filter.get(spec.target_filter, 0) & ebit):
+                return None
+            ev_at = self.events[target_idx].at
+            if ev_at[0] != fnum or abs(ev_at[1] - ox) + abs(ev_at[2] - oy) != 1:
+                return None
+            cleared_mask = ebit
+        elif spec.scope == "ADJ_4":
+            filt_mask = self.breakable_by_filter.get(spec.target_filter, 0) & ~state.done
+            cleared_mask = 0
+            for dx, dy, _ in DIRECTIONS:
+                nb_idx = self.event_at.get((fnum, ox + dx, oy + dy))
+                if nb_idx is not None and (filt_mask & (1 << nb_idx)):
+                    cleared_mask |= 1 << nb_idx
+            if not cleared_mask:
+                return None
+        elif spec.scope == "FLOOR_ALL":
+            cleared_mask = self.breakable_by_floor_filter.get((fnum, spec.target_filter), 0) & ~state.done
+            if not cleared_mask:
+                return None
+        else:
+            return None
+        new_tools = tools if spec.reusable else (tools[:slot] + (tools[slot] - 1,) + tools[slot + 1:])
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
         return IRState(
             origin,
             state.hp - walk_loss,
@@ -1863,16 +2021,102 @@ class StaticTowerIR:
             state.xp,
             state.rank,
             state.keys,
-            state.done | ebit,
+            state.done | cleared_mask,
             gold=getattr(state, "gold", 0),
             shop_counts=getattr(state, "shop_counts", ()),
             lp=getattr(state, "lp", 0),
             equips=getattr(state, "equips", ()),
-            bombs=bombs - 1,
+            bombs=getattr(state, "bombs", 0),
             wands=getattr(state, "wands", 0),
             hatred=getattr(state, "hatred", 0),
             snipe_pos=cur_snipe,
-            tools=getattr(state, "tools", ()),
+            tools=new_tools,
+        )
+
+    def fly_destination(self, state, slot, origin):
+        """Compute dynamically validated FlySpec landing coordinate or None."""
+        spec = self.spatial_tool_by_slot.get(slot)
+        if not isinstance(spec, FlySpec):
+            return None
+        tools = getattr(state, "tools", ())
+        if slot >= len(tools) or tools[slot] < 1:
+            return None
+        fnum, ox, oy = origin
+        dims = self.floor_dims.get(fnum)
+        if dims is None:
+            return None
+        if spec.mode == "center":
+            w, h = dims
+            dest = (fnum, w - 1 - ox, h - 1 - oy)
+        elif spec.mode == "up":
+            fidx = fnum - 1
+            if spec.max_floor_idx is not None and fidx > spec.max_floor_idx:
+                return None
+            if (fnum + 1) not in self.floor_dims:
+                return None
+            nw, nh = self.floor_dims[fnum + 1]
+            if not (0 <= ox < nw and 0 <= oy < nh):
+                return None
+            dest = (fnum + 1, ox, oy)
+        elif spec.mode == "down":
+            fidx = fnum - 1
+            if spec.min_floor_idx is not None and fidx < spec.min_floor_idx:
+                return None
+            if (fnum - 1) not in self.floor_dims:
+                return None
+            nw, nh = self.floor_dims[fnum - 1]
+            if not (0 <= ox < nw and 0 <= oy < nh):
+                return None
+            dest = (fnum - 1, ox, oy)
+        else:
+            return None
+        if dest == origin:
+            return None
+        if dest not in self.cells:
+            return None
+        if dest in self.fly_blocked_cells:
+            if not (spec.allow_airwall and dest in self.airwall_cells):
+                return None
+        ev_idx = self.event_at.get(dest)
+        if ev_idx is not None and not (state.done & (1 << ev_idx)):
+            return None
+        if self.gate_at is not None and dest == self.gate_at and (state.done & self.sentries) != self.sentries:
+            return None
+        cell_req = self.cell_prereqs.get(dest)
+        if cell_req and (state.done & cell_req) != cell_req:
+            return None
+        return dest
+
+    def resolve_fly(self, state, slot, origin, walk_loss=0, snipe_pos=None):
+        """Use a FlySpec spatial tool from origin to teleport to its validated landing tile."""
+        if walk_loss < 0 or state.hp - walk_loss <= 0:
+            return None
+        dest = self.fly_destination(state, slot, origin)
+        if dest is None:
+            return None
+        spec = self.spatial_tool_by_slot[slot]
+        tools = getattr(state, "tools", ())
+        new_tools = tools if spec.reusable else (tools[:slot] + (tools[slot] - 1,) + tools[slot + 1:])
+        cur_snipe = getattr(state, "snipe_pos", ()) if snipe_pos is None else snipe_pos
+        return IRState(
+            dest,
+            state.hp - walk_loss,
+            state.attack,
+            state.defense,
+            state.ward,
+            state.xp,
+            state.rank,
+            state.keys,
+            state.done,
+            gold=getattr(state, "gold", 0),
+            shop_counts=getattr(state, "shop_counts", ()),
+            lp=getattr(state, "lp", 0),
+            equips=getattr(state, "equips", ()),
+            bombs=getattr(state, "bombs", 0),
+            wands=getattr(state, "wands", 0),
+            hatred=getattr(state, "hatred", 0),
+            snipe_pos=cur_snipe,
+            tools=new_tools,
         )
 
     def resolve_shop(self, state, shop_idx, option_idx, origin, walk_loss=0, snipe_pos=None):
@@ -2004,6 +2248,9 @@ class StaticTowerIR:
             ev_ref = node.event
             is_shop = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "shop"
             is_bomb = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "bomb"
+            is_bomb_adj4 = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "bomb_adj4"
+            is_break = isinstance(ev_ref, tuple) and len(ev_ref) == 4 and ev_ref[0] == "break"
+            is_fly = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "fly"
             is_wand = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_wand"
             is_tool = isinstance(ev_ref, tuple) and len(ev_ref) == 2 and ev_ref[0] == "use_tool"
             is_bchoice = isinstance(ev_ref, tuple) and len(ev_ref) == 3 and ev_ref[0] == "battle_choice"
@@ -2063,6 +2310,38 @@ class StaticTowerIR:
                     result = self.resolve_bomb(state, target_idx, origin, walk_loss=walk_loss)
                 if result != node.state:
                     raise RuntimeError("replayed bomb state differs from search", self.events[target_idx])
+            elif is_bomb_adj4:
+                _, origin = ev_ref
+                direction = "self"
+                walk_loss = dist[origin]
+                result = self.resolve_bomb(state, None, origin, walk_loss=walk_loss)
+                if result != node.state:
+                    raise RuntimeError("replayed adj4 bomb state differs from search", origin)
+            elif is_break:
+                _, b_slot, origin, b_target_idx = ev_ref
+                b_spec = self.spatial_tool_by_slot[b_slot]
+                if b_spec.scope == "FACING_1":
+                    ev_at = self.events[b_target_idx].at
+                    direction = next(
+                        (d for nb, d in self.neighbors[origin] if nb == ev_at),
+                        None,
+                    )
+                    if direction is None:
+                        raise RuntimeError("break target not adjacent to origin", origin, ev_at)
+                else:
+                    direction = "self"
+                walk_loss = dist[origin]
+                result = self.resolve_break(state, b_slot, origin, target_idx=b_target_idx, walk_loss=walk_loss)
+                if result != node.state:
+                    raise RuntimeError("replayed break state differs from search", b_spec, origin)
+            elif is_fly:
+                _, f_slot, origin = ev_ref
+                f_spec = self.spatial_tool_by_slot[f_slot]
+                direction = "self"
+                walk_loss = dist[origin]
+                result = self.resolve_fly(state, f_slot, origin, walk_loss=walk_loss)
+                if result != node.state:
+                    raise RuntimeError("replayed fly state differs from search", f_spec, origin)
             else:
                 ev_idx = ev_ref[1] if is_bchoice else ev_ref
                 c_idx = ev_ref[2] if is_bchoice else None
@@ -2218,6 +2497,94 @@ class StaticTowerIR:
                     rec["商店计数"] = result.shop_counts
                 if event.display_name:
                     rec["怪物名"] = event.display_name
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
+            elif is_bomb_adj4:
+                b_item_id = self.bomb_spec.item_id if self.bomb_spec is not None else "bomb"
+                b_name = self.bomb_spec.name if self.bomb_spec is not None else "炸弹"
+                rec = {
+                    "步行": ordered_moves,
+                    "起格": origin,
+                    "接触方向": "self",
+                    "事件位置": origin,
+                    "事件ID": -1,
+                    "事件": f"{b_name}(四向)",
+                    "类别": "use_bomb",
+                    "花费": 0 if (self.bomb_spec is not None and self.bomb_spec.reusable) else 1,
+                    "货币": b_item_id,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
+            elif is_break:
+                _, b_slot, _, b_target_idx = ev_ref
+                b_spec = self.spatial_tool_by_slot[b_slot]
+                b_ev = self.events[b_target_idx] if b_target_idx is not None else None
+                rec = {
+                    "步行": ordered_moves,
+                    "起格": origin,
+                    "接触方向": direction,
+                    "事件位置": b_ev.at if b_ev is not None else origin,
+                    "事件ID": b_ev.id if b_ev is not None else -1,
+                    "事件": b_spec.name,
+                    "类别": "use_break",
+                    "花费": 0 if b_spec.reusable else 1,
+                    "货币": b_spec.item_id,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
+                if self.uses_equip_state:
+                    rec["装备"] = result.equips
+            elif is_fly:
+                _, f_slot, _ = ev_ref
+                f_spec = self.spatial_tool_by_slot[f_slot]
+                rec = {
+                    "步行": ordered_moves,
+                    "起格": origin,
+                    "接触方向": "self",
+                    "事件位置": origin,
+                    "事件ID": -1,
+                    "事件": f_spec.name,
+                    "类别": "use_fly",
+                    "花费": 0 if f_spec.reusable else 1,
+                    "货币": f_spec.item_id,
+                    "HP变化": result.hp - state.hp,
+                    "HP": result.hp,
+                    "攻": result.attack,
+                    "防": result.defense,
+                    "魔防": result.ward,
+                    "EXP": result.xp,
+                    "境界": result.rank,
+                    "钥匙": result.keys,
+                    "结算落点": result.at,
+                }
+                if self.uses_gold_state or isinstance(result, IRState):
+                    rec["金币"] = result.gold
+                if self.shops or self.uses_gold_state:
+                    rec["商店计数"] = result.shop_counts
                 if self.uses_equip_state:
                     rec["装备"] = result.equips
             else:
@@ -2378,6 +2745,33 @@ class StaticTowerIR:
                     )
                     if successor is None:
                         raise ValueError("packed bomb use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 2 and item[0] == "bomb_adj4":
+                    _, origin = item
+                    if origin not in dist:
+                        raise ValueError("packed adj4 bomb origin unreachable")
+                    successor = self.resolve_bomb(
+                        node.state, None, origin, walk_loss=dist[origin]
+                    )
+                    if successor is None:
+                        raise ValueError("packed adj4 bomb use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 4 and item[0] == "break":
+                    _, b_slot, origin, b_target_idx = item
+                    if origin not in dist:
+                        raise ValueError("packed break origin unreachable")
+                    successor = self.resolve_break(
+                        node.state, b_slot, origin, target_idx=b_target_idx, walk_loss=dist[origin]
+                    )
+                    if successor is None:
+                        raise ValueError("packed break use cannot be replayed")
+                elif isinstance(item, tuple) and len(item) == 3 and item[0] == "fly":
+                    _, f_slot, origin = item
+                    if origin not in dist:
+                        raise ValueError("packed fly origin unreachable")
+                    successor = self.resolve_fly(
+                        node.state, f_slot, origin, walk_loss=dist[origin]
+                    )
+                    if successor is None:
+                        raise ValueError("packed fly use cannot be replayed")
                 elif isinstance(item, tuple) and len(item) == 3 and item[0] == "battle_choice":
                     _, target_idx, c_idx = item
                     origin, _ = contacts[target_idx]
@@ -2548,37 +2942,101 @@ class StaticTowerIR:
                     origin=position,
                     snipe_pos=cur_snipe if self.uses_snipe_state else None,
                 )
-            elif record["类别"] == "use_bomb":
-                if self.uses_snipe_state:
-                    index = None
-                    for sl, s_p in enumerate(cur_snipe):
-                        s_i = self.snipe_indices[sl]
-                        if s_p == target and not (state.done & (1 << s_i)) and self.events[s_i].id == record.get("事件ID"):
-                            index = s_i
-                            break
-                    if index is None:
-                        index = self.non_snipe_event_at.get(target)
-                else:
-                    index = self.event_at.get(target)
-                req = self.event_prereqs.get(index, 0) if index is not None else 0
+            elif record["类别"] == "use_break":
+                b_cost = record.get("花费")
+                b_id = record.get("货币")
+                b_slot = self._spatial_slot_by_id.get(b_id) if self.uses_spatial_tools else None
+                b_spec = self.spatial_tool_by_slot.get(b_slot) if b_slot is not None else None
                 if (
-                    index is None
+                    not isinstance(b_spec, BreakSpec)
                     or position != tuple(record["起格"])
-                    or (target, record["接触方向"]) not in self.neighbors[position]
-                    or (state.done & (1 << index))
-                    or not (self.bombable_mask & (1 << index))
-                    or (req and (state.done & req) != req)
-                    or self.events[index].id != record["事件ID"]
+                    or type(b_cost) is not int
+                    or b_cost != (0 if b_spec.reusable else 1)
                 ):
-                    raise ValueError((step, "invalid bomb input", target))
-                if (require_economy or "花费" in record or "货币" in record) and (
-                    record.get("花费"), record.get("货币")
-                ) != (1, "bomb"):
-                    raise ValueError((step, "bomb payment differs", target))
-                state = self.resolve_bomb(
-                    state, index, position, walk_loss=walk_loss,
+                    raise ValueError((step, "invalid break input", target))
+                if b_spec.scope == "FACING_1":
+                    b_idx = self.event_at.get(target)
+                    if (
+                        b_idx is None
+                        or (target, record["接触方向"]) not in self.neighbors[position]
+                        or (state.done & (1 << b_idx))
+                        or self.events[b_idx].id != record["事件ID"]
+                    ):
+                        raise ValueError((step, "invalid break target", target))
+                else:
+                    b_idx = None
+                    if position != target or record.get("接触方向") != "self":
+                        raise ValueError((step, "invalid break origin", target))
+                state = self.resolve_break(
+                    state, b_slot, position, target_idx=b_idx, walk_loss=walk_loss,
                     snipe_pos=cur_snipe if self.uses_snipe_state else None,
                 )
+            elif record["类别"] == "use_fly":
+                f_cost = record.get("花费")
+                f_id = record.get("货币")
+                f_slot = self._spatial_slot_by_id.get(f_id) if self.uses_spatial_tools else None
+                f_spec = self.spatial_tool_by_slot.get(f_slot) if f_slot is not None else None
+                if (
+                    not isinstance(f_spec, FlySpec)
+                    or position != tuple(record["起格"])
+                    or position != target
+                    or record.get("接触方向") != "self"
+                    or type(f_cost) is not int
+                    or f_cost != (0 if f_spec.reusable else 1)
+                ):
+                    raise ValueError((step, "invalid fly input", target))
+                state = self.resolve_fly(
+                    state, f_slot, position, walk_loss=walk_loss,
+                    snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                )
+            elif record["类别"] == "use_bomb":
+                if self.bomb_spec is not None and self.bomb_spec.scope == "ADJ_4" and record.get("接触方向") == "self":
+                    exp_cost = 0 if self.bomb_spec.reusable else 1
+                    if (
+                        position != tuple(record["起格"])
+                        or position != target
+                        or (
+                            (require_economy or "花费" in record or "货币" in record)
+                            and (record.get("花费"), record.get("货币")) != (exp_cost, self.bomb_spec.item_id)
+                        )
+                    ):
+                        raise ValueError((step, "invalid adj4 bomb input", target))
+                    state = self.resolve_bomb(
+                        state, None, position, walk_loss=walk_loss,
+                        snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                    )
+                else:
+                    if self.uses_snipe_state:
+                        index = None
+                        for sl, s_p in enumerate(cur_snipe):
+                            s_i = self.snipe_indices[sl]
+                            if s_p == target and not (state.done & (1 << s_i)) and self.events[s_i].id == record.get("事件ID"):
+                                index = s_i
+                                break
+                        if index is None:
+                            index = self.non_snipe_event_at.get(target)
+                    else:
+                        index = self.event_at.get(target)
+                    req = self.event_prereqs.get(index, 0) if index is not None else 0
+                    if (
+                        index is None
+                        or position != tuple(record["起格"])
+                        or (target, record["接触方向"]) not in self.neighbors[position]
+                        or (state.done & (1 << index))
+                        or not (self.bombable_mask & (1 << index))
+                        or (req and (state.done & req) != req)
+                        or self.events[index].id != record["事件ID"]
+                    ):
+                        raise ValueError((step, "invalid bomb input", target))
+                    exp_bid = self.bomb_spec.item_id if self.bomb_spec is not None else "bomb"
+                    if (require_economy or "花费" in record or "货币" in record) and (
+                        record.get("花费"), record.get("货币")
+                    ) != (1, exp_bid):
+                        raise ValueError((step, "bomb payment differs", target))
+                    state = self.resolve_bomb(
+                        state, index, position, walk_loss=walk_loss,
+                        snipe_pos=cur_snipe if self.uses_snipe_state else None,
+                    )
             else:
                 if self.uses_snipe_state:
                     index = None
@@ -2685,6 +3143,8 @@ class StaticTowerIR:
                 kind = "use_wand"
             elif record["类别"] == "use_tool":
                 kind = "use_tool"
+            elif record["类别"] in ("use_break", "use_fly"):
+                kind = record["类别"]
             else:
                 kind = self.events[index].kind
             if kind in counts:

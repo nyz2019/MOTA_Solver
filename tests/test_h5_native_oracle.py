@@ -275,6 +275,365 @@ class H5NativeOracleTests(unittest.TestCase):
             self.assertEqual(res["finalState"]["hp"], 90)
             self.assertEqual(res["finalState"]["equipmentIds"][0], "sword2")
 
+    def _copy_base_project_for_stage(self, src_project: Path, dst_project: Path, *, data_js: str, floors: dict):
+        dst_project.mkdir(parents=True, exist_ok=True)
+        for fname in ("items.js", "maps.js", "enemys.js", "functions.js", "icons.js", "events.js"):
+            src_f = src_project / fname
+            if src_f.is_file():
+                (dst_project / fname).write_text(src_f.read_text(encoding="utf-8-sig"), encoding="utf-8")
+        (dst_project / "plugins.js").write_text("var plugins_bb40132b_638b_4a9f_b028_d3fe47acc8d1 = {};\n", encoding="utf-8")
+        (dst_project / "data.js").write_text(data_js, encoding="utf-8")
+        fdir = dst_project / "floors"
+        fdir.mkdir(parents=True, exist_ok=True)
+        for fid, content in floors.items():
+            (fdir / f"{fid}.js").write_text(content, encoding="utf-8")
+
+    def test_ckcz123_earthquake_stage_solves_and_passes_native_js_replay(self):
+        self._require_runtime()
+        src_proj = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        if not (src_proj / "items.js").is_file():
+            self.skipTest("ckcz123__mota-js corpus project not present")
+
+        # Tile IDs in ckcz123 maps.js: 1=yellowWall(canBreak:true), 4=star(unbreakable), 57=earthquake
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: {\n"
+            "    title: 'Earthquake Stage',\n"
+            "    name: 'eq_stage',\n"
+            "    version: 'Ver 2.10',\n"
+            "    floorId: 'MT0',\n"
+            "    hero: { name: 'Hero', lv: 1, hp: 1000, atk: 100, def: 100, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 1 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: {}, equips: {} }, flags: {}, equipment: [], followers: [] },\n"
+            "    startCanvas: [], startText: [], shops: [], levelUp: []\n"
+            "  },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        floor_js = (
+            "main.floors.MT0 = {\n"
+            "  floorId: 'MT0', title: 'MT0', name: '0', width: 7, height: 3,\n"
+            "  canFlyTo: true, canFlyFrom: true, defaultGround: 'ground',\n"
+            "  firstArrive: [], eachArrive: [],\n"
+            "  events: { '5,1': [{ type: 'win', reason: 'EQWin' }] },\n"
+            "  changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {},\n"
+            "  map: [\n"
+            "    [4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 0, 57, 1, 1, 0, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4]\n"
+            "  ],\n"
+            "  bgmap: [], fgmap: []\n"
+            "};\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_proj, pdir, data_js=data_js, floors={"MT0": floor_js})
+            tower = load_h5mota(str(pdir))
+            self.assertTrue(tower.uses_spatial_tools)
+            best, _ = solve_tower(tower, seconds=10.0)
+            self.assertIsNotNone(best, "ckcz123 earthquake stage should solve")
+            records = tower.unpack_route(best)
+            tower.verify_records(records, require_economy=True)
+            self.assertTrue(any(r["类别"] == "use_break" and r["货币"] == "earthquake" for r in records))
+
+            res = verify_route_with_native_js(tower, records, pdir, libs_dir=self.libs_dir)
+            self.assertTrue(
+                res["ok"],
+                f"ckcz123 earthquake native JS replay failed: {res.get('firstMismatch') or res.get('error')}",
+            )
+            self.assertTrue(res["winTriggered"])
+
+    def test_facing1_pickaxe_ice_pickaxe_and_freeze_badge_native_js_replay(self):
+        self._require_runtime()
+        src_proj = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        if not (src_proj / "items.js").is_file():
+            self.skipTest("ckcz123__mota-js corpus project not present")
+
+        # ckcz123 maps.js IDs: 1=yellowWall(canBreak), 4=lava, 6=ice, 35=pickaxe, 37=icePickaxe, 40=freezeBadge
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: {\n"
+            "    title: 'Facing1 Break Stage', name: 'f1_break', version: 'Ver 2.10', floorId: 'MT0',\n"
+            "    hero: { name: 'Hero', lv: 1, hp: 1000, atk: 100, def: 100, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 1 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: {}, equips: {} }, flags: {}, equipment: [], followers: [] },\n"
+            "    startCanvas: [], startText: [], shops: [], levelUp: []\n"
+            "  },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        # ckcz123 maps.js IDs: 1=yellowWall(canBreak), 4=star(unbreakable), 5=lava, 6=ice, 47=pickaxe, 48=icePickaxe, 54=freezeBadge
+        floor_js = (
+            "main.floors.MT0 = {\n"
+            "  floorId: 'MT0', title: 'MT0', name: '0', width: 11, height: 3,\n"
+            "  canFlyTo: true, canFlyFrom: true, defaultGround: 'ground',\n"
+            "  firstArrive: [], eachArrive: [],\n"
+            "  events: { '9,1': [{ type: 'win', reason: 'F1Win' }] },\n"
+            "  changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {},\n"
+            "  map: [\n"
+            "    [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 0, 47, 1, 48, 6, 54, 5, 5, 0, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4, 4, 4, 4, 4]\n"
+            "  ],\n"
+            "  bgmap: [], fgmap: []\n"
+            "};\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_proj, pdir, data_js=data_js, floors={"MT0": floor_js})
+            tower = load_h5mota(str(pdir))
+            best, _ = solve_tower(tower, seconds=10.0)
+            self.assertIsNotNone(best, "FACING_1 pickaxe+icePickaxe+freezeBadge stage should solve")
+            records = tower.unpack_route(best)
+            tower.verify_records(records, require_economy=True)
+            used_items = [r["货币"] for r in records if r["类别"] == "use_break"]
+            self.assertIn("pickaxe", used_items)
+            self.assertIn("icePickaxe", used_items)
+            # freezeBadge is cls='constants' (reusable) and clears TWO lava tiles!
+            self.assertEqual(used_items.count("freezeBadge"), 2)
+
+            res = verify_route_with_native_js(tower, records, pdir, libs_dir=self.libs_dir)
+            self.assertTrue(
+                res["ok"],
+                f"FACING_1 break native JS replay failed: {res.get('firstMismatch') or res.get('error')}",
+            )
+            self.assertTrue(res["winTriggered"])
+
+    def test_50f_adj4_pickaxe_snow_and_hp_lt_500_bomb_native_js_replay(self):
+        self._require_runtime()
+        src_51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        src_ck = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        if not (src_51 / "items.js").is_file() or not (src_ck / "functions.js").is_file():
+            self.skipTest("51 or ckcz123 reference project not present")
+
+        # Use authentic 51/project/items.js (ADJ_4 pickaxe, ADJ_4 snow reusable, ADJ_4 hp<500 bomb w/ gold+afterBattle)
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: {\n"
+            "    title: '50F ADJ4 Stage', name: 'adj4_50f', version: 'Ver 2.10', floorId: 'MT0',\n"
+            "    hero: { name: 'Hero', lv: 1, hp: 1000, atk: 15, def: 10, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 2 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: {}, equips: {} }, flags: {}, equipment: [], followers: [] },\n"
+            "    startCanvas: [], startText: [], shops: [], levelUp: []\n"
+            "  },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        # ckcz123 maps.js: 4=star(unbreakable), 1=yellowWall(canBreak), 47=pickaxe, 49=bomb, 201=greenSlime, 202=redSlime
+        # Use 51/project/items.js + 51/project/enemys.js (greenSlime hp=35 money=1, redSlime hp=45 money=2)
+        floor_js = (
+            "main.floors.MT0 = {\n"
+            "  floorId: 'MT0', title: 'MT0', name: '0', width: 9, height: 5,\n"
+            "  canFlyTo: true, canFlyFrom: true, defaultGround: 'ground',\n"
+            "  firstArrive: [], eachArrive: [],\n"
+            "  events: { '7,2': [{ type: 'win', reason: '50FWin' }] },\n"
+            "  changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {},\n"
+            "  map: [\n"
+            "    [4, 4, 4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 4, 4, 4, 201, 4, 4, 4, 4],\n"
+            "    [4, 0, 47, 1, 0, 202, 0, 0, 4],\n"
+            "    [4, 0, 49, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4, 4, 4]\n"
+            "  ],\n"
+            "  bgmap: [], fgmap: []\n"
+            "};\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_ck, pdir, data_js=data_js, floors={"MT0": floor_js})
+            # Replace items.js and enemys.js with authentic 50F (51) files!
+            (pdir / "items.js").write_text((src_51 / "items.js").read_text(encoding="utf-8-sig"), encoding="utf-8")
+            (pdir / "enemys.js").write_text((src_51 / "enemys.js").read_text(encoding="utf-8-sig"), encoding="utf-8")
+            tower = load_h5mota(str(pdir))
+            self.assertIsNotNone(tower.bomb_spec)
+            self.assertEqual(tower.bomb_spec.scope, "ADJ_4")
+            self.assertEqual(tower.bomb_spec.pred, "hp_lt")
+            self.assertEqual(tower.bomb_spec.hp_lt, 500)
+            self.assertTrue(tower.bomb_spec.grant_gold)
+            self.assertFalse(tower.bomb_spec.grant_xp)
+            self.assertTrue(tower.bomb_spec.run_after_battle)
+
+            best, _ = solve_tower(tower, seconds=10.0)
+            self.assertIsNotNone(best, "50F ADJ_4 pickaxe+bomb stage should solve")
+            records = tower.unpack_route(best)
+            tower.verify_records(records, require_economy=True)
+            self.assertTrue(any(r["类别"] == "use_break" and r["货币"] == "pickaxe" for r in records))
+            self.assertTrue(any(r["类别"] == "use_bomb" and r["接触方向"] == "self" for r in records))
+            # Bombing at (4,2) clears BOTH greenSlime(money=1) and redSlime(money=2) -> gold=3, zero damage!
+            self.assertEqual(best.state.hp, 1000)
+            self.assertEqual(best.state.gold, 3)
+
+            res = verify_route_with_native_js(tower, records, pdir, libs_dir=self.libs_dir)
+            self.assertTrue(
+                res["ok"],
+                f"50F ADJ_4 bomb+pickaxe native JS replay failed: {res.get('firstMismatch') or res.get('error')}",
+            )
+            self.assertTrue(res["winTriggered"])
+            self.assertEqual(res["finalState"]["money"], 3)
+
+    def test_50f_center_fly3_up_fly_and_down_fly_native_js_replay(self):
+        self._require_runtime()
+        src_51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        src_ck = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        if not (src_51 / "items.js").is_file() or not (src_ck / "functions.js").is_file():
+            self.skipTest("51 or ckcz123 reference project not present")
+
+        # Two 5x5 floors: F1 (MT0) and F2 (MT1).
+        # Hero starts on MT0 (1,1), picks up centerFly3 (mapped to tile 99 -> grants +3 centerFly) at (2,1).
+        # Wall seals off bottom-right of MT0. From (1,1), centerFly teleports to (5-1-1, 5-1-1) = (3,3) on MT0!
+        # At MT0 (3,3), hero picks up upFly (tile 42) at (3,2) -> wait: put upFly at (2,3) and downFly (tile 43) on MT1 (3,3)?
+        # Better:
+        # MT0:
+        #   [5, 5, 5, 5, 5]
+        #   [5, 0, 99, 5, 5]   <- hero starts (1,1), centerFly3 at (2,1)
+        #   [5, 5, 5, 5, 5]    <- impenetrable barrier across row 2
+        #   [5, 42, 0, 0, 5]   <- centerFly from (1,1) lands on (3,3); hero walks to (1,3) to pick up upFly(42),
+        #   [5, 5, 5, 5, 5]       then uses upFly at (1,3) -> lands on MT1 (1,3)!
+        # MT1:
+        #   [5, 5, 5, 5, 5]
+        #   [5, 5, 5, 0, 5]    <- win at MT1 (3,1) -> wait: from MT1 (1,3), pick up downFly(43) at (2,3) ->
+        #   [5, 5, 5, 5, 5]       actually test BOTH upFly AND downFly:
+        #   MT1 (1,3) open, (2,3)=downFly(43), (3,3)=0 -> downFly from MT1 (3,1)?
+        #   Even cleaner: MT1 has (1,3)=0, (2,3)=43(downFly), (3,3)=5 -> from MT1 (2,3) centerFly to MT1 (2,1)?
+        #   Then downFly from MT1 (3,1) to MT0 (3,1) where win is! Let's check MT0 (3,1): sealed cell with win at (3,1)?
+        #   Wait: win at MT0 (3,1) is an event so downFly can't land ON (3,1); put empty (3,1) and win at MT0 (3,1)'s neighbor!
+        #   Use 7x5 grid:
+        #   MT0 (7x5):
+        #     row 0: [5,5,5,5,5,5,5]
+        #     row 1: [5,0,99,5,0,0,5]   <- hero(1,1), centerFly3(2,1); sealed win room: (4,1)=0, (5,1)=win
+        #     row 2: [5,5,5,5,5,5,5]
+        #     row 3: [5,42,0,0,0,0,5]   <- centerFly from (1,1) -> (5,3) empty! Walks to (1,3) gets upFly(42), uses upFly at (1,3) -> MT1 (1,3)!
+        #     row 4: [5,5,5,5,5,5,5]
+        #   MT1 (7x5):
+        #     row 0: [5,5,5,5,5,5,5]
+        #     row 1: [5,0,0,0,0,0,5]    <- centerFly from MT1 (2,3) -> MT1 (4,1)! From MT1 (4,1) uses downFly -> MT0 (4,1) -> steps right to (5,1) WIN!
+        #     row 2: [5,5,5,5,5,5,5]
+        #     row 3: [5,0,43,5,5,5,5]   <- lands on MT1 (1,3), gets downFly(43) at (2,3), uses centerFly at (2,3) -> MT1 (4,1)!
+        #     row 4: [5,5,5,5,5,5,5]
+        #   Check: hero uses centerFly TWICE (from centerFly3's +3 charges), upFly ONCE, downFly ONCE!
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0', 'MT1'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: {\n"
+            "    title: '50F Fly Stage', name: 'fly_50f', version: 'Ver 2.10', floorId: 'MT0',\n"
+            "    hero: { name: 'Hero', lv: 1, hp: 1000, atk: 15, def: 10, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 1 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: {}, equips: {} }, flags: {}, equipment: [], followers: [] },\n"
+            "    startCanvas: [], startText: [], shops: [], levelUp: []\n"
+            "  },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        mt0_js = (
+            "main.floors.MT0 = {\n"
+            "  floorId: 'MT0', title: 'MT0', name: '0', width: 7, height: 5,\n"
+            "  canFlyTo: true, canFlyFrom: true, defaultGround: 'ground',\n"
+            "  firstArrive: [], eachArrive: [],\n"
+            "  events: { '5,1': [{ type: 'win', reason: 'FlyWin' }] },\n"
+            "  changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {},\n"
+            "  map: [\n"
+            "    [4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 0, 99, 4, 0, 0, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 4, 4, 4, 51, 0, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4]\n"
+            "  ],\n"
+            "  bgmap: [], fgmap: []\n"
+            "};\n"
+        )
+        mt1_js = (
+            "main.floors.MT1 = {\n"
+            "  floorId: 'MT1', title: 'MT1', name: '1', width: 7, height: 5,\n"
+            "  canFlyTo: true, canFlyFrom: true, defaultGround: 'ground',\n"
+            "  firstArrive: [], eachArrive: [],\n"
+            "  events: {}, changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {},\n"
+            "  map: [\n"
+            "    [4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 4, 4, 4, 0, 4, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4],\n"
+            "    [4, 4, 0, 52, 0, 4, 4],\n"
+            "    [4, 4, 4, 4, 4, 4, 4]\n"
+            "  ],\n"
+            "  bgmap: [], fgmap: []\n"
+            "};\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_ck, pdir, data_js=data_js, floors={"MT0": mt0_js, "MT1": mt1_js})
+            (pdir / "items.js").write_text((src_51 / "items.js").read_text(encoding="utf-8-sig"), encoding="utf-8")
+            # Register tile 99 -> centerFly3 in maps.js
+            maps_txt = (pdir / "maps.js").read_text(encoding="utf-8")
+            maps_txt = maps_txt.replace('"47": {', '"99": {"cls": "items", "id": "centerFly3"},\n    "47": {', 1)
+            (pdir / "maps.js").write_text(maps_txt, encoding="utf-8")
+
+            tower = load_h5mota(str(pdir))
+            best, _ = solve_tower(tower, seconds=10.0)
+            self.assertIsNotNone(best, "50F centerFly3+upFly+downFly stage should solve")
+            records = tower.unpack_route(best)
+            tower.verify_records(records, require_economy=True)
+            used_flies = [r["货币"] for r in records if r["类别"] == "use_fly"]
+            self.assertEqual(used_flies.count("centerFly"), 2)
+            self.assertIn("upFly", used_flies)
+            self.assertIn("downFly", used_flies)
+
+            res = verify_route_with_native_js(tower, records, pdir, libs_dir=self.libs_dir)
+            self.assertTrue(
+                res["ok"],
+                f"50F centerFly3+upFly+downFly native JS replay failed: {res.get('firstMismatch') or res.get('error')}",
+            )
+            self.assertTrue(res["winTriggered"])
+
+    def test_spatial_tool_script_structure_not_hardcoded_and_fail_closed(self):
+        from mota.h5_spatial_tools import BreakSpec, extract_spatial_tool_spec
+        from mota.ir import UnsupportedTowerError
+
+        src_ck = PROJECT_ROOT / "datasets" / "local" / "h5_corpus" / "ckcz123__mota-js" / "project"
+        if not (src_ck / "items.js").is_file():
+            self.skipTest("ckcz123__mota-js corpus project not present")
+
+        from mota.adapters.h5mota import _parse_source
+        items = _parse_source((src_ck / "items.js").read_text(encoding="utf-8-sig"), "items.js", "items")
+
+        # 1. Renaming pickaxe -> customWallCrusher with identical script MUST still extract BreakSpec
+        renamed = extract_spatial_tool_spec("customWallCrusher", dict(items["pickaxe"]))
+        self.assertIsInstance(renamed, BreakSpec)
+        self.assertEqual(renamed.item_id, "customWallCrusher")
+        self.assertEqual(renamed.scope, "FACING_1")
+        self.assertEqual(renamed.target_filter, "canBreak")
+
+        # 2. Tampering script of pickaxe/bomb/centerFly/earthquake with stat side-effect MUST Fail-Closed
+        for tid in ("pickaxe", "bomb", "centerFly", "earthquake"):
+            tampered = dict(items[tid])
+            tampered["useItemEffect"] = "core.status.hero.atk += 5;\n" + str(tampered["useItemEffect"])
+            self.assertIsNone(
+                extract_spatial_tool_spec(tid, tampered),
+                f"Tampered {tid} script must fail closed",
+            )
+
+        # 3. Full adapter load on a tampered earthquake tower MUST raise UnsupportedTowerError
+        data_js = (
+            "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d = {\n"
+            "  main: { floorIds: ['MT0'], images: [], tilesets: [], animates: [], bgms: [], sounds: [], levelChoose: [], equipName: ['武器', '盾牌'], startBgm: null, styles: {} },\n"
+            "  firstData: { title: 'Tampered EQ', name: 'bad_eq', version: 'Ver 2.10', floorId: 'MT0', hero: { name: 'Hero', lv: 1, hp: 1000, atk: 10, def: 10, mdef: 0, money: 0, exp: 0, loc: { direction: 'right', x: 1, y: 1 }, items: { keys: { yellowKey: 0, blueKey: 0, redKey: 0 }, constants: {}, tools: {}, equips: {} }, flags: {}, equipment: [], followers: [] }, startCanvas: [], startText: [], shops: [], levelUp: [] },\n"
+            "  values: { lavaDamage: 100, poisonDamage: 10, weakValue: 20, redGem: 3, blueGem: 3, greenGem: 5, redPotion: 100, bluePotion: 250, yellowPotion: 500, greenPotion: 800, breakArmor: 0.9, counterAttack: 0.1, purify: 3, hatred: 2, animateSpeed: 300, moveSpeed: 100, statusCanvasRowsOnMobile: 3, floorChangeTime: 100 },\n"
+            "  flags: { enableFloor: true, enableName: false, enableLv: false, enableHPMax: false, enableMana: false, enableMDef: true, enableMoney: true, enableExperience: false, enableLevelUp: false, levelUpLeftMode: false, enableKeys: true, enablePZF: false, enableDebuff: false, enableSkill: false, flyNearStair: true, flyRecordPosition: false, pickaxeFourDirections: false, bigKeyIsBox: false, steelDoorWithoutKey: false, itemFirstText: false, equipboxButton: false, iconInEquipbox: false, enableAddPoint: false, enableNegativeDamage: false, betweenAttackMax: false, useLoop: false, startUsingCanvas: false, statusCanvas: false, displayEnemyDamage: true, displayCritical: true, displayExtraDamage: true, enableGentleClick: true, ignoreChangeFloor: true, canGoDeadZone: false, enableMoveDirectly: true, enableRouteFolding: true, disableShopOnDamage: false, blurFg: false, hideLeftStatusBar: false }\n"
+            "};\n"
+        )
+        floor_js = (
+            "main.floors.MT0 = { floorId: 'MT0', title: 'MT0', name: '0', width: 5, height: 3, canFlyTo: true, canFlyFrom: true, defaultGround: 'ground', firstArrive: [], eachArrive: [], events: { '3,1': [{ type: 'win', reason: 'W' }] }, changeFloor: {}, afterBattle: {}, afterGetItem: {}, afterOpenDoor: {}, autoEvent: {}, cannotMove: {}, map: [[4,4,4,4,4],[4,0,57,0,4],[4,4,4,4,4]], bgmap: [], fgmap: [] };\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            self._copy_base_project_for_stage(src_ck, pdir, data_js=data_js, floors={"MT0": floor_js})
+            itxt = (pdir / "items.js").read_text(encoding="utf-8")
+            itxt = itxt.replace(
+                "var indexes = [];",
+                "core.status.hero.atk += 5; var indexes = [];",
+                1,
+            )
+            (pdir / "items.js").write_text(itxt, encoding="utf-8")
+            with self.assertRaises(UnsupportedTowerError):
+                load_h5mota(str(pdir))
+
 
 if __name__ == "__main__":
     unittest.main()

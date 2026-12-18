@@ -113,7 +113,8 @@ def _serialize_records_payload(tower, records, project_dir, libs_dir, *, difficu
         "usesBomb": bool(tower.uses_bomb_state),
         "usesWand": bool(tower.uses_wand_state),
         "usesTool": bool(tower.uses_tool_state),
-        "toolIds": [td[0] for td in getattr(tower, "tool_defs", ())],
+        "toolIds": [td[0] for td in getattr(tower, "tool_defs", ())]
+        + [sd.item_id for sd in getattr(tower, "spatial_tool_defs", ())],
         "shopDefs": [
             {
                 "id": getattr(s, "id", ""),
@@ -1088,11 +1089,15 @@ function mainRun() {
                 }
             }
         }
-        // If no moves were emitted (same-origin consecutive step), ensure hero stands at step.origin before contact
+        // If no moves were emitted (same-origin consecutive step), ensure hero stands at step.origin before contact/use
         if (
-            step.contactDir &&
-            step.contactDir !== "self" &&
             step.origin &&
+            (
+                (step.contactDir && step.contactDir !== "self") ||
+                step.kind === "use_break" ||
+                step.kind === "use_fly" ||
+                step.kind === "use_bomb"
+            ) &&
             core.status.floorId === step.origin.floorId &&
             (core.status.hero.loc.x !== step.origin.x || core.status.hero.loc.y !== step.origin.y)
         ) {
@@ -1140,10 +1145,20 @@ function mainRun() {
                 core.useItem("lifeWand", true);
             }
         } else if (kind === "use_bomb") {
+            const bid = step.currency || "bomb";
             if (step.contactDir && step.contactDir !== "self") {
                 core.setHeroLoc("direction", step.contactDir);
             }
-            core.useItem("bomb", true);
+            core.useItem(bid, true);
+        } else if (kind === "use_break") {
+            const bid = step.currency;
+            if (step.contactDir && step.contactDir !== "self") {
+                core.setHeroLoc("direction", step.contactDir);
+            }
+            core.useItem(bid, true);
+        } else if (kind === "use_fly") {
+            const fid = step.currency;
+            core.useItem(fid, true);
         } else if (kind === "use_tool") {
             const tid = step.currency;
             if (step.contactDir && step.contactDir !== "self") {
