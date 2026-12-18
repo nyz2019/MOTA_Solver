@@ -358,6 +358,76 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, 1800)
         self.assertGreater(low, 0)
 
+    def test_shop_sequence_polish_respects_cell_hazards_walk_loss(self):
+        """Critic Wave 2 ratchet: shop_sequence_polish & solve_tower must deduct cell_hazards walk_loss."""
+        from mota.ir import ShopIR, ShopOption
+        from mota.lns_polish import shop_sequence_polish
+        from mota.static_solver import Node, solve_tower
+
+        # Start(1,0,0) -> GoldShop(1,0,1) | (1,1,0) lava(20 dmg) -> Boss(1,2,0)
+        cells = {(1, 0, 0), (1, 0, 1), (1, 1, 0), (1, 2, 0)}
+        events = [
+            EventIR(1, (1, 2, 0), "monster", (20, 10, 0, 0, 0, False, 1), "Boss"),
+        ]
+        shops = (
+            ShopIR(
+                100,
+                (1, 0, 1),
+                "GoldShop",
+                "gold",
+                ("fixed",),
+                -1,
+                (
+                    ShopOption("+50HP", 20, hp=50),
+                    ShopOption("+2ATK", 20, attack=2),
+                ),
+                remote=False,
+            ),
+        )
+        init = IRState((1, 0, 0), 100, 10, 5, 0, 0, 0, (0, 0, 0, 0), 0, gold=40, shop_counts=())
+        tower = StaticTowerIR(
+            "ratchet_shop_hazard",
+            cells,
+            {},
+            events,
+            init,
+            (1, 2, 0),
+            (1, 2, 0),
+            objective="reach_goal",
+            shops=shops,
+            cell_hazards={(1, 1, 0): (20, ())},
+        )
+        analysis = TowerAnalysis(tower)
+
+        # Initial valid route: walk across lava (20 dmg) + beat Boss (5 dmg) -> 75 HP, 40G unspent
+        cur = Node(tower.initial)
+        contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+        orig, _ = contacts[0]
+        wloss = dist[orig]
+        self.assertEqual(wloss, 20)
+        cur = Node(tower.resolve(cur.state, 0, orig, walk_loss=wloss), cur, 0)
+        recs0 = tower.unpack_route(cur)
+        fin0, _, low0 = tower.verify_records(recs0, require_economy=True)
+        self.assertEqual(fin0.hp, cur.state.hp)
+        self.assertEqual(fin0.hp, 75)
+        self.assertGreater(low0, 0)
+
+        polished = shop_sequence_polish(tower, analysis, cur, perf_counter() + 2.0)
+        recs_p = tower.unpack_route(polished)
+        fin_p, _, low_p = tower.verify_records(recs_p, require_economy=True)
+        # Buy 2x +50HP (+100 -> 200), walk lava (-20 -> 180), Boss (-5 -> 175)
+        self.assertEqual(polished.state.hp, fin_p.hp)
+        self.assertEqual(fin_p.hp, 175)
+        self.assertGreater(low_p, 0)
+
+        sol, _ = solve_tower(tower, seconds=2.0)
+        self.assertIsNotNone(sol)
+        recs_s = tower.unpack_route(sol)
+        fin_s, _, low_s = tower.verify_records(recs_s, require_economy=True)
+        self.assertEqual(sol.state.hp, fin_s.hp)
+        self.assertEqual(fin_s.hp, 175)
+        self.assertGreater(low_s, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
         for rel in ("mota/lns_polish.py", "mota/s2_accel.py"):

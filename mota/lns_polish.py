@@ -336,7 +336,14 @@ def windowed_exact_polish(
                 )
                 if new_end is not None and _node_better(tower, analysis, new_end.state, chain[j].state):
                     spliced = _splice_window(tower, analysis, chain, i, j, new_end)
-                    if spliced is not None and _node_better(tower, analysis, spliced.state, best.state):
+                    if spliced is not None and (
+                        spliced.state.hp > best.state.hp
+                        or (
+                            s2_hat
+                            and spliced.state.hp >= best.state.hp
+                            and getattr(spliced.state, "hatred", 0) < getattr(best.state, "hatred", 0)
+                        )
+                    ):
                         best = spliced
                         improved_exact = True
                         break
@@ -787,50 +794,104 @@ def cross_milestone_polish(
 _SHOP_SWAP_MAX_BATCH = 32
 
 
+def _tower_has_hazards(tower):
+    return bool(
+        getattr(tower, "uses_dynamic_walk", False)
+        or getattr(tower, "has_any_hazards", False)
+        or getattr(tower, "cell_hazards", None)
+    )
+
+
+def _shop_origin_and_loss(tower, analysis, state, si, vis, dist):
+    """Return (origin, walk_loss) for shop si from state, respecting cell_hazards."""
+    sh = tower.shops[si]
+    req = analysis.shop_unlock_tuple[si]
+    if req and (state.done & req) != req:
+        return None, 0
+    if sh.remote:
+        if not analysis.is_shop_avail(vis, state.done, si):
+            return None, 0
+        rfloors = getattr(sh, "remote_floors", None)
+        if rfloors is None or state.at[0] in rfloors:
+            return state.at, 0
+    if dist is None:
+        if not analysis.is_shop_avail(vis, state.done, si):
+            return None, 0
+        orig = analysis.pick_shop_origin(vis, si, state.at)
+        return orig, 0
+    best_orig = None
+    best_wl = None
+    for _gbit, pos in analysis.shop_adj_origins[si]:
+        wl = dist.get(pos)
+        if wl is not None and (best_wl is None or wl < best_wl):
+            best_wl = wl
+            best_orig = pos
+    if best_orig is None:
+        return None, 0
+    return best_orig, best_wl
+
+
 def _replay_shop_events(tower, analysis, start_node, events_seq, deadline=None):
     """Replay a mixed sequence of int events and ('shop', si, oi) tuples from start_node."""
     from .static_solver import Node
 
+    if getattr(tower, "uses_dynamic_walk", False):
+        return None
+    has_hz = _tower_has_hazards(tower)
     cur = start_node
     cached_key = None
     cached_vis = None
+    cached_contacts = None
+    cached_dist = None
     for step_i, ev in enumerate(events_seq):
         if deadline is not None and (step_i & 31) == 0 and perf_counter() >= deadline:
             return None
+        key = (cur.state.done, cur.state.at)
         if isinstance(ev, tuple) and ev[0] == "shop":
             si, oi = ev[1], ev[2]
-            sh = tower.shops[si]
-            key = (cur.state.done, cur.state.at)
-            if key == cached_key:
-                vis = cached_vis
-            else:
-                vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+            if key != cached_key:
+                cached_vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+                if has_hz:
+                    cached_contacts, _, cached_dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+                else:
+                    cached_contacts, cached_dist = None, None
                 cached_key = key
-                cached_vis = vis
-            if not analysis.is_shop_avail(vis, cur.state.done, si):
+            origin, wloss = _shop_origin_and_loss(tower, analysis, cur.state, si, cached_vis, cached_dist)
+            if origin is None or cur.state.hp <= wloss:
                 return None
-            origin = (
-                cur.state.at
-                if sh.remote
-                else analysis.pick_shop_origin(vis, si, cur.state.at)
-            )
-            if origin is None:
-                return None
-            nxt = tower.resolve_shop(cur.state, si, oi, origin)
+            nxt = tower.resolve_shop(cur.state, si, oi, origin, walk_loss=wloss)
             if nxt is None:
                 return None
             cur = Node(nxt, cur, ev)
-        else:
-            contacts, _ = tower.reach(cur.state.done, cur.state.at)
-            item = contacts.get(ev)
-            if item is None:
-                return None
-            origin, _ = item
-            nxt = tower.resolve(cur.state, ev, origin)
+            if nxt.at != key[1] or nxt.done != key[0]:
+                cached_key = None
+        elif isinstance(ev, int):
+            if has_hz:
+                if key == cached_key and cached_contacts is not None:
+                    contacts, dist = cached_contacts, cached_dist
+                else:
+                    contacts, _, dist = tower.reach_with_costs(cur.state.done, cur.state.at)
+                item = contacts.get(ev)
+                if item is None:
+                    return None
+                origin, _ = item
+                wloss = dist[origin]
+                if cur.state.hp <= wloss:
+                    return None
+                nxt = tower.resolve(cur.state, ev, origin, walk_loss=wloss)
+            else:
+                contacts, _ = tower.reach(cur.state.done, cur.state.at)
+                item = contacts.get(ev)
+                if item is None:
+                    return None
+                origin, _ = item
+                nxt = tower.resolve(cur.state, ev, origin)
             if nxt is None:
                 return None
             cur = Node(nxt, cur, ev)
             cached_key = None
+        else:
+            return None
     return cur
 
 
@@ -846,11 +907,29 @@ def _liquidate_node_surplus(tower, analysis, node, reserve_keys):
     """Sell surplus keys (above reserve_keys) and spend surplus currency on best HP shop options."""
     from .static_solver import Node
 
+    if getattr(tower, "uses_dynamic_walk", False):
+        return node
+    has_hz = _tower_has_hazards(tower)
     cur = node
-    vis, _, _ = analysis.init_reach(cur.state.done, cur.state.at)
+    cached_key = None
+    vis = None
+    dist = None
+
+    def _refresh_reach(st):
+        nonlocal cached_key, vis, dist
+        key = (st.done, st.at)
+        if key != cached_key:
+            vis, _, _ = analysis.init_reach(st.done, st.at)
+            if has_hz:
+                _, _, dist = tower.reach_with_costs(st.done, st.at)
+            else:
+                dist = None
+            cached_key = key
+
+    _refresh_reach(cur.state)
     avail_shops = [
         si for si in range(len(tower.shops))
-        if analysis.is_shop_avail(vis, cur.state.done, si)
+        if _shop_origin_and_loss(tower, analysis, cur.state, si, vis, dist)[0] is not None
     ]
     if not avail_shops:
         return cur
@@ -858,9 +937,13 @@ def _liquidate_node_surplus(tower, analysis, node, reserve_keys):
     # 1. Sell surplus keys if any reachable key-sell shop exists
     for _ in range(128):
         st = cur.state
+        _refresh_reach(st)
         best_sell = None
         best_gain = 0.0
         for si in avail_shops:
+            origin, wloss = _shop_origin_and_loss(tower, analysis, st, si, vis, dist)
+            if origin is None or st.hp <= wloss:
+                continue
             sh = tower.shops[si]
             for oi, opt in enumerate(sh.options):
                 ok = getattr(opt, "keys", ())
@@ -877,15 +960,11 @@ def _liquidate_node_surplus(tower, analysis, node, reserve_keys):
                     gain = (-price) / need_k
                     if gain > best_gain:
                         best_gain = gain
-                        best_sell = (si, oi)
+                        best_sell = (si, oi, origin, wloss)
         if best_sell is None:
             break
-        si, oi = best_sell
-        sh = tower.shops[si]
-        origin = st.at if sh.remote else analysis.pick_shop_origin(vis, si, st.at)
-        if origin is None:
-            break
-        nxt = tower.resolve_shop(st, si, oi, origin)
+        si, oi, origin, wloss = best_sell
+        nxt = tower.resolve_shop(st, si, oi, origin, walk_loss=wloss)
         if nxt is None:
             break
         cur = Node(nxt, cur, ("shop", si, oi))
@@ -893,9 +972,13 @@ def _liquidate_node_surplus(tower, analysis, node, reserve_keys):
     # 2. Spend surplus gold/xp/lp on highest hp/cost reachable shop option
     for _ in range(256):
         st = cur.state
+        _refresh_reach(st)
         best_buy = None
         best_rate = 0.0
         for si in avail_shops:
+            origin, wloss = _shop_origin_and_loss(tower, analysis, st, si, vis, dist)
+            if origin is None or st.hp <= wloss:
+                continue
             sh = tower.shops[si]
             bal = _shop_cur_balance(st, sh.currency)
             if bal <= 0:
@@ -905,18 +988,17 @@ def _liquidate_node_surplus(tower, analysis, node, reserve_keys):
                     continue
                 price = sh.price(oi, st.shop_counts)
                 if 0 < price <= bal:
-                    rate = opt.hp / price
+                    net_hp = opt.hp - wloss
+                    if net_hp <= 0:
+                        continue
+                    rate = net_hp / price
                     if rate > best_rate:
                         best_rate = rate
-                        best_buy = (si, oi)
+                        best_buy = (si, oi, origin, wloss)
         if best_buy is None:
             break
-        si, oi = best_buy
-        sh = tower.shops[si]
-        origin = st.at if sh.remote else analysis.pick_shop_origin(vis, si, st.at)
-        if origin is None:
-            break
-        nxt = tower.resolve_shop(st, si, oi, origin)
+        si, oi, origin, wloss = best_buy
+        nxt = tower.resolve_shop(st, si, oi, origin, walk_loss=wloss)
         if nxt is None or nxt.hp <= st.hp:
             break
         cur = Node(nxt, cur, ("shop", si, oi))
@@ -972,7 +1054,12 @@ def shop_sequence_polish(tower, analysis, route_node, deadline):
     """
     from .static_solver import _chain_nodes
 
-    if not getattr(analysis, "has_shops", False) or route_node is None or perf_counter() >= deadline:
+    if (
+        not getattr(analysis, "has_shops", False)
+        or getattr(tower, "uses_dynamic_walk", False)
+        or route_node is None
+        or perf_counter() >= deadline
+    ):
         return route_node
 
     best = route_node
@@ -1180,7 +1267,7 @@ def shop_sequence_polish(tower, analysis, route_node, deadline):
                             ("shop", si, dst_oi) if idx_c in swap_set else chain[idx_c].event
                             for idx_c in range(first_k, len(chain))
                         ]
-                        fin_sw = _replay_shop_events(tower, analysis, chain[first_k - 1], evs_sw)
+                        fin_sw = _replay_shop_events(tower, analysis, chain[first_k - 1], evs_sw, deadline=deadline)
                         if fin_sw is not None and fin_sw.state.done == target_done and fin_sw.state.hp > best.state.hp:
                             best = fin_sw
                             swapped = True
