@@ -494,7 +494,45 @@ mod py_bridge {
         let gold_sum = ChunkSumTable::from_values(&gold_vals);
         let mut min_gold_key_price = vec![0i64; num_keys];
         let mut buyable_gold_key_colors: Vec<usize> = Vec::new();
-        if !has_key_sell_shops && num_keys > 0 {
+        let init_sc = ShopCountArray::from_slice(&r2_arrays.1, num_counters);
+        let mut has_gold_gen_shop = false;
+        for sh in shops.iter() {
+            if sh.currency != ShopCurrency::Gold {
+                continue;
+            }
+            for (oi, opt) in sh.options.iter().enumerate() {
+                if let Some(c) = opt.cost {
+                    if c < 0 {
+                        has_gold_gen_shop = true;
+                        break;
+                    }
+                } else {
+                    match sh.pricing {
+                        ShopPricing::Linear(b, s) | ShopPricing::Quadratic(b, s) => {
+                            if b < 0 || s < 0 {
+                                has_gold_gen_shop = true;
+                                break;
+                            }
+                        }
+                        ShopPricing::Square(b) => {
+                            if b < 0 {
+                                has_gold_gen_shop = true;
+                                break;
+                            }
+                        }
+                        ShopPricing::Fixed => {}
+                    }
+                }
+                if sh.price(oi, &init_sc) < 0 {
+                    has_gold_gen_shop = true;
+                    break;
+                }
+            }
+            if has_gold_gen_shop {
+                break;
+            }
+        }
+        if !has_key_sell_shops && !has_gold_gen_shop && num_keys > 0 {
             let mut nongold_src = vec![false; num_keys];
             let mut free_gold_src = vec![false; num_keys];
             for ev in events.iter() {
@@ -507,7 +545,6 @@ mod py_bridge {
                     }
                 }
             }
-            let init_sc = ShopCountArray::from_slice(&r2_arrays.1, num_counters);
             for sh in shops.iter() {
                 for (oi, opt) in sh.options.iter().enumerate() {
                     if opt.keys.is_empty() {
@@ -522,21 +559,42 @@ mod py_bridge {
                         }
                         continue;
                     }
-                    let price = sh.price(oi, &init_sc);
+                    let mut pos_by_color = vec![0i64; num_keys];
+                    let mut distinct_pos = 0usize;
+                    let mut single_ci = 0usize;
                     for &(kc, kq) in opt.keys.iter() {
                         let ci = kc as usize;
-                        if ci >= num_keys || kq <= 0 {
-                            continue;
-                        }
-                        if price <= 0 {
-                            free_gold_src[ci] = true;
-                        } else {
-                            let unit = price / (kq as i64);
-                            if unit <= 0 {
-                                free_gold_src[ci] = true;
-                            } else if min_gold_key_price[ci] == 0 || unit < min_gold_key_price[ci] {
-                                min_gold_key_price[ci] = unit;
+                        if ci < num_keys && kq > 0 {
+                            if pos_by_color[ci] == 0 {
+                                distinct_pos += 1;
+                                single_ci = ci;
                             }
+                            pos_by_color[ci] = pos_by_color[ci].saturating_add(kq as i64);
+                        }
+                    }
+                    if distinct_pos == 0 {
+                        continue;
+                    }
+                    if distinct_pos > 1 {
+                        for ci in 0..num_keys {
+                            if pos_by_color[ci] > 0 {
+                                free_gold_src[ci] = true;
+                            }
+                        }
+                        continue;
+                    }
+                    let price = sh.price(oi, &init_sc);
+                    let kq = pos_by_color[single_ci];
+                    if price <= 0 {
+                        free_gold_src[single_ci] = true;
+                    } else {
+                        let unit = price / kq;
+                        if unit <= 0 {
+                            free_gold_src[single_ci] = true;
+                        } else if min_gold_key_price[single_ci] == 0
+                            || unit < min_gold_key_price[single_ci]
+                        {
+                            min_gold_key_price[single_ci] = unit;
                         }
                     }
                 }

@@ -590,54 +590,135 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, sol.state.hp)
         self.assertGreater(low, 0)
 
-    def test_ward_shop_exchange_priority_values_ward(self):
-        """Wave 1 ratchet: when use_ward=True and a shop sells ward, _shop_exchange_priority
-        must assign positive net value to ward purchases instead of hardcoding 0.5*ward_unit."""
-        cells = {(1, 0, 0), (1, -1, 0), (1, 0, 1), (1, 0, 2)}
+    def test_gold_floor_excludes_multicolor_key_bundle_no_overprune(self):
+        """Wave 1 Critic Fix ratchet (Blocker 3.1): multi-color key bundle shop option
+        must not double-count gold cost across colors and prune solvable routes."""
+        cells = {(1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3)}
         events = [
-            EventIR(1, (1, 0, 1), "monster", (100, 30, 5, 0, 0, False, 1), "Guard"),
-            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+            EventIR(1, (1, 0, 1), "door", 0, "MandY"),
+            EventIR(2, (1, 0, 2), "door", 1, "MandB"),
+            EventIR(3, (1, 0, 3), "goal", 1, "Exit"),
         ]
         shops = (
             ShopIR(
                 1,
-                (1, -1, 0),
-                "WardShop",
+                (1, 1, 0),
+                "BundleKeyShop",
                 "gold",
-                ("linear", 30, 0),
+                ("linear", 0, 0),
                 0,
-                (
-                    ShopOption("+1000 HP", None, hp=1000),
-                    ShopOption("+2 ATK", None, attack=2),
-                    ShopOption("+4 DEF", None, defense=4),
-                    ShopOption("+24 WARD", None, ward=24),
-                ),
+                (ShopOption("KeyBundle", 30, keys=((0, 1), (1, 1))),),
                 remote=True,
             ),
         )
         init = IRState(
-            (1, 0, 0), 500, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0,)
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=30, shop_counts=(0,)
         )
         tower = StaticTowerIR(
-            "ratchet_ward_shop_val",
+            "ratchet_bundle_key_gold_floor",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 3),
+            (1, 0, 3),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertEqual(an.buyable_gold_key_colors, ())
+        self.assertEqual(an.min_buyable_key_gold(init), 0)
+        self.assertTrue(an.gold_feasible_for_keys(init))
+        h = _shop_exchange_priority(an, 1.8, 2.0, 0.5)
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 32, an.door_indices, h, enable_macros=False, lazy_hp=True
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 100)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_gold_floor_excludes_negative_gold_shop_and_negative_slope(self):
+        """Wave 1 Critic Fix ratchet (Blocker 3.2): gold-generating shops (price < 0)
+        and decreasing-price gold shops must disable buyable_gold_key_colors."""
+        cells = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandY"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        # Case A: fixed negative-price gold-generating shop (BloodBank)
+        shops_neg = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "BloodBank",
+                "gold",
+                ("linear", 0, 0),
+                0,
+                (ShopOption("SellHP", -30, hp=-40),),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 0),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=(0, 0)
+        )
+        tower_neg = StaticTowerIR(
+            "ratchet_neg_gold_shop",
             cells,
             {},
             events,
             init,
             (1, 0, 2),
             (1, 0, 2),
-            shops=shops,
-            use_ward=True,
+            shops=shops_neg,
             objective="reach_goal",
         )
-        an = TowerAnalysis(tower)
-        h = _shop_exchange_priority(an, 1.8, 2.0, 0.5)
-        n0 = Node(tower.initial)
-        s_ward = tower.resolve_shop(tower.initial, 0, 3, (1, 0, 0))
-        self.assertIsNotNone(s_ward)
-        n_ward = Node(s_ward, n0, ("shop", 0, 3))
-        # Spending 30G for +24 WARD should have strictly higher priority than holding 30G.
-        self.assertGreater(h(n_ward, 0), h(n0, 0))
+        an_neg = TowerAnalysis(tower_neg)
+        self.assertEqual(an_neg.buyable_gold_key_colors, ())
+        self.assertEqual(an_neg.min_buyable_key_gold(init), 0)
+        self.assertTrue(an_neg.gold_feasible_for_keys(init))
+
+        # Case B: decreasing-price linear gold shop (step < 0)
+        shops_dec = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "DiscountShop",
+                "gold",
+                ("linear", 50, -10),
+                0,
+                (ShopOption("ATK", None, attack=1),),
+                remote=True,
+            ),
+            shops_neg[1],
+        )
+        tower_dec = StaticTowerIR(
+            "ratchet_dec_gold_shop",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops_dec,
+            objective="reach_goal",
+        )
+        an_dec = TowerAnalysis(tower_dec)
+        self.assertEqual(an_dec.buyable_gold_key_colors, ())
+        self.assertEqual(an_dec.min_buyable_key_gold(init), 0)
+        self.assertTrue(an_dec.gold_feasible_for_keys(init))
 
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent

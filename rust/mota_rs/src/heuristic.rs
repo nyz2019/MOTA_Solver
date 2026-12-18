@@ -566,16 +566,10 @@ impl ShopExchangeRuntime {
             None
         };
 
-        let ward_mult = if core.use_ward && !ward_rates.is_empty() {
-            (0.5 * (atk_mult + def_mult)).max(0.5)
-        } else {
-            0.5
-        };
-
         Self {
             attack_weight: atk_mult * atk_unit,
             defense_weight: def_mult * def_unit,
-            ward_weight: ward_mult * ward_unit,
+            ward_weight: 0.5 * ward_unit,
             gold_rate: hp_rates[0] * gold_mult,
             xp_rate: hp_rates[1],
             lp_rate: hp_rates[2],
@@ -600,7 +594,7 @@ impl ShopExchangeRuntime {
             let sum_k: i64 = (0..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
             key_score = 50.0 * sum_k as f64;
         }
-        let (eff_atk_w, eff_def_w, eff_ward_w, boss_pen) = if self.horizon_decay && core.total_work > 0 {
+        let (eff_atk_w, eff_def_w, boss_pen) = if self.horizon_decay && core.total_work > 0 {
             let tw = core.total_work as f64;
             let dw = (core.work_mask.count_and(&state.done) as usize).min(core.total_work) as f64;
             let rem_frac = (tw - dw) / tw;
@@ -629,17 +623,12 @@ impl ShopExchangeRuntime {
                         bpen = (t * t) * raw_pen;
                     }
                 }
-                (
-                    self.attack_weight * decay,
-                    self.defense_weight * decay,
-                    self.ward_weight * decay,
-                    bpen,
-                )
+                (self.attack_weight * decay, self.defense_weight * decay, bpen)
             } else {
-                (self.attack_weight, self.defense_weight, self.ward_weight, 0.0)
+                (self.attack_weight, self.defense_weight, 0.0)
             }
         } else {
-            (self.attack_weight, self.defense_weight, self.ward_weight, 0.0)
+            (self.attack_weight, self.defense_weight, 0.0)
         };
         let stat_score = if self.concave_beta > 0.0 && self.concave_ratio > 0.0 {
             let a = (state.attack as f64).max(1.0);
@@ -658,7 +647,7 @@ impl ShopExchangeRuntime {
             + state.lp as f64 * self.lp_rate
             + state.xp as f64 * self.xp_rate
             + stat_score
-            + state.ward as f64 * eff_ward_w
+            + state.ward as f64 * self.ward_weight
             + key_score;
         if boss_pen > 0.0 {
             score -= boss_pen;

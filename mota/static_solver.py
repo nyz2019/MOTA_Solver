@@ -2623,7 +2623,32 @@ class TowerAnalysis:
         self._gold_total, self._gold_tables = _chunk_tables(gold_vals)
         min_gold_key_price = [0] * self.num_keys
         buyable_gold_key_colors = []
-        if not self.has_key_sell_shops and self.num_keys > 0:
+        init_sc = getattr(init, "shop_counts", ())
+        has_gold_gen_shop = False
+        for sh in self.shops:
+            if sh.currency != "gold":
+                continue
+            pricing = sh.pricing
+            p_kind = pricing[0] if pricing else "fixed"
+            for oi, opt in enumerate(sh.options):
+                if opt.cost is not None:
+                    if opt.cost < 0:
+                        has_gold_gen_shop = True
+                        break
+                elif p_kind in ("linear", "quadratic"):
+                    if pricing[1] < 0 or pricing[2] < 0:
+                        has_gold_gen_shop = True
+                        break
+                elif p_kind == "square":
+                    if pricing[1] < 0:
+                        has_gold_gen_shop = True
+                        break
+                if sh.price(oi, init_sc) < 0:
+                    has_gold_gen_shop = True
+                    break
+            if has_gold_gen_shop:
+                break
+        if not self.has_key_sell_shops and not has_gold_gen_shop and self.num_keys > 0:
             nongold_src = [False] * self.num_keys
             free_gold_src = [False] * self.num_keys
             for ev in tower.events:
@@ -2631,7 +2656,6 @@ class TowerAnalysis:
                     for kc, kq in ev.value[6]:
                         if 0 <= kc < self.num_keys and kq > 0:
                             nongold_src[kc] = True
-            init_sc = getattr(init, "shop_counts", ())
             for sh in self.shops:
                 for oi, opt in enumerate(sh.options):
                     if not opt.keys:
@@ -2641,18 +2665,26 @@ class TowerAnalysis:
                             if 0 <= kc < self.num_keys and kq > 0:
                                 nongold_src[kc] = True
                         continue
-                    price = sh.price(oi, init_sc)
+                    pos_by_color = {}
                     for kc, kq in opt.keys:
-                        if not (0 <= kc < self.num_keys) or kq <= 0:
-                            continue
-                        if price <= 0:
+                        if 0 <= kc < self.num_keys and kq > 0:
+                            pos_by_color[kc] = pos_by_color.get(kc, 0) + int(kq)
+                    if not pos_by_color:
+                        continue
+                    if len(pos_by_color) > 1:
+                        for kc in pos_by_color:
                             free_gold_src[kc] = True
-                        else:
-                            unit = price // kq
-                            if unit <= 0:
-                                free_gold_src[kc] = True
-                            elif min_gold_key_price[kc] == 0 or unit < min_gold_key_price[kc]:
-                                min_gold_key_price[kc] = unit
+                        continue
+                    price = sh.price(oi, init_sc)
+                    kc, kq = next(iter(pos_by_color.items()))
+                    if price <= 0:
+                        free_gold_src[kc] = True
+                    else:
+                        unit = price // kq
+                        if unit <= 0:
+                            free_gold_src[kc] = True
+                        elif min_gold_key_price[kc] == 0 or unit < min_gold_key_price[kc]:
+                            min_gold_key_price[kc] = unit
             for c in range(self.num_keys):
                 if (
                     c not in self.buyable_key_colors
@@ -3293,12 +3325,7 @@ def _shop_exchange_priority(
 
     attack_weight = atk_mult * atk_unit
     defense_weight = def_mult * def_unit
-    ward_mult = (
-        max(0.5, 0.5 * (atk_mult + def_mult))
-        if getattr(analysis, "use_ward", False) and exchange_rates["ward"]
-        else 0.5
-    )
-    ward_weight = ward_mult * ward_unit
+    ward_weight = 0.5 * ward_unit
     gold_rate = hp_rates["gold"] * gold_mult
     xp_rate = hp_rates["xp"]
     lp_rate = hp_rates["lp"]
@@ -3381,7 +3408,6 @@ def _shop_exchange_priority(
             key_score = 50 * sum(keys)
         eff_atk_w = attack_weight
         eff_def_w = defense_weight
-        eff_ward_w = ward_weight
         boss_pen = 0.0
         if tw_h > 0:
             dw = min((state.done & work_mask_h).bit_count(), tw_h)
@@ -3391,7 +3417,6 @@ def _shop_exchange_priority(
                 decay = 1.0 - 0.85 * t
                 eff_atk_w = attack_weight * decay
                 eff_def_w = defense_weight * decay
-                eff_ward_w = ward_weight * decay
                 if guard_idx_h is not None and not (state.done & b_bit_h):
                     enemy_b = (
                         tower_h.effective_enemy(guard_idx_h, state.done)
@@ -3419,7 +3444,7 @@ def _shop_exchange_priority(
             state.hp + _shop_balance(state, "gold") * gold_rate
             + _shop_balance(state, "lp") * lp_rate + _shop_balance(state, "xp") * xp_rate
             + stat_score
-            + state.ward * eff_ward_w + key_score
+            + state.ward * ward_weight + key_score
         )
         if boss_pen > 0.0:
             score -= boss_pen
