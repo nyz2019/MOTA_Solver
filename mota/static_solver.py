@@ -2909,11 +2909,14 @@ def _smooth_stat_priority(
     ever_c = getattr(analysis, "group_ever_contacts", None)
     parts_map = getattr(analysis, "_parts", None)
     w_heal = getattr(tower, "wand_heal", 0)
-    w_unit = (
-        w_heal * (1.08 if getattr(tower, "win_wand_bonus", 0) > w_heal else 1.0)
-        if w_heal > 0
-        else 0.0
-    )
+    win_wand = getattr(tower, "win_wand_bonus", 0)
+    if w_heal > 0:
+        if win_wand > w_heal:
+            w_unit = min(float(win_wand), max(w_heal * 1.08, avg_ad * 12.0 + w_heal * 50.0))
+        else:
+            w_unit = float(w_heal)
+    else:
+        w_unit = 0.0
 
     uses_hat = bool(getattr(tower, "uses_hatred_state", False))
     hat_halve = bool(getattr(tower, "hatred_halve", False))
@@ -8831,114 +8834,18 @@ def _splice_window(tower, analysis, chain, start_idx, end_idx, new_end):
 def lns_optimize(tower, analysis, route_node, deadline, width=400, enable_macros=False,
                  diagnostics=None, priority_fn=None):
     """Sliding-window LNS re-optimization over verified route or pre-boss chains."""
-    best = route_node
-    priority = (
-        priority_fn
-        if priority_fn is not None
-        else DynamicHeuristic(analysis, gamma=1.4, key_scale=1.5, dyn_sort=True)
+    from .lns_polish import windowed_exact_polish
+
+    return windowed_exact_polish(
+        tower,
+        analysis,
+        route_node,
+        deadline,
+        width=width,
+        enable_macros=enable_macros,
+        diagnostics=diagnostics,
+        priority_fn=priority_fn,
     )
-    s2_sp = bool(getattr(analysis, "uses_s2_spatial", False))
-    s2_dyn = bool(s2_sp and getattr(tower, "uses_dynamic_walk", False))
-    s2_hat = bool(s2_sp and getattr(tower, "uses_hatred_state", False))
-    eff_width = min(width, 20) if s2_dyn else width
-    window_configs = ((12, 5), (18, 7)) if s2_dyn else ((14, 5), (22, 7), (30, 10))
-
-    while perf_counter() < deadline:
-        improved_pass = False
-        for win_size, stride in window_configs:
-            chain = _chain_nodes(best)
-            if s2_sp and getattr(analysis, "scale_mask", 0):
-                win_pairs = s2_lns_window_specs(chain, tower, analysis, win_size=win_size, stride=stride)
-            else:
-                work_indices = [
-                    k for k in range(1, len(chain))
-                    if chain[k].event != analysis.boss_index
-                    and (
-                        chain[k].state.hp < chain[k - 1].state.hp
-                        or (isinstance(chain[k].event, int) and tower.events[chain[k].event].kind == "door")
-                        or (
-                            isinstance(chain[k].event, tuple)
-                            and chain[k].event[0] in ("bomb", "battle_choice", "use_wand", "use_tool")
-                        )
-                    )
-                ]
-                if len(work_indices) <= 2:
-                    continue
-                end_limit = len(chain) - (1 if chain[-1].event == analysis.boss_index else 0)
-                win_pairs = []
-                for start_w in range(0, len(work_indices), stride):
-                    end_w = min(start_w + win_size - 1, len(work_indices) - 1)
-                    if end_w - start_w < 3:
-                        continue
-                    i = work_indices[start_w] - 1
-                    j = (
-                        work_indices[end_w + 1] - 1
-                        if end_w + 1 < len(work_indices)
-                        else end_limit - 1
-                    )
-                    if j > i + 1:
-                        win_pairs.append((i, j))
-
-            for i, j in win_pairs:
-                if perf_counter() >= deadline:
-                    break
-                window_mask = chain[j].state.done & ~chain[i].state.done
-                if not window_mask:
-                    continue
-                _, target_comp = analysis.neighborhood(chain[j].state.done, chain[j].state.at)
-                window_doors = {
-                    d for d in analysis.door_indices if window_mask & (1 << d)
-                }
-                win_deadline = min(deadline, perf_counter() + 0.45) if s2_dyn else deadline
-
-                new_end, _, _ = bucketed_beam_search(
-                    tower,
-                    analysis,
-                    eff_width,
-                    window_doors,
-                    priority,
-                    start_node=Node(chain[i].state),
-                    deadline=win_deadline,
-                    allowed_event_mask=window_mask,
-                    target_done=chain[j].state.done,
-                    target_comp=target_comp,
-                    enable_macros=enable_macros,
-                    lazy_hp=False,
-                    diagnostics=diagnostics,
-                )
-                w_heal = getattr(tower, "wand_heal", 0)
-                w_unit = (
-                    w_heal * (1.08 if getattr(tower, "win_wand_bonus", 0) > w_heal else 1.0)
-                    if w_heal > 0
-                    else 0.0
-                )
-                if new_end is not None:
-                    new_score = new_end.state.hp + getattr(new_end.state, "wands", 0) * w_unit
-                    old_score = chain[j].state.hp + getattr(chain[j].state, "wands", 0) * w_unit
-                    hat_better = (
-                        s2_hat
-                        and new_score >= old_score
-                        and getattr(new_end.state, "hatred", 0) < getattr(chain[j].state, "hatred", 0)
-                    )
-                    if new_score > old_score or hat_better:
-                        spliced = _splice_window(tower, analysis, chain, i, j, new_end)
-                        if spliced is not None and (
-                            spliced.state.hp > best.state.hp
-                            or (
-                                s2_hat
-                                and spliced.state.hp >= best.state.hp
-                                and getattr(spliced.state, "hatred", 0) < getattr(best.state, "hatred", 0)
-                            )
-                        ):
-                            best = spliced
-                            chain = _chain_nodes(best)
-                            improved_pass = True
-                            break
-            if improved_pass or perf_counter() >= deadline:
-                break
-        if not improved_pass:
-            break
-    return best
 
 
 def cross_door_repair(tower, analysis, best_node, heuristic, deadline, width=400,
@@ -10705,8 +10612,10 @@ def solve_tower(
                 "near_hp": near.state.hp if near else None,
             }, rdiag)
 
-    # Stage 2: Cross-door destroy & repair (up to 80% of budget; disabled for shop towers)
-    stage2_end = min(deadline, start_time + seconds * 0.80)
+    # Stage 2: Cross-door destroy & repair (up to 65% on S2 / 80% on S0-S1; disabled for shop towers)
+    s2_sp_post = bool(getattr(analysis, "uses_s2_spatial", False))
+    stage2_frac = 0.65 if s2_sp_post else 0.80
+    stage2_end = min(deadline, start_time + seconds * stage2_frac)
     if not analysis.has_shops and best is not None and perf_counter() < stage2_end:
         t_rep = perf_counter()
         before_hp = best.state.hp
@@ -10716,13 +10625,14 @@ def solve_tower(
             else DynamicHeuristic(analysis, gamma=1.4, key_scale=2.5, dyn_sort=True)
         )
         run_diagnostics = new_diagnostics()
+        rep_w = min(width, 64) if s2_sp_post else min(width, 400)
         best, rep_exp, rep_logs = cross_door_repair(
             tower,
             analysis,
             best,
             repair_heur,
             stage2_end,
-            width=min(width, 400),
+            width=rep_w,
             enable_macros=enable_macros,
             diagnostics=run_diagnostics,
         )
@@ -10791,13 +10701,38 @@ def solve_tower(
             "near_hp": near.state.hp if near else None,
         }, rescue_diag)
     elif not analysis.has_shops and best is not None and perf_counter() < deadline:
+        from .lns_polish import cross_milestone_polish, scarce_tool_polish
+
         lns_start = perf_counter()
         before_hp = best.state.hp
         run_diagnostics = new_diagnostics()
-        best = lns_optimize(
-            tower, analysis, best, deadline, width=min(width, 500), enable_macros=enable_macros,
-            diagnostics=run_diagnostics, priority_fn=best_heur,
+        polish_heur = (
+            best_heur
+            if best_heur is not None
+            else DynamicHeuristic(analysis, gamma=1.4, key_scale=1.5, dyn_sort=True)
         )
+        # 3a: Scarce tool (battle_choice / bomb) fast polish first
+        if deadline - perf_counter() >= 0.25:
+            st_dl = min(deadline, perf_counter() + min(1.0, (deadline - perf_counter()) * 0.25))
+            best = scarce_tool_polish(tower, analysis, best, st_dl, priority_fn=polish_heur)
+        # 3b: Windowed exact DP + adaptive-width LNS
+        if perf_counter() < deadline:
+            has_opt_doors = bool(analysis.door_mask & ~analysis.mandatory_doors)
+            lns_frac = 0.55 if has_opt_doors else 1.0
+            lns_dl = min(deadline, perf_counter() + max(0.35, (deadline - perf_counter()) * lns_frac))
+            best = lns_optimize(
+                tower, analysis, best, lns_dl, width=min(width, 500), enable_macros=enable_macros,
+                diagnostics=run_diagnostics, priority_fn=polish_heur,
+            )
+        # 3c: Cross-milestone polish-before-accept LNS for optional-door towers
+        if perf_counter() < deadline and (analysis.door_mask & ~analysis.mandatory_doors):
+            best = cross_milestone_polish(
+                tower, analysis, best, polish_heur, deadline,
+                width=min(width, 400), enable_macros=enable_macros, diagnostics=run_diagnostics,
+            )
+        # 3d: Final fast scarce-tool sweep if time remains
+        if deadline - perf_counter() >= 0.15:
+            best = scarce_tool_polish(tower, analysis, best, deadline, priority_fn=polish_heur)
         log_run({
             "run": "lns_exit",
             "seconds": round(perf_counter() - lns_start, 2),
