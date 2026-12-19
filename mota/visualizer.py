@@ -142,6 +142,29 @@ def _describe_event_value(ev, key_names):
             return "机关门/事件门"
         kn = key_names[val] if 0 <= val < len(key_names) else f"#{val}"
         return f"消耗 1 把{kn}钥匙"
+    if kind == "breakable":
+        return "可破除障碍（破墙镐/破冰镐/雪花/地震）"
+    if kind == "bomb":
+        cnt = int(val) if isinstance(val, (int, float)) else 1
+        return f"炸弹 +{cnt}"
+    if kind == "wand":
+        cnt = int(val) if isinstance(val, (int, float)) else 1
+        return f"生命魔杖 +{cnt}"
+    if kind == "tool":
+        return "空间/功能道具"
+    if kind == "pct_stat" and isinstance(val, (tuple, list)):
+        if len(val) >= 4:
+            atk_p = round(100 * val[0] / val[1]) if val[1] else 0
+            def_p = round(100 * val[2] / val[3]) if val[3] else 0
+            return f"百分比祝福（攻 +{atk_p}% / 防 +{def_p}%）"
+        if len(val) >= 2:
+            return f"百分比祝福（攻 {val[0]}% / 防 {val[1]}%）"
+    if kind == "stat_reset":
+        return "剧情属性重置"
+    if kind == "gauntlet":
+        return "连续战斗事件"
+    if kind == "trade":
+        return "NPC 交易/交换"
     return ""
 
 
@@ -245,6 +268,26 @@ def _infer_icon_hint(kind, name, value=None):
         return "goal"
     if kind == "shop":
         return "shop"
+    if kind == "breakable":
+        return "wall-break"
+    if kind == "bomb":
+        return "tool-bomb"
+    if kind == "wand":
+        return "tool-wand"
+    if kind == "tool":
+        if any(k in nm for k in ("镐", "雪花", "地震", "破")):
+            return "tool-pickaxe"
+        if any(k in nm for k in ("飞", "跳", "楼", "翼")):
+            return "tool-fly"
+        if "钥匙" in nm:
+            return "key-bundle"
+        return "tool-item"
+    if kind == "pct_stat":
+        return "gem-all"
+    if kind == "stat_reset":
+        return "portal"
+    if kind == "gauntlet":
+        return "mon-boss"
     if kind == "monster":
         # Archetype + color tint solved on client or via semantic key
         if any(k in nm for k in ("魔王", "魔龙", "血影", "章鱼", "魔神", "教皇", "大法师", "冥灵", "死灵")):
@@ -404,23 +447,52 @@ def _autotile_pattern_from_neighbors(same_fn, x, y):
     return 47
 
 
+def _resolve_h5_asset_candidate(cand: Path) -> Path:
+    """If cand is a text-only h5_corpus/h5mota_<id> dir, prefer local full sprites in 魔塔大集合/h5mota/<id>."""
+    if not cand.is_dir():
+        return cand
+    proj_check = cand / "project" if (cand / "project").is_dir() else cand
+    if (proj_check / "materials").is_dir() or (proj_check / "images").is_dir():
+        return cand
+    for p in reversed(cand.parts):
+        if p.startswith("h5mota_"):
+            tid = p[len("h5mota_"):]
+            alt = PROJECT_ROOT / "魔塔大集合" / "h5mota" / tid
+            alt_candidates = [alt]
+            if alt.is_dir():
+                try:
+                    alt_candidates.extend(
+                        sub for sub in sorted(alt.iterdir()) if sub.is_dir()
+                    )
+                except OSError:
+                    pass
+            for ac in alt_candidates:
+                alt_proj = ac / "project" if (ac / "project").is_dir() else ac
+                if (alt_proj / "materials").is_dir() or (alt_proj / "images").is_dir():
+                    return ac
+            break
+    return cand
+
+
 def _resolve_asset_dir(tower, asset_dir):
     if asset_dir is None:
         return None
     if str(asset_dir).lower() == "auto":
         if tower is None:
             return None
-        src = str(tower.metadata.get("source") or "")
+        src = str(tower.metadata.get("source") or tower.metadata.get("project_dir") or "")
         if src.startswith("lightq_"):
             cand = PROJECT_ROOT / "光明崎岖第二公测版"
             return cand if cand.is_dir() else None
         if src:
             cand = Path(src)
             if cand.is_dir():
-                return cand
+                return _resolve_h5_asset_candidate(cand)
         return None
     cand = Path(asset_dir)
-    return cand if cand.exists() else None
+    if not cand.exists():
+        return None
+    return _resolve_h5_asset_candidate(cand)
 
 
 def _extract_h5_sprites(proj_dir, tower, floors, pool):
@@ -481,6 +553,8 @@ def _extract_h5_sprites(proj_dir, tower, floors, pool):
                 break
     if hero_file is None:
         hero_file = _find_graphic_file(img_dir, "hero") or _find_graphic_file(img_dir, "brave")
+    if not sheets and not autotile_imgs and hero_file is None:
+        return None
     if hero_file is not None:
         himg = Image.open(hero_file).convert("RGBA")
         hw, hh = himg.size
@@ -623,7 +697,7 @@ def _extract_h5_sprites(proj_dir, tower, floors, pool):
                         ev_obj = ev_lookup[(x, y)]
                         if m_crop is not None:
                             ev_obj["sprite"] = pool.add(m_crop)
-                        if pos3 not in walkable_set and m_crop is not None:
+                        if pos3 not in walkable_set and ev_obj.get("kind") != "breakable" and m_crop is not None:
                             bc = m_crop.crop((0, m_crop.height - 32, 32, m_crop.height)) if m_crop.height > 32 else m_crop
                             cell_img.alpha_composite(bc)
                     elif pos3 in shop_pos_set and (x, y) in sh_lookup:
@@ -930,12 +1004,94 @@ def _build_action_narration(rec, prev_step, key_names):
         gain_parts = []
         if d_gold > 0:
             gain_parts.append(f"金币+{d_gold}")
-        if d_atk > 0:
-            gain_parts.append(f"升级攻+{d_atk}")
-        if d_def > 0:
-            gain_parts.append(f"防+{d_def}")
+        if "加点选项" in rec:
+            gain_parts.append(f"战后加点#{rec['加点选项']}")
+            if d_atk > 0:
+                gain_parts.append(f"攻+{d_atk}")
+            if d_def > 0:
+                gain_parts.append(f"防+{d_def}")
+            if d_ward > 0:
+                gain_parts.append(f"魔防+{d_ward}")
+        else:
+            if d_atk > 0:
+                gain_parts.append(f"升级攻+{d_atk}")
+            if d_def > 0:
+                gain_parts.append(f"防+{d_def}")
         extra = f"，{' / '.join(gain_parts)}" if gain_parts else ""
         return f"击败 {label}（{loss_txt} → 剩余 HP {hp}{extra}）"
+
+    if kind == "use_break":
+        ev_pos = _pos3(rec.get("事件位置"))
+        cdir = str(rec.get("接触方向", ""))
+        if cdir == "self":
+            return f"使用 {label} 清除当前层/周围障碍（HP {hp}）"
+        return f"使用 {label} 破除 ({ev_pos[1]},{ev_pos[2]}) 处障碍（已开通道路）"
+
+    if kind == "use_bomb":
+        bombs_left = rec.get("炸弹")
+        b_txt = f"，剩余炸弹 {bombs_left}" if bombs_left is not None else ""
+        if str(rec.get("接触方向", "")) == "self" or "四向" in label:
+            return f"使用 {label} 炸毁周围相邻怪物（零战损{b_txt}）"
+        mname = str(rec.get("怪物名") or label.replace("炸弹：", ""))
+        return f"使用炸弹轰杀 {mname}（零战损{b_txt}）"
+
+    if kind == "use_fly":
+        orig = _pos3(rec.get("起格"))
+        dest = _pos3(rec.get("结算落点"), orig)
+        if orig[0] != dest[0]:
+            return f"使用 {label} 跨层飞跃 F{orig[0]} → F{dest[0]} ({dest[1]},{dest[2]})"
+        return f"使用 {label} 飞跃 ({orig[1]},{orig[2]}) → ({dest[1]},{dest[2]})"
+
+    if kind == "use_jump":
+        orig = _pos3(rec.get("起格"))
+        dest = _pos3(rec.get("结算落点"), orig)
+        cdir = str(rec.get("接触方向", ""))
+        dir_txt = f"向{cdir}" if cdir and cdir != "self" else ""
+        return f"使用 {label} {dir_txt}跳跃至 ({dest[1]},{dest[2]})"
+
+    if kind == "use_open_floor_doors":
+        return f"使用 {label} 一键开启本层全部对应门"
+
+    if kind == "use_wand":
+        wands_left = rec.get("生命魔杖")
+        w_txt = f"，剩余魔杖 {wands_left}" if wands_left is not None else ""
+        return f"使用 {label} 恢复 HP +{hp_delta} → {hp}{w_txt}"
+
+    if kind == "use_tool":
+        changes = []
+        if hp_delta:
+            changes.append(f"HP{'+' if hp_delta > 0 else ''}{hp_delta}→{hp}")
+        if d_atk:
+            changes.append(f"攻{'+' if d_atk > 0 else ''}{d_atk}→{atk}")
+        if d_def:
+            changes.append(f"防{'+' if d_def > 0 else ''}{d_def}→{dfn}")
+        c_txt = f"（{'，'.join(changes)}）" if changes else ""
+        return f"使用道具 {label}{c_txt}"
+
+    if kind == "pct_stat":
+        changes = []
+        if d_atk:
+            changes.append(f"攻{'+' if d_atk > 0 else ''}{d_atk}→{atk}")
+        if d_def:
+            changes.append(f"防{'+' if d_def > 0 else ''}{d_def}→{dfn}")
+        if hp_delta:
+            changes.append(f"HP{'+' if hp_delta > 0 else ''}{hp_delta}→{hp}")
+        c_txt = f"（{'，'.join(changes)}）" if changes else ""
+        return f"触发百分比祝福 {label}{c_txt}"
+
+    if kind == "stat_reset":
+        return f"触发属性重置 {label}（HP {hp} / 攻 {atk} / 防 {dfn}）"
+
+    if kind == "gauntlet":
+        loss = -hp_delta
+        loss_txt = f"战损 -{loss}" if loss > 0 else f"HP {'+' if hp_delta >= 0 else ''}{hp_delta}"
+        return f"完成连战 {label}（{loss_txt} → 剩余 HP {hp}）"
+
+    if kind == "trade":
+        return f"完成交易 {label}（HP {hp}，金币 {gold}）"
+
+    if kind in ("bomb", "wand", "tool"):
+        return f"拾取道具 {label}"
 
     if kind == "shop":
         cost_txt = f"花费 {cost} {cur_cn}" if cost >= 0 else f"回收 +{ -cost } {cur_cn}"
@@ -998,12 +1154,106 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
     difficulty = str(getattr(tower, "difficulty", "hard") if tower is not None else "hard")
     use_ward = bool(getattr(tower, "use_ward", True) if tower is not None else True)
 
+    # Build tool slot name list for inventory display
+    tool_slot_names = []
+    if tower is not None:
+        for td in getattr(tower, "tool_defs", None) or ():
+            tool_slot_names.append(str(td[1] if len(td) > 1 else td[0]))
+        for sp in getattr(tower, "spatial_tool_defs", None) or ():
+            tool_slot_names.append(str(getattr(sp, "name", None) or getattr(sp, "item_id", "道具")))
+
+    def _pack_tools_inv(raw_tools):
+        if not raw_tools:
+            return []
+        res = []
+        for idx_t, cnt in enumerate(raw_tools):
+            nm = tool_slot_names[idx_t] if idx_t < len(tool_slot_names) else f"道具#{idx_t}"
+            res.append([nm, int(cnt)])
+        return res
+
+    # Pre-index spatial tool specs & events for multi-cell dynamic board clearing
+    spatial_by_id = {}
+    events_by_pos_map = {}
+    events_on_floor_list = {}
+    if tower is not None:
+        for sp in getattr(tower, "spatial_tool_defs", None) or ():
+            sid = getattr(sp, "item_id", None)
+            if sid:
+                spatial_by_id[str(sid)] = sp
+        for ev in tower.events:
+            p3 = _pos3(ev.at)
+            events_by_pos_map[p3] = ev
+            events_on_floor_list.setdefault(p3[0], []).append((p3, ev))
+
     cleared_step_by_pos = {}
+    broken_cells_by_floor = {}
+    affected_by_step = {}
     for step_idx, rec in enumerate(rec_list, 1):
-        if rec.get("类别") != "shop" and "事件位置" in rec:
+        kind_r = str(rec.get("类别", ""))
+        step_aff = []
+        if kind_r == "use_break":
+            b_id = str(rec.get("货币", ""))
+            b_spec = spatial_by_id.get(b_id)
+            ev_p = _pos3(rec.get("事件位置"))
+            orig_p = _pos3(rec.get("起格"), ev_p)
+            scope = getattr(b_spec, "scope", None)
+            t_ids = set(getattr(b_spec, "target_ids", ()) or ())
+            if scope == "FACING_1" or (scope is None and str(rec.get("接触方向", "")) != "self"):
+                if ev_p not in cleared_step_by_pos:
+                    cleared_step_by_pos[ev_p] = step_idx
+                    broken_cells_by_floor.setdefault(ev_p[0], []).append([ev_p[1], ev_p[2], step_idx])
+                step_aff.append([ev_p[1], ev_p[2]])
+            elif scope == "ADJ_4":
+                f0, ox, oy = orig_p
+                for nx, ny in ((ox + 1, oy), (ox - 1, oy), (ox, oy + 1), (ox, oy - 1)):
+                    p_nb = (f0, nx, ny)
+                    ev_nb = events_by_pos_map.get(p_nb)
+                    if ev_nb is not None and ev_nb.kind == "breakable" and (not t_ids or ev_nb.name in t_ids):
+                        if p_nb not in cleared_step_by_pos:
+                            cleared_step_by_pos[p_nb] = step_idx
+                            broken_cells_by_floor.setdefault(f0, []).append([nx, ny, step_idx])
+                        step_aff.append([nx, ny])
+            elif scope == "FLOOR_ALL":
+                f0 = orig_p[0]
+                for p_nb, ev_nb in events_on_floor_list.get(f0, ()):
+                    if ev_nb.kind == "breakable" and (not t_ids or ev_nb.name in t_ids):
+                        if p_nb not in cleared_step_by_pos:
+                            cleared_step_by_pos[p_nb] = step_idx
+                            broken_cells_by_floor.setdefault(f0, []).append([p_nb[1], p_nb[2], step_idx])
+                        step_aff.append([p_nb[1], p_nb[2]])
+        elif kind_r == "use_bomb":
+            ev_p = _pos3(rec.get("事件位置"))
+            orig_p = _pos3(rec.get("起格"), ev_p)
+            if str(rec.get("接触方向", "")) == "self":
+                f0, ox, oy = orig_p
+                no_bomb_ids = set(getattr(getattr(tower, "bomb_spec", None), "no_bomb_ids", ()) or ()) if tower is not None else set()
+                for nx, ny in ((ox + 1, oy), (ox - 1, oy), (ox, oy + 1), (ox, oy - 1)):
+                    p_nb = (f0, nx, ny)
+                    ev_nb = events_by_pos_map.get(p_nb)
+                    if ev_nb is not None and ev_nb.kind == "monster" and p_nb not in cleared_step_by_pos:
+                        if ev_nb.name not in no_bomb_ids:
+                            cleared_step_by_pos[p_nb] = step_idx
+                            step_aff.append([nx, ny])
+            else:
+                if ev_p not in cleared_step_by_pos:
+                    cleared_step_by_pos[ev_p] = step_idx
+                step_aff.append([ev_p[1], ev_p[2]])
+        elif kind_r == "use_open_floor_doors":
+            d_id = str(rec.get("货币", ""))
+            d_spec = spatial_by_id.get(d_id)
+            orig_p = _pos3(rec.get("起格"))
+            d_color = getattr(d_spec, "door_color", 0)
+            f0 = orig_p[0]
+            for p_nb, ev_nb in events_on_floor_list.get(f0, ()):
+                if ev_nb.kind == "door" and ev_nb.value == d_color and p_nb not in cleared_step_by_pos:
+                    cleared_step_by_pos[p_nb] = step_idx
+                    step_aff.append([p_nb[1], p_nb[2]])
+        elif kind_r not in ("shop", "use_wand", "use_tool", "use_fly", "use_jump") and "事件位置" in rec:
             pos = _pos3(rec["事件位置"])
             if pos not in cleared_step_by_pos:
                 cleared_step_by_pos[pos] = step_idx
+        if step_aff:
+            affected_by_step[step_idx] = step_aff
 
     if tower is not None:
         init = tower.initial
@@ -1032,6 +1282,9 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "xp": int(init.xp),
             "hatred": int(getattr(init, "hatred", 0)),
             "keys": [int(k) for k in init.keys],
+            "bombs": int(getattr(init, "bombs", 0)),
+            "wands": int(getattr(init, "wands", 0)),
+            "tools": _pack_tools_inv(getattr(init, "tools", ()) or ()),
             "walk": [[init_pos[0], init_pos[1], init_pos[2]]],
         }
     elif rec_list:
@@ -1065,6 +1318,9 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "xp": int(first.get("EXP", 0)),
             "hatred": int(first.get("仇恨", 0)),
             "keys": [int(k) for k in first.get("钥匙", (0, 0, 0, 0))],
+            "bombs": int(first.get("炸弹", 0)),
+            "wands": int(first.get("生命魔杖", 0)),
+            "tools": _pack_tools_inv(first.get("道具库存") or ()),
             "walk": [[start_pos[0], start_pos[1], start_pos[2]]],
         }
     else:
@@ -1073,7 +1329,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "dir": "down", "kind": "start", "label": "起点", "narration": "起点",
             "option": "", "cost": 0, "currency": "", "hp_delta": 0,
             "hp": 0, "atk": 0, "def": 0, "ward": 0, "gold": 0, "xp": 0, "hatred": 0,
-            "keys": [0, 0, 0, 0], "walk": [],
+            "keys": [0, 0, 0, 0], "bombs": 0, "wands": 0, "tools": [], "walk": [],
         }
 
     steps = [init_step]
@@ -1131,10 +1387,17 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
 
         inferred_cells.add(origin_pos)
         inferred_cells.add(end_pos)
-        if kind != "shop":
+        if kind not in ("shop", "use_wand", "use_tool", "use_fly", "use_jump", "use_open_floor_doors"):
             inferred_events.setdefault(ev_pos, (kind, label, idx))
 
         narration = _build_action_narration(rec, prev_step, key_names)
+        jump_arc = None
+        cross_floor_fly = None
+        if kind in ("use_fly", "use_jump"):
+            if origin_pos[0] == end_pos[0] and origin_pos != end_pos:
+                jump_arc = [origin_pos[1], origin_pos[2], end_pos[1], end_pos[2]]
+            elif origin_pos[0] != end_pos[0]:
+                cross_floor_fly = [origin_pos[0], end_pos[0]]
         step_obj = {
             "step": idx,
             "floor": end_pos[0],
@@ -1159,8 +1422,17 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             "xp": xp,
             "hatred": int(rec.get("仇恨", 0)),
             "keys": keys,
+            "bombs": int(rec.get("炸弹", prev_step.get("bombs", 0))),
+            "wands": int(rec.get("生命魔杖", prev_step.get("wands", 0))),
+            "tools": _pack_tools_inv(rec.get("道具库存")) if "道具库存" in rec else list(prev_step.get("tools") or []),
             "walk": walk,
         }
+        if jump_arc is not None:
+            step_obj["jump_arc"] = jump_arc
+        if cross_floor_fly is not None:
+            step_obj["cross_floor_fly"] = cross_floor_fly
+        if idx in affected_by_step:
+            step_obj["affected_cells"] = affected_by_step[idx]
         steps.append(step_obj)
 
         if hp < lowest_hp:
@@ -1204,12 +1476,15 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                 "desc": f"{label}: {option or '购买'} ({'-' if cost >= 0 else '+'}{abs(cost)} {currency or 'gold'})",
                 "hp": hp,
             })
-        elif kind in ("equip", "goal", "toll"):
+        elif kind in (
+            "equip", "goal", "toll", "use_break", "use_bomb", "use_fly", "use_jump",
+            "use_open_floor_doors", "use_wand", "use_tool", "pct_stat", "stat_reset", "gauntlet",
+        ):
             key_moments.append({
                 "step": idx,
-                "floor": ev_pos[0],
+                "floor": end_pos[0] if kind in ("use_fly", "use_jump", "use_open_floor_doors", "use_wand", "use_tool") else ev_pos[0],
                 "kind": kind,
-                "desc": f"{label} ({ev_pos[1]},{ev_pos[2]})",
+                "desc": narration,
                 "hp": hp,
             })
 
@@ -1315,6 +1590,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                 "width": max_x - min_x + 1,
                 "height": max_y - min_y + 1,
                 "cells": walkable,
+                "broken_cells": broken_cells_by_floor.get(f, []),
                 "events": events_by_floor.get(f, []),
                 "shops": shops_by_floor.get(f, []),
                 "portals": portals_by_floor.get(f, []),
@@ -1352,6 +1628,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                 "width": max_x - min_x + 1,
                 "height": max_y - min_y + 1,
                 "cells": sorted([x, y] for x, y in coords),
+                "broken_cells": broken_cells_by_floor.get(f, []),
                 "events": evs,
                 "shops": [],
                 "portals": [],
@@ -1385,6 +1662,11 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
         "shop_buys": shop_buys,
         "shop_summary": shop_summary,
         "shop_spent": dict(shop_spent),
+        "tool_names": tool_slot_names,
+        "has_tools": bool(
+            tool_slot_names
+            or any((s.get("bombs") or 0) > 0 or (s.get("wands") or 0) > 0 or s.get("tools") for s in steps)
+        ),
     }
 
     return {
@@ -1676,6 +1958,20 @@ input[type="range"] {{ flex: 1; min-width: 150px; accent-color: var(--accent); }
 .cell-target {{
   box-shadow: inset 0 0 0 2px rgba(251, 191, 36, 0.85);
 }}
+.cell-effect {{
+  box-shadow: inset 0 0 0 2px rgba(244, 114, 182, 0.92);
+  background-color: rgba(244, 114, 182, 0.16);
+}}
+.tool-bar {{
+  display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 9px;
+}}
+.tool-chip {{
+  font-size: 0.76rem; padding: 2px 8px; border-radius: 999px;
+  background: #1e293b; border: 1px solid #334155; color: #e2e8f0;
+}}
+.tool-chip.has-qty {{
+  background: rgba(56, 189, 248, 0.14); border-color: rgba(56, 189, 248, 0.45); color: #bae6fd;
+}}
 .sp-fg {{
   width: 100%; height: 135%; position: absolute; left: 0; bottom: 0;
   background-repeat: no-repeat; background-position: center bottom;
@@ -1732,6 +2028,11 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
 .tag-door {{ background: #78350f; color: #fde68a; }}
 .tag-goal {{ background: #701a75; color: #f5d0fe; }}
 .tag-equip {{ background: #065f46; color: #a7f3d0; }}
+.tag-use_break, .tag-use_open_floor_doors {{ background: #9a3412; color: #fed7aa; }}
+.tag-use_bomb {{ background: #991b1b; color: #fecaca; }}
+.tag-use_fly, .tag-use_jump {{ background: #075985; color: #bae6fd; }}
+.tag-use_wand, .tag-use_tool {{ background: #065f46; color: #a7f3d0; }}
+.tag-pct_stat, .tag-stat_reset, .tag-gauntlet {{ background: #581c87; color: #e9d5ff; }}
 </style>
 </head>
 <body>
@@ -1811,6 +2112,7 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
     <div class="card">
       <h2>格子透视面板 & 勇士状态</h2>
       <div id="state-detail" class="step-banner"></div>
+      <div id="tool-bar" class="tool-bar" style="display:none"></div>
       <div id="cell-inspector" class="inspector-box">
         <div class="inspector-title">将鼠标悬停在地图任意格子上</div>
         <div class="muted">可实时查看该怪物的攻防血金、特殊属性、当前战损、下一攻临界减伤，以及本路线将在第几步处理它。</div>
@@ -1886,6 +2188,7 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
   const gridEl = document.getElementById("floor-grid");
   const trailSvg = document.getElementById("trail-svg");
   const detailEl = document.getElementById("state-detail");
+  const toolBarEl = document.getElementById("tool-bar");
   const inspectorEl = document.getElementById("cell-inspector");
   const nearbyBody = document.getElementById("nearby-tbody");
   const playBtn = document.getElementById("btn-play");
@@ -2034,6 +2337,12 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
       "coin": '<circle cx="16" cy="16" r="10" fill="#facc15" stroke="#ca8a04" stroke-width="2"/><text x="16" y="20" text-anchor="middle" font-size="12" font-weight="700" fill="#713f12">G</text>',
       "sword": '<path d="M23 5l4 4-12 12-4-4z" fill="#e2e8f0"/><path d="M9 17l6 6-2 2-6-6z" fill="#facc15"/><path d="M6 24l3-3 2 2-3 3z" fill="#92400e"/>',
       "shield": '<path d="M16 4l10 4v8c0 6-4.5 10.5-10 12-5.5-1.5-10-6-10-12V8z" fill="#3b82f6" stroke="#e2e8f0" stroke-width="2"/><path d="M16 7v18" stroke="#93c5fd" stroke-width="1.8"/>',
+      "wall-break": '<rect x="3" y="3" width="26" height="26" rx="2" fill="#78350f" stroke="#fbbf24" stroke-width="1.6" stroke-dasharray="4,2"/><path d="M9 11l6 5-4 6m11-11l-5 6 4 5" stroke="#fde68a" stroke-width="1.8" fill="none"/>',
+      "tool-bomb": '<circle cx="16" cy="18" r="8" fill="#1e293b" stroke="#f87171" stroke-width="2"/><path d="M16 10c1-4 4-5 7-4" fill="none" stroke="#fbbf24" stroke-width="2"/><circle cx="24" cy="6" r="2.2" fill="#facc15"/>',
+      "tool-wand": '<line x1="8" y1="26" x2="22" y2="10" stroke="#a78bfa" stroke-width="3" stroke-linecap="round"/><polygon points="22,4 24,9 29,9 25,12 26,17 22,14 18,17 19,12 15,9 20,9" fill="#fde047"/>',
+      "tool-pickaxe": '<line x1="8" y1="25" x2="20" y2="13" stroke="#d97706" stroke-width="3" stroke-linecap="round"/><path d="M12 7c6 0 11 4 13 10l-4 1c-1-4-5-7-9-7z" fill="#cbd5e1" stroke="#38bdf8" stroke-width="1.2"/>',
+      "tool-fly": '<path d="M5 19c4-9 12-13 22-12-3 6-7 10-13 12l-5 5z" fill="#38bdf8" stroke="#e0f2fe" stroke-width="1.4"/><path d="M10 18l9-6" stroke="#0f172a" stroke-width="1.5"/>',
+      "tool-item": '<rect x="7" y="7" width="18" height="18" rx="4" fill="#0ea5e9" stroke="#e0f2fe" stroke-width="1.6"/><circle cx="16" cy="16" r="4" fill="#fde047"/>',
       "npc": '<circle cx="16" cy="10" r="5" fill="#fcd34d"/><path d="M9 26c0-6 14-6 14 0z" fill="#a855f7"/>'
     }};
     if (icon.startsWith("door-")) {{
@@ -2139,6 +2448,31 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
     const kStr = (s.keys || []).map((v, i) => (keyNames[i] || ("K" + i)) + ":" + v).join("  ");
     detailEl.textContent = "HP " + s.hp + " | 攻 " + s.atk + " | 防 " + s.def
       + " | 魔防 " + s.ward + " | 金币 " + s.gold + " | EXP " + s.xp + " | 钥匙 " + kStr;
+
+    if (toolBarEl) {{
+      const chips = [];
+      if ((s.bombs || 0) > 0 || (DATA.summary.has_tools && s.bombs !== undefined && steps.some(st => (st.bombs || 0) > 0))) {{
+        chips.push(["炸弹", s.bombs || 0]);
+      }}
+      if ((s.wands || 0) > 0 || (DATA.summary.has_tools && s.wands !== undefined && steps.some(st => (st.wands || 0) > 0))) {{
+        chips.push(["生命魔杖", s.wands || 0]);
+      }}
+      for (const pair of (s.tools || [])) {{
+        chips.push([pair[0], pair[1]]);
+      }}
+      toolBarEl.innerHTML = "";
+      if (chips.length > 0) {{
+        toolBarEl.style.display = "flex";
+        for (const [nm, qty] of chips) {{
+          const sp = document.createElement("span");
+          sp.className = "tool-chip" + (qty > 0 ? " has-qty" : "");
+          sp.textContent = nm + ": " + qty;
+          toolBarEl.appendChild(sp);
+        }}
+      }} else {{
+        toolBarEl.style.display = "none";
+      }}
+    }}
 
     renderFloorTabs(s.floor);
     renderGrid(s, fdata);
@@ -2259,6 +2593,12 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
     gridEl.style.gridTemplateColumns = "repeat(" + fdata.width + ", " + cellPx + "px)";
 
     const cellSet = new Set(fdata.cells.map(c => c[0] + "," + c[1]));
+    for (const bc of (fdata.broken_cells || [])) {{
+      if (bc[2] <= cur) {{
+        cellSet.add(bc[0] + "," + bc[1]);
+      }}
+    }}
+    const affectedSet = new Set((s.affected_cells || []).map(p => p[0] + "," + p[1]));
     const walkOnFloor = (s.walk || []).filter(p => p[0] === fdata.floor);
     const trailSet = new Set(walkOnFloor.map(p => p[1] + "," + p[2]));
 
@@ -2294,6 +2634,9 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
         }}
         if (fdata.floor === s.ev_floor && x === s.ev_x && y === s.ev_y && cur > 0) {{
           div.classList.add("cell-target");
+        }}
+        if (cur > 0 && affectedSet.has(key)) {{
+          div.classList.add("cell-effect");
         }}
 
         let inspectInfo = {{
@@ -2413,27 +2756,46 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
     }}
     gridEl.appendChild(frag);
 
-    // Draw step walk trajectory polyline overlay
-    if (showTrail && fdata.floor === s.floor && walkOnFloor.length >= 2) {{
+    // Draw step walk trajectory polyline overlay & spatial fly/jump arc
+    const hasWalkOverlay = showTrail && fdata.floor === s.floor && walkOnFloor.length >= 2;
+    const hasJumpArc = showTrail && fdata.floor === s.floor && Array.isArray(s.jump_arc) && s.jump_arc.length === 4;
+    if (hasWalkOverlay || hasJumpArc) {{
       const totalW = fdata.width * cellPx + (fdata.width - 1) * gapPx;
       const totalH = fdata.height * cellPx + (fdata.height - 1) * gapPx;
       trailSvg.setAttribute("viewBox", "0 0 " + totalW + " " + totalH);
       trailSvg.setAttribute("width", String(totalW));
       trailSvg.setAttribute("height", String(totalH));
-      const pts = [];
-      for (const p of walkOnFloor) {{
-        const cx = (p[1] - fdata.min_x) * (cellPx + gapPx) + cellPx / 2;
-        const cy = (p[2] - fdata.min_y) * (cellPx + gapPx) + cellPx / 2;
-        if (pts.length === 0 || pts[pts.length - 1] !== (cx + "," + cy)) {{
-          pts.push(cx + "," + cy);
+      let svgParts = "";
+      if (hasWalkOverlay) {{
+        const pts = [];
+        for (const p of walkOnFloor) {{
+          const cx = (p[1] - fdata.min_x) * (cellPx + gapPx) + cellPx / 2;
+          const cy = (p[2] - fdata.min_y) * (cellPx + gapPx) + cellPx / 2;
+          if (pts.length === 0 || pts[pts.length - 1] !== (cx + "," + cy)) {{
+            pts.push(cx + "," + cy);
+          }}
+        }}
+        if (pts.length >= 2) {{
+          const firstPt = pts[0].split(",");
+          svgParts +=
+            '<circle cx="' + firstPt[0] + '" cy="' + firstPt[1] + '" r="4" fill="#38bdf8" opacity="0.85"/>' +
+            '<polyline points="' + pts.join(" ") + '" fill="none" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,3" opacity="0.88"/>';
         }}
       }}
-      if (pts.length >= 2) {{
-        const firstPt = pts[0].split(",");
-        trailSvg.innerHTML =
-          '<circle cx="' + firstPt[0] + '" cy="' + firstPt[1] + '" r="4" fill="#38bdf8" opacity="0.85"/>' +
-          '<polyline points="' + pts.join(" ") + '" fill="none" stroke="#38bdf8" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5,3" opacity="0.88"/>';
+      if (hasJumpArc) {{
+        const [ox, oy, ex, ey] = s.jump_arc;
+        const x1 = (ox - fdata.min_x) * (cellPx + gapPx) + cellPx / 2;
+        const y1 = (oy - fdata.min_y) * (cellPx + gapPx) + cellPx / 2;
+        const x2 = (ex - fdata.min_x) * (cellPx + gapPx) + cellPx / 2;
+        const y2 = (ey - fdata.min_y) * (cellPx + gapPx) + cellPx / 2;
+        const mx = (x1 + x2) / 2;
+        const my = Math.min(y1, y2) - Math.max(18, Math.hypot(x2 - x1, y2 - y1) * 0.25);
+        svgParts +=
+          '<circle cx="' + x1 + '" cy="' + y1 + '" r="4.5" fill="#fbbf24" opacity="0.9"/>' +
+          '<path d="M ' + x1 + ' ' + y1 + ' Q ' + mx.toFixed(1) + ' ' + my.toFixed(1) + ' ' + x2 + ' ' + y2 + '" fill="none" stroke="#facc15" stroke-width="3" stroke-linecap="round" stroke-dasharray="6,3" opacity="0.95"/>' +
+          '<circle cx="' + x2 + '" cy="' + y2 + '" r="6" fill="none" stroke="#f472b6" stroke-width="2.2" opacity="0.95"/>';
       }}
+      trailSvg.innerHTML = svgParts;
     }}
   }}
 

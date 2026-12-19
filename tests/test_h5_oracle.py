@@ -657,6 +657,121 @@ class H5OracleTests(unittest.TestCase):
             self.assertEqual([d.name for d in corpus.iterdir()], ["h5mota_good1"])
             self.assertTrue(log_p.is_file())
 
+    def test_archive_hall_of_fame_html_gating_and_monotonic_overwrite(self):
+        from mota.h5_oracle import archive_hall_of_fame_html
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.static_solver import solve_tower
+
+        tower = StaticTowerIR(
+            name="荣誉室测试塔",
+            cells={(1, 0, 0), (1, 1, 0), (1, 2, 0)},
+            portals={},
+            events=[
+                EventIR(id=1, at=(1, 1, 0), kind="hp", value=20, name="红血瓶"),
+                EventIR(id=2, at=(1, 2, 0), kind="goal", value=None, name="终点"),
+            ],
+            initial=IRState(at=(1, 0, 0), hp=100, attack=10, defense=5, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0), done=0),
+            boss_at=(1, 2, 0),
+            exit_at=(1, 2, 0),
+            objective="reach_goal",
+        )
+        sol, _ = solve_tower(tower, seconds=3)
+        self.assertIsNotNone(sol)
+        records = tower.unpack_route(sol)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hof_dir = Path(tmp) / "hof"
+            # 1. Rejected when native JS fails
+            r_fail = archive_hall_of_fame_html(
+                tower,
+                records,
+                corpus_key="h5mota_test_hof",
+                oracle_info={"oracle_status": "OPTIMAL_MATCH", "top1_score": 120, "optimality_ratio": 1.0},
+                native_js_result={"ok": False, "winTriggered": False},
+                out_dir=hof_dir,
+            )
+            self.assertFalse(r_fail["archived"])
+            self.assertEqual(r_fail["status"], "native_js_failed")
+
+            # 2. Rejected when below 95% threshold and not a milestone tower
+            r_low = archive_hall_of_fame_html(
+                tower,
+                records,
+                corpus_key="h5mota_test_hof",
+                oracle_info={"oracle_status": "SUBOPTIMAL_GAP", "top1_score": 500, "optimality_ratio": 0.24},
+                native_js_result={"ok": True, "winTriggered": True, "stepsExecuted": len(records)},
+                out_dir=hof_dir,
+            )
+            self.assertFalse(r_low["archived"])
+            self.assertEqual(r_low["status"], "below_hof_threshold")
+
+            # 3. Archived on OPTIMAL_MATCH
+            r_ok = archive_hall_of_fame_html(
+                tower,
+                records,
+                corpus_key="h5mota_test_hof",
+                oracle_info={"oracle_status": "OPTIMAL_MATCH", "top1_score": 120, "optimality_ratio": 1.0},
+                native_js_result={"ok": True, "winTriggered": True, "stepsExecuted": len(records)},
+                out_dir=hof_dir,
+            )
+            self.assertTrue(r_ok["archived"])
+            self.assertEqual(r_ok["status"], "archived")
+            self.assertTrue(Path(r_ok["html_path"]).is_file())
+            self.assertTrue(Path(r_ok["meta_path"]).is_file())
+            self.assertTrue((hof_dir / "INDEX.json").is_file())
+            html_txt = Path(r_ok["html_path"]).read_text(encoding="utf-8")
+            self.assertIn("荣誉室测试塔", html_txt)
+            self.assertIn('id="route-data"', html_txt)
+
+            # 4. Monotonic gate: identical or worse score does not overwrite
+            r_keep = archive_hall_of_fame_html(
+                tower,
+                records,
+                corpus_key="h5mota_test_hof",
+                oracle_info={"oracle_status": "OPTIMAL_MATCH", "top1_score": 120, "optimality_ratio": 1.0},
+                native_js_result={"ok": True, "winTriggered": True, "stepsExecuted": len(records)},
+                out_dir=hof_dir,
+            )
+            self.assertFalse(r_keep["archived"])
+            self.assertEqual(r_keep["status"], "kept_existing")
+
+    def test_h5mota_scan_reports_shops_count_and_spatial_tool_tags(self):
+        from mota.adapters.h5mota import screen_h5mota_project
+
+        files = dict(_sample_files(shop=True))
+        # Add a pickaxe spatial tool to items.js and MT1.js
+        files["items.js"] = (
+            "var items_t = {\n"
+            "  yellowKey: {cls: 'tools', name: '黄钥匙'},\n"
+            "  pickaxe: {\n"
+            "    cls: 'tools', name: '破墙镐',\n"
+            "    canUseItemEffect: 'var block = core.getBlock(core.nextX(), core.nextY()); return block && block.event.canBreak;',\n"
+            "    useItemEffect: 'var block = core.getBlock(core.nextX(), core.nextY()); if (block && block.event.canBreak) core.removeBlock(core.nextX(), core.nextY());'\n"
+            "  }\n"
+            "};\n"
+        )
+        files["maps.js"] = files["maps.js"].replace(
+            "201: {cls: 'enemys', id: 'slime'},",
+            "1: {cls: 'terrains', id: 'yellowWall', canPass: false, canBreak: true}, 35: {cls: 'items', id: 'pickaxe'}, 201: {cls: 'enemys', id: 'slime'},",
+        )
+        files["floors/F1.js"] = (
+            "main.floors.F1 = {\n"
+            "  floorId: 'F1', width: 4, height: 2,\n"
+            "  map: [[0, 35, 1, 201], [0, 101, 1, 0]],\n"
+            "  events: {'1,1': [{type: 'choices', choices: [{text: '加攻', need: 'status:money >= 5', "
+            "action: [{type: 'setValue', name: 'status:money', operator: '-=', value: '5'}, "
+            "{type: 'setValue', name: 'status:atk', operator: '+=', value: '3'}]}]}]},\n"
+            "  afterBattle: {'3,0': ['通关', {type: 'win'}]}\n"
+            "};"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            pdir = Path(tmp) / "project"
+            _write_sample_tree(pdir, files)
+            rep = screen_h5mota_project(tmp)
+            self.assertEqual(rep["shops_count"], 1)
+            self.assertEqual(rep["tier"], "S2_spatial_or_tool_static")
+            self.assertTrue(any(r.startswith("spatialTools=") for r in rep["reasons"]))
+
 
 if __name__ == "__main__":
     unittest.main()
