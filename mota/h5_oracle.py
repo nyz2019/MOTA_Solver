@@ -2443,19 +2443,33 @@ def archive_hall_of_fame_html(
     the new route achieves a deeper stage or strictly higher exit_hp (or equal exit_hp with
     fewer steps), unless ``force=True``.
     """
+    from .staged_relay import _verify_records_with_deferred_spawns
     from .visualizer import build_route_payload, render_route_html
 
     rec_list = list(records or ())
     if not rec_list:
         return {"archived": False, "status": "empty_records", "corpus_key": corpus_key}
 
-    # 1. Strict IR economy verification
-    final_state, _, lowest_hp = tower.verify_records(rec_list, require_economy=True)
-    exit_hp = int(final_state.hp)
-    steps_count = len(rec_list)
     diff_norm = str(difficulty or "default")
     end_norm = str(ending or "default")
     mile_norm = str(milestone).strip() if milestone else None
+
+    # 1. Strict IR economy verification (supporting deferred-spawn walk cells & partial milestones)
+    verify_view = tower
+    if mile_norm:
+        last_rec = rec_list[-1]
+        last_pos = last_rec.get("终点") or last_rec.get("位置") or last_rec.get("事件格")
+        if last_pos is None and last_rec.get("步行"):
+            last_pos = last_rec["步行"][-1].get("踏入")
+        if last_pos is not None and tuple(last_pos) != tuple(tower.exit_at):
+            import copy as _copy
+
+            verify_view = _copy.copy(tower)
+            verify_view.exit_at = tuple(last_pos)
+            verify_view.required = 0
+    final_state, _, lowest_hp = _verify_records_with_deferred_spawns(verify_view, rec_list)
+    exit_hp = int(final_state.hp)
+    steps_count = len(rec_list)
 
     # 2. Evaluate against leaderboard oracle if not supplied
     if oracle_info is None and oracle_data is not None:

@@ -1201,6 +1201,85 @@ class AdversarialRatchetBTests(unittest.TestCase):
                 recs = relay_node_to_records(tower, res.best_node, require_complete=True)
                 self.assertGreaterEqual(len(recs), 5)
 
+    def test_wave3_polish_relay_boundaries_real_ir(self):
+        """Wave 3: polish_relay_boundaries strictly improves cross-stage ordering on real StaticTowerIR."""
+        from mota.ir import EventIR, IRState, Node, StaticTowerIR
+        from mota.staged_relay import polish_relay_boundaries, relay_node_to_records
+        from mota.static_solver import TowerAnalysis
+
+        # 2-floor tower where Floor 2 has a free +20 ATK gem right by the stairs,
+        # while Floor 1 has an optional monster guarding a +150 HP potion.
+        # Naive stage-1-first ordering fights the Floor 1 monster with ATK=10 (takes heavy damage),
+        # whereas cross-stage boundary polish climbs to Floor 2 for +20 ATK first, then returns!
+        cells = {
+            (1, 1, 1), (1, 2, 1), (1, 3, 1), (1, 2, 2), (1, 2, 3),
+            (2, 1, 1), (2, 2, 1), (2, 3, 1),
+        }
+        portals = {
+            (1, 3, 1): (2, 1, 1),
+            (2, 1, 1): (1, 3, 1),
+        }
+        events = [
+            EventIR(id=0, at=(1, 2, 2), kind="monster", value=(60, 20, 5, 0, 0, False, 1, 0, 0), name="1F守卫"),
+            EventIR(id=1, at=(1, 2, 3), kind="hp", value=120, name="1F血瓶"),
+            EventIR(id=2, at=(2, 2, 1), kind="stat", value=((2, 20),), name="2F红宝石"),
+            EventIR(id=3, at=(2, 3, 1), kind="goal", value=None, name="终点"),
+        ]
+        init = IRState(
+            at=(1, 1, 1),
+            hp=300,
+            attack=10,
+            defense=10,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+        )
+        tower = StaticTowerIR(
+            name="wave3_boundary_polish_real_ir",
+            cells=cells,
+            portals=portals,
+            events=events,
+            initial=init,
+            boss_at=(2, 3, 1),
+            exit_at=(2, 3, 1),
+            objective="reach_goal",
+        )
+        # Build a valid but suboptimal route: fight 1F guard (id=0) with ATK=10,
+        # grab 1F potion (id=1), climb to 2F gem (id=2), finish at goal (id=3).
+        cur = Node(init)
+        for ev_idx in (0, 1, 2, 3):
+            avail = {idx: orig for idx, orig in tower.available(cur.state.done, cur.state.at)}
+            self.assertIn(ev_idx, avail)
+            nxt = tower.resolve(cur.state, ev_idx, avail[ev_idx])
+            self.assertIsNotNone(nxt)
+            cur = Node(nxt, parent=cur, event=ev_idx)
+        suboptimal_recs = relay_node_to_records(tower, cur, require_complete=True)
+        self.assertGreaterEqual(len(suboptimal_recs), 4)
+        suboptimal_hp = int(cur.state.hp)
+
+        polished = polish_relay_boundaries(
+            tower,
+            cur,
+            analysis=TowerAnalysis(tower),
+            seconds=4.0,
+            width=64,
+            require_complete=True,
+        )
+        self.assertGreater(
+            int(polished.state.hp),
+            suboptimal_hp,
+            f"polish_relay_boundaries must improve cross-stage HP ({polished.state.hp} <= {suboptimal_hp})",
+        )
+        # Verify unbroken parent chain and full economy verification.
+        walk = polished
+        while walk.parent is not None:
+            walk = walk.parent
+        self.assertEqual(walk.state, tower.initial)
+        polished_recs = relay_node_to_records(tower, polished, require_complete=True)
+        self.assertGreaterEqual(len(polished_recs), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,6 +17,7 @@ from time import perf_counter
 from typing import Callable, Iterable, Sequence
 
 from mota.ir import Node, StaticTowerIR
+from mota.lns_polish import windowed_exact_polish
 from mota.static_solver import (
     TowerAnalysis,
     _shop_exchange_priority,
@@ -831,6 +832,8 @@ def solve_staged_relay(
     max_stages: int = 6,
     stop_at_floor: int | None = None,
     allow_partial: bool = True,
+    polish_seconds: float = 0.0,
+    polish_width: int = 200,
     verbose: bool = False,
 ) -> StagedRelayResult:
     """Solve a large multi-floor tower via multi-stage Pareto frontier relay.
@@ -1061,6 +1064,15 @@ def solve_staged_relay(
             break
 
     final_node = deepest_node if (full_solved or allow_partial) else None
+    if final_node is not None and polish_seconds > 0.0:
+        final_node = polish_relay_boundaries(
+            tower,
+            final_node,
+            analysis=analysis,
+            seconds=float(polish_seconds),
+            width=int(polish_width),
+            require_complete=full_solved,
+        )
     return StagedRelayResult(
         best_node=final_node,
         full_solved=full_solved,
@@ -1091,7 +1103,7 @@ class _DeferredWalkEventMap(dict):
 def _verify_records_with_deferred_spawns(
     verify_view: StaticTowerIR,
     recs: list[dict],
-) -> None:
+):
     """Run ``verify_view.verify_records(recs, require_economy=True)``.
 
     If ``verify_records`` raises ``blocked walk`` strictly on a deferred-spawn
@@ -1099,10 +1111,10 @@ def _verify_records_with_deferred_spawns(
     yet fired when the player walks across the empty tile), validate every
     deferred-spawn walk strictly against ``event_prereqs`` and re-run full
     ``verify_records(require_economy=True)`` with ``_DeferredWalkEventMap``.
+    Returns the ``(final_state, ..., lowest_hp)`` tuple from ``verify_records``.
     """
     try:
-        verify_view.verify_records(recs, require_economy=True)
-        return
+        return verify_view.verify_records(recs, require_economy=True)
     except ValueError as exc:
         err = exc.args[0] if exc.args else None
         prereqs = getattr(verify_view, "event_prereqs", None) or {}
@@ -1146,7 +1158,7 @@ def _verify_records_with_deferred_spawns(
     relaxed_view.event_at = _DeferredWalkEventMap(
         verify_view.event_at, frozenset(verified_unspawned)
     )
-    relaxed_view.verify_records(recs, require_economy=True)
+    return relaxed_view.verify_records(recs, require_economy=True)
 
 
 def relay_node_to_records(
@@ -1169,17 +1181,262 @@ def relay_node_to_records(
         _verify_records_with_deferred_spawns(tower, recs)
         return recs
 
+    verify_view = copy.copy(tower)
+    verify_view.exit_at = node.state.at
+    verify_view.required = 0
     recs: list[dict] = []
-    gen = tower.replay(node)
+    gen = verify_view.replay(node)
     try:
         for rec in gen:
             recs.append(rec)
     except RuntimeError as exc:
         if "did not finish the required objectives" not in str(exc):
             raise
-
-    verify_view = copy.copy(tower)
-    verify_view.exit_at = node.state.at
-    verify_view.required = 0
     _verify_records_with_deferred_spawns(verify_view, recs)
     return recs
+
+
+def _has_unbroken_chain(node: Node, initial_state) -> bool:
+    """Verify ``node`` traces back to ``initial_state`` via unbroken ``.parent`` links."""
+    cur = node
+    seen: set[int] = set()
+    while cur.parent is not None:
+        oid = id(cur)
+        if oid in seen:
+            return False
+        seen.add(oid)
+        cur = cur.parent
+    return cur.state == initial_state
+
+
+def _extract_chain(node: Node) -> list[Node]:
+    """Return the root-to-leaf ``Node`` chain from ``tower.initial`` to ``node``."""
+    chain: list[Node] = []
+    cur: Node | None = node
+    seen: set[int] = set()
+    while cur is not None:
+        oid = id(cur)
+        if oid in seen:
+            break
+        seen.add(oid)
+        chain.append(cur)
+        cur = cur.parent
+    chain.reverse()
+    return chain
+
+
+def _seam_window_dp_polish(
+    tower: StaticTowerIR,
+    node: Node,
+    *,
+    deadline: float,
+    max_window_events: int = 10,
+    max_states: int = 128,
+    require_complete: bool = True,
+) -> Node:
+    """Exact dominance-pruned local reordering over floor-transition seam windows.
+
+    Identifies floor-transition indices along ``node``'s chain, extracts windows
+    of pure event steps (<= ``max_window_events``) straddling each seam, and runs
+    a bounded layer DP over permutations of those window events. Whenever a
+    reordering reaches the exact same ``done`` mask with strictly better HP and
+    no worse stats/resources, it replays the remaining suffix and validates the
+    full stitched route via ``relay_node_to_records``.
+    """
+    best = node
+    chain = _extract_chain(best)
+    if len(chain) < 3:
+        return best
+
+    # Find indices where the player's floor changes (natural stage/zone seams).
+    seam_indices: list[int] = []
+    for i in range(1, len(chain)):
+        if int(chain[i].state.at[0]) != int(chain[i - 1].state.at[0]):
+            seam_indices.append(i)
+    if not seam_indices:
+        return best
+
+    half = max(2, max_window_events // 2)
+    tried_spans: set[tuple[int, int]] = set()
+
+    for seam in seam_indices:
+        if perf_counter() >= deadline:
+            break
+        lo = max(0, seam - half)
+        hi = min(len(chain) - 1, seam + half)
+        # Shrink window to pure integer-event steps (skip shop/tool/special actions).
+        while lo < seam and any(not isinstance(chain[k].event, int) for k in range(lo + 1, hi + 1)):
+            if not isinstance(chain[lo + 1].event, int):
+                lo += 1
+            else:
+                hi -= 1
+        if hi - lo < 2 or hi - lo > max_window_events:
+            continue
+        if any(not isinstance(chain[k].event, int) for k in range(lo + 1, hi + 1)):
+            continue
+        if (lo, hi) in tried_spans:
+            continue
+        tried_spans.add((lo, hi))
+
+        start_node = chain[lo]
+        end_node = chain[hi]
+        win_mask = int(end_node.state.done) & ~int(start_node.state.done)
+        n_win = win_mask.bit_count()
+        if n_win < 2 or n_win > max_window_events:
+            continue
+
+        # Layer DP over exact subsets of win_mask.
+        layer: dict[tuple, Node] = {
+            (start_node.state.done, start_node.state.attack, start_node.state.defense, start_node.state.keys, start_node.state.gold, start_node.state.xp): start_node
+        }
+        for _ in range(n_win):
+            if perf_counter() >= deadline or not layer:
+                break
+            nxt_layer: dict[tuple, Node] = {}
+            for cur_n in layer.values():
+                s = cur_n.state
+                rem = win_mask & ~int(s.done)
+                if not rem:
+                    continue
+                for ev_idx, orig in tower.available(s.done, s.at):
+                    if not (rem & (1 << ev_idx)):
+                        continue
+                    ns = tower.resolve(s, ev_idx, orig)
+                    if ns is None or int(ns.hp) <= 0:
+                        continue
+                    sig = (ns.done, ns.attack, ns.defense, ns.keys, ns.gold, ns.xp)
+                    prev = nxt_layer.get(sig)
+                    if prev is None or int(ns.hp) > int(prev.state.hp):
+                        nxt_layer[sig] = Node(ns, parent=cur_n, event=ev_idx)
+            if len(nxt_layer) > max_states:
+                top = sorted(nxt_layer.items(), key=lambda kv: int(kv[1].state.hp), reverse=True)[:max_states]
+                nxt_layer = dict(top)
+            layer = nxt_layer
+
+        # Check if any reordered endpoint strictly dominates end_node.
+        end_s = end_node.state
+        best_win_cand: Node | None = None
+        for cand_n in layer.values():
+            cs = cand_n.state
+            if cs.done != end_s.done:
+                continue
+            if int(cs.hp) <= int(end_s.hp):
+                continue
+            if int(cs.attack) < int(end_s.attack) or int(cs.defense) < int(end_s.defense):
+                continue
+            if int(cs.ward) < int(end_s.ward) or int(cs.rank) < int(end_s.rank):
+                continue
+            if int(cs.gold) < int(end_s.gold) or int(cs.xp) < int(end_s.xp):
+                continue
+            if int(getattr(cs, "bombs", 0)) < int(getattr(end_s, "bombs", 0)):
+                continue
+            if any(int(a) < int(b) for a, b in zip(cs.keys, end_s.keys)):
+                continue
+            if any(int(a) < int(b) for a, b in zip(getattr(cs, "tools", ()) or (), getattr(end_s, "tools", ()) or ())):
+                continue
+            if hi == len(chain) - 1 and cs.at != end_s.at:
+                continue
+            if best_win_cand is None or int(cs.hp) > int(best_win_cand.state.hp):
+                best_win_cand = cand_n
+
+        if best_win_cand is None:
+            continue
+
+        # Replay the suffix chain[hi+1:] onto best_win_cand.
+        stitched = best_win_cand
+        ok_suffix = True
+        for k in range(hi + 1, len(chain)):
+            ev = chain[k].event
+            if not isinstance(ev, int):
+                ok_suffix = False
+                break
+            avail = {idx: orig for idx, orig in tower.available(stitched.state.done, stitched.state.at)}
+            if ev not in avail:
+                ok_suffix = False
+                break
+            ns = tower.resolve(stitched.state, ev, avail[ev])
+            if ns is None or int(ns.hp) <= 0:
+                ok_suffix = False
+                break
+            stitched = Node(ns, parent=stitched, event=ev)
+
+        if not ok_suffix or int(stitched.state.hp) <= int(best.state.hp):
+            continue
+        if not _has_unbroken_chain(stitched, tower.initial):
+            continue
+        try:
+            relay_node_to_records(tower, stitched, require_complete=require_complete)
+        except Exception:
+            continue
+        best = stitched
+        chain = _extract_chain(best)
+
+    return best
+
+
+def polish_relay_boundaries(
+    tower: StaticTowerIR,
+    node: Node,
+    *,
+    analysis: TowerAnalysis | None = None,
+    seconds: float = 8.0,
+    width: int = 200,
+    require_complete: bool = True,
+) -> Node:
+    """Polish a stitched multi-stage relay ``Node`` across stage seams via local reordering + LNS.
+
+    Combines exact dominance-pruned floor-seam window DP (``_seam_window_dp_polish``)
+    with read-only ``mota.lns_polish.windowed_exact_polish`` and accepts a candidate
+    strictly when:
+    1) ``cand.state.hp > best.state.hp``,
+    2) ``cand`` preserves an unbroken ``.parent`` chain back to ``tower.initial``, and
+    3) ``relay_node_to_records(tower, cand, require_complete=require_complete)`` passes
+       full economy + walk verification without errors.
+    """
+    if node is None or seconds <= 0.0:
+        return node
+    t0 = perf_counter()
+    total_budget = max(0.2, float(seconds))
+    deadline = t0 + total_budget
+    best = _seam_window_dp_polish(
+        tower,
+        node,
+        deadline=t0 + total_budget * 0.45,
+        require_complete=require_complete,
+    )
+
+    if perf_counter() >= deadline - 0.05:
+        return best
+
+    if require_complete:
+        view = tower
+        view_analysis = analysis if analysis is not None else TowerAnalysis(tower)
+    else:
+        view = copy.copy(tower)
+        view.exit_at = best.state.at
+        view.required = 0
+        view_analysis = TowerAnalysis(view)
+
+    try:
+        cand = windowed_exact_polish(
+            view,
+            view_analysis,
+            best,
+            deadline=deadline,
+            width=max(32, int(width)),
+            enable_macros=False,
+        )
+    except Exception:
+        return best
+
+    if cand is None or cand is best:
+        return best
+    if int(cand.state.hp) <= int(best.state.hp):
+        return best
+    if not _has_unbroken_chain(cand, tower.initial):
+        return best
+    try:
+        relay_node_to_records(tower, cand, require_complete=require_complete)
+    except Exception:
+        return best
+    return cand
