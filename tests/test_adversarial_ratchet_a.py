@@ -988,6 +988,169 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, 300, f"recs={recs}")
         self.assertGreater(low, 0)
 
+    def test_wave1_adj4_bomb_preserves_dead_wall_stand_cell(self):
+        """Wave 1 Critic Fix ratchet (Axis 2 advisory): when ADJ_4 BombSpec or
+        ADJ_4 BreakSpec exists, FACING_1 break dedup must NOT prune a wall cell
+        that opens 0 new events/contacts directly, because standing on it lets
+        an ADJ_4 tool hit multiple adjacent targets simultaneously."""
+        from mota.h5_spatial_tools import BombSpec, BreakSpec
+        from mota.static_solver import _expand_node_s2, solve_tower
+
+        # Hero starts at (0,1); Pickaxe(FACING_1) at (-1,0), Bomb(ADJ_4) at (-1,2).
+        # Outer corridors reach (1,-1) (adjacent to GuardA at (1,0)) and (1,3) (adjacent to GuardB at (1,2)),
+        # so GuardA and GuardB are ALREADY in raw_contacts before breaking StandWall at (1,1).
+        # Breaking StandWall at (1,1) opens 0 new visible/contact events, yet standing on (1,1)
+        # lets 1 ADJ_4 bomb eliminate BOTH GuardA and GuardB to grab Key at (2,0) and Exit at (3,2).
+        cells = {
+            (1, 0, 1),
+            (1, -1, 1), (1, -1, 0), (1, -1, -1), (1, 0, -1), (1, 1, -1),
+            (1, -1, 2), (1, -1, 3), (1, 0, 3), (1, 1, 3),
+            (1, 1, 0), (1, 1, 1), (1, 1, 2),
+            (1, 2, 0), (1, 2, 2), (1, 3, 2),
+        }
+        bspec_f1 = BreakSpec(item_id="pickaxe", name="破墙镐", scope="FACING_1", target_filter="canBreak")
+        bomb_adj4 = BombSpec(item_id="bomb", name="四向炸弹", scope="ADJ_4", pred="not_not_bomb")
+        events = [
+            EventIR(1, (1, -1, 0), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, -1, 2), "bomb", 1, "Adj4Bomb"),
+            EventIR(3, (1, 1, 1), "breakable", "canBreak", "StandWall"),
+            EventIR(4, (1, 1, 0), "monster", (500, 200, 0, 0, 0, False, 1), "GuardA"),
+            EventIR(5, (1, 1, 2), "monster", (500, 200, 0, 0, 0, False, 1), "GuardB"),
+            EventIR(6, (1, 2, 0), "key", 0, "YellowKey"),
+            EventIR(7, (1, 2, 2), "door", 0, "YellowDoor"),
+            EventIR(8, (1, 3, 2), "goal", 1, "Exit"),
+        ]
+        init = IRState((1, 0, 1), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0,))
+        tower = StaticTowerIR(
+            "ratchet_wave1_adj4_bomb_stand_wall",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 2),
+            (1, 3, 2),
+            objective="reach_goal",
+            bombable_events=(3, 4),
+            bomb_spec=bomb_adj4,
+            spatial_tool_defs=(bspec_f1,),
+        )
+        an = TowerAnalysis(tower)
+        n1 = _step_resolve(tower, _step_resolve(tower, Node(tower.initial), 0), 1)
+        vis1, rc1, blk1 = an.init_reach(n1.state.done, n1.state.at)
+        kids = list(_expand_node_s2(tower, an, n1, vis1, rc1, blk1, 0, 0))
+        break_kids = [k[0].event for k in kids if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertTrue(
+            any(ev[3] == 2 for ev in break_kids),
+            f"StandWall (idx=2) must NOT be pruned when ADJ_4 BombSpec is active; got {break_kids}",
+        )
+
+        # Contrast control: on the exact same map with FACING_1 BombSpec, StandWall opens 0
+        # new visible/contact events and IS pruned by can_dedup_break.
+        bomb_f1 = BombSpec(item_id="bomb", name="单向炸弹", scope="FACING_1", pred="not_not_bomb")
+        tower_f1 = StaticTowerIR(
+            "ratchet_wave1_f1_bomb_prunes_dead_wall",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 2),
+            (1, 3, 2),
+            objective="reach_goal",
+            bombable_events=(3, 4),
+            bomb_spec=bomb_f1,
+            spatial_tool_defs=(bspec_f1,),
+        )
+        an_f1 = TowerAnalysis(tower_f1)
+        nf1 = _step_resolve(tower_f1, _step_resolve(tower_f1, Node(tower_f1.initial), 0), 1)
+        vf1, rcf1, blkf1 = an_f1.init_reach(nf1.state.done, nf1.state.at)
+        kids_f1 = list(_expand_node_s2(tower_f1, an_f1, nf1, vf1, rcf1, blkf1, 0, 0))
+        break_kids_f1 = [k[0].event for k in kids_f1 if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertFalse(
+            any(ev[3] == 2 for ev in break_kids_f1),
+            f"Control check: StandWall (idx=2) should be pruned when only FACING_1 tools exist; got {break_kids_f1}",
+        )
+
+        # Also verify ADJ_4 BreakSpec disables FACING_1 dead-wall pruning
+        bspec_adj4 = BreakSpec(item_id="quake", name="四向震墙", scope="ADJ_4", target_filter="canBreak")
+        events_br = [
+            EventIR(1, (1, -1, 0), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, -1, 2), "tool", (1, 1), "QuakeHammer"),
+            EventIR(3, (1, 1, 1), "breakable", "canBreak", "StandWall"),
+            EventIR(4, (1, 1, 0), "breakable", "canBreak", "WallA"),
+            EventIR(5, (1, 1, 2), "breakable", "canBreak", "WallB"),
+            EventIR(6, (1, 2, 0), "key", 0, "YellowKey"),
+            EventIR(7, (1, 2, 2), "door", 0, "YellowDoor"),
+            EventIR(8, (1, 3, 2), "goal", 1, "Exit"),
+        ]
+        init_br = IRState((1, 0, 1), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0, 0))
+        tower_br = StaticTowerIR(
+            "ratchet_wave1_adj4_break_stand_wall",
+            cells,
+            {},
+            events_br,
+            init_br,
+            (1, 3, 2),
+            (1, 3, 2),
+            objective="reach_goal",
+            spatial_tool_defs=(bspec_f1, bspec_adj4),
+        )
+        an_br = TowerAnalysis(tower_br)
+        nb1 = _step_resolve(tower_br, _step_resolve(tower_br, Node(tower_br.initial), 0), 1)
+        vb1, rcb1, blkb1 = an_br.init_reach(nb1.state.done, nb1.state.at)
+        kids_br = list(_expand_node_s2(tower_br, an_br, nb1, vb1, rcb1, blkb1, 0, 0))
+        break_kids_br = [k[0].event for k in kids_br if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertTrue(
+            any(ev[1] == 0 and ev[3] == 2 for ev in break_kids_br),
+            f"StandWall (idx=2) must NOT be pruned when ADJ_4 BreakSpec is active; got {break_kids_br}",
+        )
+
+    def test_wave1_bomb_only_key_scarce_s2_portfolio_no_regression(self):
+        """Wave 1 Critic Fix ratchet (Axis 5): bomb-only key-scarce S2 towers
+        without spatial tools must retain fast DynamicHeuristic convergence and
+        key-scarcity macro stratification."""
+        from mota.h5_spatial_tools import BombSpec
+        from mota.static_solver import solve_tower
+
+        # 1 YellowKey total, 2 YellowDoors: DecoyDoor -> +50 HP, RealDoor -> Bomb + Boss -> Exit.
+        cells = {
+            (1, 0, 0), (1, 1, 0),
+            (1, 0, -1), (1, 0, -2),
+            (1, 0, 1), (1, 0, 2), (1, 0, 3), (1, 0, 4),
+        }
+        bspec = BombSpec(item_id="bomb", name="炸弹", scope="FACING_1", pred="not_not_bomb")
+        events = [
+            EventIR(1, (1, 1, 0), "key", 0, "OnlyYellowKey"),
+            EventIR(2, (1, 0, -1), "door", 0, "DecoyDoor"),
+            EventIR(3, (1, 0, -2), "hp", 50, "DecoyPot"),
+            EventIR(4, (1, 0, 1), "door", 0, "RealDoor"),
+            EventIR(5, (1, 0, 2), "bomb", 1, "Bomb"),
+            EventIR(6, (1, 0, 3), "monster", (500, 120, 0, 0, 0, False, 1), "Guard"),
+            EventIR(7, (1, 0, 4), "goal", 1, "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_wave1_bomb_only_key_scarce",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 4),
+            (1, 0, 4),
+            objective="reach_goal",
+            bombable_events=(5,),
+            bomb_spec=bspec,
+        )
+        an = TowerAnalysis(tower)
+        self.assertTrue(an.uses_s2_spatial)
+        self.assertTrue(tower.uses_bomb_state)
+        self.assertFalse(tower.uses_spatial_tools)
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 100)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
         for rel in ("mota/lns_polish.py", "mota/s2_accel.py", "mota/macro_skeleton.py"):

@@ -6312,9 +6312,14 @@ def _expand_node_s2(
             sp_scope = getattr(sp_spec, "scope", None)
             if sp_scope == "FACING_1":
                 f_mask = tower.breakable_by_filter.get(sp_spec.target_filter, 0) & ~s.done
-                has_pos_tools = any(
-                    hasattr(sp2, "mode") or hasattr(sp2, "distance")
-                    for sp2 in tower.spatial_tool_by_slot.values()
+                has_pos_tools = (
+                    getattr(getattr(tower, "bomb_spec", None), "scope", None) == "ADJ_4"
+                    or any(
+                        hasattr(sp2, "mode")
+                        or hasattr(sp2, "distance")
+                        or getattr(sp2, "scope", None) == "ADJ_4"
+                        for sp2 in tower.spatial_tool_by_slot.values()
+                    )
                 )
                 can_dedup_break = (not has_hazards) and (not has_pos_tools) and (not step_into_mask)
                 seen_break_sigs = set() if can_dedup_break else None
@@ -8689,6 +8694,9 @@ def bucketed_beam_search(
                 b_cnt = min(getattr(st, "bombs", 0), 2) if has_bombs else 0
                 t_cnt = min(sum(getattr(st, "tools", ())), 2) if has_sp_tools else 0
                 sc_avail = ((rc | st.done) & sc_m).bit_count() if sc_m else 0
+                if not has_sp_tools and unbuyable_scarce:
+                    ksum = min(max(sum(min(st.keys[c], 4) for c in unbuyable_scarce), 0), 7)
+                    return (b_cnt, sc_avail, ksum)
                 return (b_cnt, t_cnt, sc_avail)
 
             sig_fn = _s2_spatial_sig
@@ -10363,9 +10371,10 @@ def solve_tower(
             getattr(tower, "uses_bomb_state", False) or getattr(tower, "uses_spatial_tools", False)
         ):
             regimes = (
-                ("free_smooth_stat", 0.50, 1.0, 0.40, 1.00, 1.00),
-                ("free_smooth_stat", 0.45, 1.0, 0.32, 1.65, 1.00),
-                ("free_smooth_stat", 0.45, 1.0, 0.28, 1.00, 1.65),
+                ("free_conv_k0.2", 0.2, 1.0, 0.22, 0.88, 1.0),
+                ("free_smooth_stat", 0.50, 1.0, 0.30, 1.00, 1.00),
+                ("free_smooth_stat", 0.45, 1.0, 0.26, 1.65, 1.00),
+                ("free_smooth_stat", 0.45, 1.0, 0.22, 1.00, 1.65),
             )
         elif key_scarce:
             regimes = (
