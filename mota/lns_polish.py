@@ -266,7 +266,17 @@ def _build_window_pairs(chain, tower, analysis, win_size: int, stride: int):
             or (isinstance(chain[k].event, int) and tower.events[chain[k].event].kind == "door")
             or (
                 isinstance(chain[k].event, tuple)
-                and chain[k].event[0] in ("bomb", "bomb_adj4", "break", "fly", "battle_choice", "use_wand", "use_tool")
+                and chain[k].event[0] in (
+                    "bomb",
+                    "bomb_adj4",
+                    "break",
+                    "fly",
+                    "jump",
+                    "open_floor_doors",
+                    "battle_choice",
+                    "use_wand",
+                    "use_tool",
+                )
             )
         )
     ]
@@ -441,7 +451,15 @@ def battle_choice_polish(tower, analysis, route_node, deadline: float):
         ev = chain[k].event
         if isinstance(ev, tuple) and ev[0] == "use_wand":
             continue
-        if isinstance(ev, tuple) and ev[0] in ("use_tool", "shop", "bomb_adj4", "break", "fly"):
+        if isinstance(ev, tuple) and ev[0] in (
+            "use_tool",
+            "shop",
+            "bomb_adj4",
+            "break",
+            "fly",
+            "jump",
+            "open_floor_doors",
+        ):
             return route_node
         prev = chain[k - 1].state
         contacts, _, dist = _reach_costs(tower, prev.done, prev.at)

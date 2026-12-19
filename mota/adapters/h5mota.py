@@ -6,6 +6,19 @@ from collections import Counter
 from hashlib import sha256
 from pathlib import Path
 
+from ..h5_script_events import (
+    compile_after_battle_script,
+    compile_auto_event_page,
+    compile_common_event_shop,
+    compile_one_way_secret_wall_tile,
+    compile_script_event,
+    compile_start_first_arrive,
+    compile_system_event_common,
+    is_benign_constant_item,
+    is_ranking_win_after_battle,
+    is_valid_fly_can_use,
+    parse_plugin_system_events,
+)
 from ..h5_spatial_tools import (
     BombSpec,
     BreakSpec,
@@ -1237,7 +1250,7 @@ def _enemy(
     return base
 
 
-def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False):
+def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False, ui_flags_out=None):
     effect = item.get("itemEffect")
     if effect is None:
         stat = _ITEMS.get(item_id)
@@ -1292,6 +1305,14 @@ def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False)
             m_lv = re.fullmatch(r"core\.status\.hero\.lv\s*\+=\s*(\d+)", part)
             if m_lv and not enable_level_up:
                 saw_lv = True
+                continue
+            m_flag = re.fullmatch(
+                r"core\.setFlag\s*\(\s*(['\"])([\w$\u4e00-\u9fff]+)\1\s*,\s*(?:(['\"]).*?\3|-?\d+|true|false|null)\s*\)",
+                part,
+            )
+            if m_flag:
+                if ui_flags_out is not None:
+                    ui_flags_out.add(m_flag.group(2))
                 continue
             _reject("unsupported_item", where, "custom itemEffect")
         if effects:
@@ -1369,8 +1390,13 @@ class _Project:
         self.cross_positions = []
         self.invincible_enemies = set()
         self.event_prereqs = {}
+        self.deferred_spawn_events = set()
         self.cell_prereqs = {}
         self.disabled_cells = set()
+        self.walkable_ground_cells = set()
+        self.disabled_uncompiled_events = set()
+        self.pending_flag_guarded_noops = {}
+        self.pending_orphan_after_battles = {}
         self.remote_hide_targets = {}
         self.remote_show_targets = {}
         self.item_positions = {}
@@ -1447,10 +1473,49 @@ class _Project:
         self.functions_sha256 = None
         self.special22_field = "damage"
         self.equip_names = ()
+        self.start_choices = []
+        self.initial_hidden_cells = set()
+        self.ui_flag_patterns = set()
+        self.temp_cell_locks = {}
+        self.cross_target_ids = set()
+        self.fake_wall_shop_cells = set()
+        self.fake_wall_item_cells = set()
+        self.pct_stat_choices = {}
+        self.pending_arena_triggers = []
+        self.pending_clear_gates = []
+        self.pending_after_battle_scripts = []
+        self.pending_script_open_doors = []
+        self.moved_away_enemies = set()
+        self.floor_ratios = {}
+        self.max_floor_id = None
+        self.max_floor_num = None
+        self.common_shop_counter_ids = {}
+        self.next_custom_shop_id = 1
+        self.init_flag_values = {}
+        self.tile_touch_events_by_id = {}
+        self.pending_flag_gated_portals = []
+        self.flag_unlock_setters = {}
+        self.pending_flag_unlocks = []
+        self.pending_battle_gauntlets = []
+        self.pending_cond_enemy_spawns = []
+        self.pending_door_trap_prereqs = []
+        self.pending_enemy_stat_scales = []
+        self.conditional_enemy_mutations = {}
+        self.event_forbid_prereqs = {}
+        self.trade_tool_deltas = {}
+        self.first_arrive_show_cells = set()
+        self.pending_cutscene_enemy_blockers = {}
 
-    def scan(self, *, keep_post_win=False):
+    def scan(self, *, keep_post_win=False, max_floor_id=None):
         self.keep_post_win = bool(keep_post_win)
+        self.max_floor_id = max_floor_id
         self.plugins = self.read("plugins")
+        plugins_js_path = self.directory / "plugins.js"
+        self.plugin_system_events = (
+            parse_plugin_system_events(plugins_js_path.read_text(encoding="utf-8", errors="ignore"))
+            if plugins_js_path.is_file()
+            else {}
+        )
         func_path = self.directory / "functions.js"
         if func_path.is_file():
             try:
@@ -1464,6 +1529,12 @@ class _Project:
             )
             if s22_match and re.search(r"\benemy\s*\.\s*fixedDamage\b", s22_match.group(1)):
                 self.special22_field = "fixedDamage"
+            cr_match = re.search(
+                r"core\.hasItem\(\s*['\"]cross['\"]\s*\)\s*&&\s*\[([^\]]+)\]\.indexOf\(\s*enemy\.id\s*\)",
+                func_src,
+            )
+            if cr_match:
+                self.cross_target_ids = set(re.findall(r"['\"]([\w$]+)['\"]", cr_match.group(1)))
             self.read("functions")
         data = self.read("data")
         main = _object(data.get("main", {}), "data.js main")
@@ -1556,7 +1627,13 @@ class _Project:
         # `hero.flags.__shops__[id].visited` or unlocked by touching an `openShop` event).
         self.previsited_shops = set(self.explicit_visited_shops)
         self.scanned_floors = []
+        if self.max_floor_id is not None:
+            if self.max_floor_id not in self.floor_numbers:
+                _reject("parse_error", "max_floor_id", f"unknown floor {self.max_floor_id!r}")
+            self.max_floor_num = self.floor_numbers[self.max_floor_id]
         for floor_id, floor in self.floors.items():
+            if self.max_floor_num is not None and self.floor_numbers[floor_id] > self.max_floor_num:
+                continue
             if not keep_post_win and self.goals and self.post_win_portals:
                 if floor_id not in self._pre_win_reachable_floors():
                     continue
@@ -1570,6 +1647,7 @@ class _Project:
             for fid in self.scanned_floors
             if self.floors[fid].get("canUseQuickShop") is False
         )
+        self._finalize_script_events()
         self._finalize_remote_effects()
         self._finalize_sentry_gates()
         self._resolve_portals()
@@ -1583,13 +1661,16 @@ class _Project:
         self._validate_equip_monotonicity()
         if self.ui_flags_set & self.flags_read:
             _reject("dynamic_event", "firstArrive", "UI flag referenced by gameplay condition")
+        for pat in self.ui_flag_patterns:
+            if any(pat in rf for rf in self.flags_read):
+                _reject("dynamic_event", "script", f"telemetry flag pattern {pat!r} referenced by gameplay condition")
         if self.has_fly and (
             self.flags.get("flyRecordPosition")
             or any(
                 self.floors[fid].get("flyPoint") and self.floors[fid].get("canFlyTo") is not False
                 for fid in self.scanned_floors
             )
-            or not self._check_fly_portal_symmetry()
+            or (self.max_floor_num is None and not self._check_fly_portal_symmetry())
         ):
             _reject("unsupported_item", "fly", "fly tool is not reachability-equivalent to symmetric stairs")
         self.report["has_ending"] = bool(self.goals)
@@ -1927,6 +2008,8 @@ class _Project:
                     _, s_idx, s_qty = sp_res
                     self.init_spatial_tools[s_idx] = self.init_spatial_tools.get(s_idx, 0) + s_qty * inv_count
                 continue
+            if is_benign_constant_item(self.items.get(inv_name), self.common):
+                continue
             _reject("unsupported_item", "data.js hero.items", inv_name)
         if inventory.get("fly", 0) > 0:
             self._validate_fly_item("data.js hero.items")
@@ -2022,24 +2105,48 @@ class _Project:
 
     def _scan_first_arrive(self, floor_id, raw, where):
         if floor_id != self.first.get("floorId"):
+            if raw:
+                actions = _actions(raw, where, self.common)
+                all_ui = True
+                show_locs = []
+                for act in actions:
+                    kind = act.get("type")
+                    name = act.get("name")
+                    op = "+=" if kind == "addValue" else act.get("operator")
+                    if kind in ("setValue", "addValue") and isinstance(name, str) and name.startswith("flag:") and op in (None, "="):
+                        if str(act.get("value")).strip().lower() in ("true", "false", "0", "1"):
+                            self.ui_flags_set.add(name[5:])
+                            continue
+                    if kind == "show" and act.get("loc"):
+                        fid = act.get("floorId") or floor_id
+                        if fid in self.floor_numbers:
+                            fnum = self.floor_numbers[fid]
+                            locs = act["loc"]
+                            if isinstance(locs, list) and locs and isinstance(locs[0], int):
+                                locs = [locs]
+                            if isinstance(locs, list) and all(isinstance(p, list) and len(p) == 2 for p in locs):
+                                for p in locs:
+                                    show_locs.append((fnum, int(p[0]), int(p[1])))
+                                continue
+                    all_ui = False
+                    break
+                if all_ui:
+                    self.first_arrive_show_cells.update(show_locs)
+                    return
             self._effect(raw, where)
             return
         actions = _actions(raw, where, self.common)
-        for act in actions:
-            kind = act.get("type")
-            name = act.get("name")
-            op = "+=" if kind == "addValue" else act.get("operator")
-            if kind in ("setValue", "addValue") and isinstance(name, str) and name.startswith("flag:") and op in (None, "="):
-                val_str = str(act.get("value")).strip().lower()
-                if val_str in ("true", "false", "0", "1"):
-                    self.ui_flags_set.add(name[5:])
-                    continue
-            if kind not in ("setValue", "addValue") or name not in ("item:book", "item:fly") or op not in (None, "=", "+="):
-                _reject("dynamic_event", where, f"unsupported actions {[a.get('type') for a in actions]!r}")
-            val = _number(act.get("value"), where)
-            if name == "item:fly" and val > 0:
-                self._validate_fly_item(where)
-                self.has_fly = True
+        compiled = compile_start_first_arrive(actions, self.items, self.floor_numbers, where)
+        if compiled is None:
+            _reject("dynamic_event", where, f"unsupported actions {[a.get('type') for a in actions]!r}")
+        self.ui_flags_set.update(compiled["ui_flags"])
+        self.ui_flag_patterns.update(compiled["ui_flag_patterns"])
+        self.init_flag_values.update(compiled.get("init_flag_values", {}))
+        self.start_choices.extend(compiled["start_choices"])
+        self.initial_hidden_cells.update(compiled["initial_hidden"])
+        if compiled["has_fly"]:
+            self._validate_fly_item(where)
+            self.has_fly = True
 
     def _validate_fly_item(self, where):
         item = _object(self.items.get("fly"), f"{where} item fly")
@@ -2052,6 +2159,9 @@ class _Project:
             or not re.fullmatch(r"\s*core\.ui\.drawFly\([^;]*\)\s*;?\s*", use_effect)
         ):
             _reject("unsupported_item", where, "custom useItemEffect on 'fly'")
+        can_use = item.get("canUseItemEffect")
+        if isinstance(can_use, str) and can_use.strip() and not is_valid_fly_can_use(can_use):
+            _reject("unsupported_item", where, "custom canUseItemEffect on 'fly'")
 
     def _validate_book_item(self, where):
         item = _object(self.items.get("book"), f"{where} item book")
@@ -2149,6 +2259,13 @@ class _Project:
                 s_idx, s_qty = ev.value
                 self.events[pos] = EventIR(
                     ev.id, ev.at, "tool", (offset + s_idx, s_qty), ev.name, ev.display_name
+                )
+            elif ev.kind == "trade" and len(ev.value) > 7 and ev.value[7]:
+                mapped_tools = tuple(
+                    (offset + s_idx, s_qty) for s_idx, s_qty in ev.value[7]
+                )
+                self.events[pos] = EventIR(
+                    ev.id, ev.at, "trade", (*ev.value[:7], mapped_tools), ev.name, ev.display_name
                 )
         active_breaks = [s for s in self.spatial_tool_defs if isinstance(s, BreakSpec)]
         if active_breaks:
@@ -2304,6 +2421,37 @@ class _Project:
         raw_use = item.get("useItemEffect")
         if not isinstance(raw_use, str) or not raw_use.strip():
             return None
+        # Check proportional (atk + def) heal tool (e.g. superPotion)
+        m_prop = re.search(
+            r"var\s+(\w+)\s*=\s*Math\.round\(\s*([0-9]+(?:\.[0-9]+)?)\s*\*\s*\(\s*core\.status\.hero\.atk\s*\+\s*core\.status\.hero\.def\s*\)\s*\)\s*\*\s*(\d+)\s*;?\s*"
+            r"core\.status\.hero\.hp\s*\+=\s*\1\s*;?",
+            _code(raw_use),
+        )
+        if m_prop:
+            rest = _code(raw_use)[m_prop.end():].strip()
+            rest_ok = not rest or bool(re.fullmatch(
+                r"core\.insertAction\(\s*\[\s*(?:\{\s*['\"]type['\"]\s*:\s*['\"](?:playSound|tip)['\"][^}]*\}\s*,?\s*)+\]\s*\)\s*;?",
+                rest,
+                flags=re.S,
+            ))
+            if rest_ok:
+                rate = float(m_prop.group(2))
+                den = 10000
+                num = int(round(rate * den))
+                import math as _math
+                g = _math.gcd(num, den)
+                s_num, s_den, s_mul = num // g, den // g, int(m_prop.group(3))
+                t_name = str(item.get("name") or tile_id)
+                spec = (tile_id, t_name, 1, 1, 0, 0, 0, 0, s_num, s_den, s_mul)
+                existing = self.tool_slot_by_id.get(tile_id)
+                if existing is not None:
+                    if self.tool_defs[existing] != spec:
+                        _reject("unsupported_item", where, f"conflicting tool definition for {tile_id!r}")
+                    return existing
+                slot = len(self.tool_defs)
+                self.tool_defs.append(spec)
+                self.tool_slot_by_id[tile_id] = slot
+                return slot
         ui_call_re = re.compile(r"^core\.(?:playSound|drawTip|updateStatusBar)\([^()]*\)$")
         hp_mul_re = re.compile(r"^core\.status\.hero\.hp\s*\*=\s*(\d+)$")
         add_re = re.compile(
@@ -2518,28 +2666,22 @@ class _Project:
             if (ax, ay) not in bounds:
                 _reject("dynamic_event", where, "directional movement, auto, or parallel events")
             for page in active_pages:
-                if not isinstance(page, dict) or page.get("multiExecute"):
-                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-                extra_keys = set(page) - {
-                    "condition", "currentFloor", "priority", "delayExecute", "multiExecute", "data",
-                }
-                if extra_keys:
-                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-                cond = _strip_parens(re.sub(r"\s+", "", str(page.get("condition", ""))))
-                m = re.fullmatch(r"flag:([\w$]+)(?:===|==|>=)(\d+)", cond)
-                if not m or int(m.group(2)) < 1:
-                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-                p_acts = _actions(page.get("data"), f"{where} autoEvent ({ax},{ay})", self.common)
-                if len(p_acts) != 1 or p_acts[0].get("type") != "openDoor":
-                    _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-                gate_pos = self._parse_open_door_action(
-                    p_acts[0], floor_num, f"{where} autoEvent ({ax},{ay})", default_at=(floor_num, ax, ay)
+                compiled_ae = compile_auto_event_page(
+                    page, ax, ay, floor_num, bounds, self.common, f"{where} autoEvent ({ax},{ay})"
                 )
-                if gate_pos is None:
+                if compiled_ae is None:
                     _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-                if page.get("currentFloor") and gate_pos[0] != floor_num:
+                if page.get("currentFloor") and compiled_ae["door_pos"][0] != floor_num:
                     _reject("dynamic_event", where, "directional movement, auto, or parallel events")
-                self.pending_auto_gates.append((m.group(1), int(m.group(2)), gate_pos))
+                if compiled_ae["kind"] == "flag_threshold":
+                    self.pending_auto_gates.append((
+                        compiled_ae["flag"], compiled_ae["threshold"], compiled_ae["door_pos"]
+                    ))
+                elif compiled_ae["kind"] == "enemy_stat_scale":
+                    self.ui_flags_set.update(compiled_ae.get("ui_flags", ()))
+                    self.pending_enemy_stat_scales.append(compiled_ae)
+                else:
+                    self.pending_clear_gates.append(compiled_ae)
 
     def _scan_floor(self, floor_id, floor):
         where = f"floors/{floor_id}.js"
@@ -2599,7 +2741,9 @@ class _Project:
                     _executables(ltile, f"{where} {layer} ({lx},{ly})")
                     ltid = str(ltile.get("id") or "")
                     ltrig = ltile.get("trigger")
-                    if ltile.get("script") or ltrig not in (None, "null") or ltile.get("cannotMove") or ltile.get("cannotMoveIn"):
+                    # In mota-js, bgmap/fgmap are purely visual layers (drawBg/drawFg)
+                    # and never execute tile-level `script`; only `map` layer blocks do.
+                    if ltrig not in (None, "null") or ltile.get("cannotMove") or ltile.get("cannotMoveIn"):
                         _reject("unsupported_tile", f"{where} {layer} ({lx},{ly})", f"active {layer} tile {ltid!r}")
                     if ltile.get("cannotOut") or ltile.get("cannotIn"):
                         self._record_tile_dir_restrictions((floor_num, lx, ly), ltile, f"{where} {layer} ({lx},{ly})")
@@ -2612,6 +2756,7 @@ class _Project:
             raw_ratio = floor.get("item_ratio", 1)
         ratio = _number(raw_ratio, f"{where} ratio", 0)
         floor_num = self.floor_numbers[floor_id]
+        self.floor_ratios[floor_num] = ratio
         self.floor_dims[floor_num] = (width, height)
         self.can_fly_floor[floor_num] = (bool(floor.get("canFlyFrom")), floor.get("canFlyTo") is not False)
         for y, row in enumerate(rows):
@@ -2623,8 +2768,18 @@ class _Project:
         self.report["playable_maps"] += 1
 
     def _scan_cell(self, at, number, entries, ratio, where):
+        if at in self.initial_hidden_cells:
+            self.cells.add(at)
+            return
         tile_key = str(_number(number, where))
-        tile = _object(self.tiles.get(tile_key, {}) if tile_key == "0" else self.tiles.get(tile_key), where)
+        if tile_key == "0":
+            raw_tile = self.tiles.get(tile_key, {})
+        elif tile_key == "17" and tile_key not in self.tiles:
+            # Built-in mota-js engine constant (libs/maps.js initBlock): id 17 = airwall
+            raw_tile = {"cls": "terrains", "id": "airwall", "noPass": True}
+        else:
+            raw_tile = self.tiles.get(tile_key)
+        tile = _object(raw_tile, where)
         tile_id = tile.get("id", "")
         cls = tile.get("cls", "")
         if not isinstance(tile_id, str) or not isinstance(cls, str):
@@ -2637,12 +2792,28 @@ class _Project:
         if has_bad_script or tile.get("cannotMove") or tile.get("cannotMoveIn"):
             _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
         tile_ev_handled = False
+        one_way_secret_wall = False
         if tile.get("event"):
-            if entries["events"] is not None or not self._try_tile_event_pickup(
+            if entries["events"] is None and self._try_tile_event_pickup(
                 at, tile_id, tile, ratio, tile["event"], where
             ):
+                tile_ev_handled = True
+            elif entries["events"] is None:
+                owsw = compile_one_way_secret_wall_tile(tile, self.floor_id_by_num[at[0]], at)
+                if owsw is None:
+                    _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
+                d = owsw["dir"]
+                dx, dy = _DIR_DELTA[d]
+                self._add_event(at, "talk", None, str(tile.get("name") or "单向暗墙"))
+                self.event_dests[at] = (at[0], at[1] + dx, at[2] + dy)
+                for d2, (dx2, dy2) in _DIR_DELTA.items():
+                    if d2 != d:
+                        self.blocked_moves.add(((at[0], at[1] - dx2, at[2] - dy2), at))
+                self.one_way_cells.add(at)
+                one_way_secret_wall = True
+                tile_ev_handled = True
+            else:
                 _reject("dynamic_event", where, f"script or movement restriction on tile {tile_id!r}")
-            tile_ev_handled = True
 
         walkable = tile_key == "0" or (not tile["noPass"] if tile.get("noPass") is not None
                                       else tile.get("canPass", cls == "items"))
@@ -2692,21 +2863,339 @@ class _Project:
             and self._try_passive_self_hide(raw, where)
         )
         npc_handled = False
+        script_shop_handled = False
+        keep_impassable = False
+        boss_spawn_handled = False
+        is_free_fake_wall = (
+            is_door
+            and tile_id in ("fakeWall", "fakeWall2")
+            and raw is not None
+            and not cell_disabled
+            and entries["changeFloor"] is None
+        )
+        if (
+            raw is None
+            and not is_enemy
+            and not is_door
+            and not is_item
+            and not cell_disabled
+            and entries["changeFloor"] is None
+            and trigger in self.plugin_system_events
+        ):
+            benign_ids = {k for k, v in self.items.items() if isinstance(v, dict) and v.get("cls") in ("constants", "tools") and is_benign_constant_item(v, self.common)} | {"book"}
+            sys_ev = compile_system_event_common(
+                self.plugin_system_events[trigger],
+                self.common,
+                self.floor_id_by_num[at[0]],
+                at[1],
+                at[2],
+                benign_ids,
+                where,
+            )
+            if sys_ev is not None:
+                self.ui_flags_set.update(sys_ev["ui_flags"])
+                self.ui_flag_patterns.update(sys_ev["ui_flag_patterns"])
+                if sys_ev.get("choice_idx") is not None:
+                    self.pct_stat_choices[at] = sys_ev["choice_idx"]
+                if sys_ev["kind"] == "talk_hide":
+                    self._add_event(at, "talk", None, str(tile.get("name") or trigger))
+                elif sys_ev["kind"] == "trade":
+                    trade_tools = []
+                    extra_ok = True
+                    for extra_iid, extra_qty in sys_ev.get("extra_items") or ():
+                        sp_res = self._register_spatial_tool(where, extra_iid)
+                        if sp_res is None or sp_res[0] != "spatial":
+                            extra_ok = False
+                            break
+                        self.spatial_tool_items_count += sp_res[2] * extra_qty
+                        trade_tools.append((sp_res[1], sp_res[2] * extra_qty))
+                    if not extra_ok:
+                        sys_ev = None
+                    else:
+                        trade_val = (
+                            "gold",
+                            sys_ev["cost"],
+                            sys_ev["hp"],
+                            sys_ev["atk"],
+                            sys_ev["def"],
+                            sys_ev["ward"],
+                            sys_ev["keys"],
+                        )
+                        if trade_tools:
+                            self.trade_tool_deltas[at] = tuple(trade_tools)
+                        self._add_event(
+                            at,
+                            "trade",
+                            trade_val,
+                            str(tile.get("name") or trigger),
+                        )
+                if sys_ev is not None:
+                    npc_handled = True
+                    trigger = "action"
+        if (
+            is_enemy
+            and raw is not None
+            and not cell_disabled
+            and entries["changeFloor"] is None
+        ):
+            if trigger == "action" and isinstance(raw, list) and not [a for a in raw if not isinstance(a, str)]:
+                self.pending_cutscene_enemy_blockers[at] = where
+                is_enemy = False
+                keep_impassable = True
+                npc_handled = True
+            else:
+                en_scr = compile_script_event(
+                    raw, at, at[0], self.floor_numbers, self.tiles, where, init_flags=self.init_flag_values
+                )
+                if en_scr is not None and en_scr.get("kind") == "flag_gated_portal":
+                    self.pending_flag_gated_portals.append((at, en_scr["flag"], en_scr["portal"], where))
+                    self.ui_flag_patterns.update(en_scr.get("ui_flag_patterns", ()))
+                    tile_ev_handled = True
+        if (
+            is_door
+            and not is_free_fake_wall
+            and raw is not None
+            and not cell_disabled
+            and entries["changeFloor"] is None
+        ):
+            door_scr = compile_script_event(
+                raw, at, at[0], self.floor_numbers, self.tiles, where, init_flags=self.init_flag_values
+            )
+            if door_scr is not None and door_scr.get("kind") == "noop_dialogue":
+                tile_ev_handled = True
+            elif door_scr is not None and door_scr.get("kind") == "conditional_door_trap":
+                self.pending_door_trap_prereqs.append((at, door_scr["guard_enemy"]))
+                tile_ev_handled = True
+                trigger = "openDoor"
         if (
             raw is not None
             and not is_enemy
-            and not is_door
+            and (not is_door or is_free_fake_wall)
             and not is_item
             and not passive_hidden
             and not cell_disabled
             and entries["changeFloor"] is None
         ):
-            npc_handled = self._try_npc_or_plot_event(at, tile_id, tile, ratio, raw, where, walkable=walkable)
-        event = (
-            None
-            if (passive_hidden or npc_handled or tile_ev_handled)
-            else self._effect(raw, where, ("win", "changeFloor", "choices", "openShop"))
-        )
+            ce_shop = compile_common_event_shop(raw, self.common, where, init_flags=self.init_flag_values)
+            if ce_shop is not None:
+                self.ui_flag_patterns.update(ce_shop["ui_flag_patterns"])
+                self.ui_flags_set.update(ce_shop["param_flags"])
+                self.ui_flags_set.update(ce_shop.get("ui_flags", ()))
+                cflag = ce_shop["counter_flag"]
+                if cflag is not None:
+                    if cflag not in self.common_shop_counter_ids:
+                        self.common_shop_counter_ids[cflag] = len(self.common_shop_counter_ids)
+                    cid = self.common_shop_counter_ids[cflag]
+                else:
+                    cid = -1
+                opts = tuple(
+                    ShopOption(
+                        label=o["label"],
+                        cost=o["cost"],
+                        hp=o["hp"],
+                        hp_step=o["hp_step"],
+                        attack=o["attack"],
+                        defense=o["defense"],
+                        ward=o["ward"],
+                        keys=o["keys"],
+                    )
+                    for o in ce_shop["options"]
+                )
+                sid = f"script_shop_{self.next_custom_shop_id}"
+                self.next_custom_shop_id += 1
+                self.shops.append(ShopIR(
+                    id=sid,
+                    at=at,
+                    name=str(tile.get("name") or sid),
+                    currency=ce_shop["currency"],
+                    pricing=ce_shop["pricing"],
+                    counter_id=cid,
+                    options=opts,
+                    remote=False,
+                ))
+                if ce_shop["needs_fake_wall_open"]:
+                    self.fake_wall_shop_cells.add(at)
+                is_door = False
+                walkable = False
+                script_shop_handled = True
+                npc_handled = True
+            else:
+                scr = compile_script_event(
+                    raw, at, at[0], self.floor_numbers, self.tiles, where, init_flags=self.init_flag_values
+                )
+                if scr is not None:
+                    sk = scr["kind"]
+                    if sk == "noop_dialogue":
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "pure_dialogue_hide" and not is_enemy:
+                        self._add_event(at, "talk", None, str(tile.get("name") or "剧情"))
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "fake_wall_item":
+                        self._scan_item(at, scr["item_id"], ratio, where)
+                        self.fake_wall_item_cells.add(at)
+                        is_door = False
+                        walkable = False
+                        npc_handled = True
+                    elif sk == "pct_stat":
+                        an, ad = scr["atk_pct"]
+                        dn, dd = scr["def_pct"]
+                        self._add_event(at, "pct_stat", (an, ad, dn, dd), str(tile.get("name") or "商人祝福"))
+                        self.pct_stat_choices[at] = scr["choice_idx"]
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "stat_reset_warp":
+                        ss = scr["stat_sets"]
+                        self._add_event(
+                            at, "stat_reset",
+                            (ss.get("hp"), ss.get("atk"), ss.get("def"), ss.get("mdef")),
+                            str(tile.get("name") or "魔王剧情"),
+                        )
+                        self.event_dests[at] = scr["dest"]
+                        for hpos in scr.get("hide_cells", ()):
+                            self.remote_hide_targets.setdefault(hpos, []).append((at,))
+                        self.ui_flags_set.update(scr["ui_flags"])
+                        self.ui_flag_patterns.update(scr["ui_flag_patterns"])
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "open_door_talk":
+                        self._add_event(at, "talk", None, str(tile.get("name") or "小偷"))
+                        self.pending_script_open_doors.append(
+                            (at, scr["open_doors"], scr["show_cells"], scr.get("require_clear_tile"), where)
+                        )
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "arena_trigger":
+                        self._add_event(at, "talk", None, str(tile.get("name") or "机关触发"))
+                        self.pending_arena_triggers.append((at, scr))
+                        self.moved_away_enemies.update(scr["moved_from"])
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "flag_guarded_noop":
+                        self.pending_flag_guarded_noops[at] = (scr["flag"], where)
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "wall_touch":
+                        self._add_event(at, "talk", None, str(tile.get("name") or tile_id))
+                        self.tile_touch_events_by_id.setdefault((at[0], tile_id), []).append(at)
+                        keep_impassable = True
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "flag_gated_portal":
+                        self.pending_flag_gated_portals.append((at, scr["flag"], scr["portal"], where))
+                        self.ui_flag_patterns.update(scr.get("ui_flag_patterns", ()))
+                        keep_impassable = True
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "flag_unlock_event":
+                        self._add_event(at, "talk", None, str(tile.get("name") or "机关"))
+                        self.flag_unlock_setters[scr["flag"]] = at
+                        self.pending_flag_unlocks.append((at, scr))
+                        keep_impassable = True
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "scripted_battle":
+                        beid = scr["enemy_id"]
+                        base_en = _object(self.enemies.get(beid), f"{where} enemy {beid}")
+                        ov_en = dict(base_en)
+                        ov_en.update(scr["overrides"])
+                        legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+                        legacy_v26 = self.is_legacy_v26
+                        self.enemy_id_at[at] = beid
+                        self.enemy_overrides_at[at] = (ov_en, f"{where} scripted {beid}")
+                        self._add_event(
+                            at, "monster",
+                            _enemy(
+                                ov_en, f"{where} scripted {beid}", self.flags, self.values,
+                                legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                                allow_add_point=bool(self.unit_point_choices),
+                                special22_field=self.special22_field,
+                            ),
+                            ov_en.get("name") or beid,
+                        )
+                        for hpos in scr.get("hide_cells", ()):
+                            self.remote_hide_targets.setdefault(hpos, []).append((at,))
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "battle_gauntlet":
+                        self.pending_battle_gauntlets.append((at, scr, where))
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "conditional_spawn_enemy":
+                        self.pending_cond_enemy_spawns.append((at, scr, where))
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "cutscene_hide":
+                        self._add_event(at, "talk", None, str(tile.get("name") or "剧情"))
+                        for hpos in scr.get("hide_cells", ()):
+                            self.remote_hide_targets.setdefault(hpos, []).append((at,))
+                        is_door = False
+                        npc_handled = True
+                    elif sk == "boss_spawn_talk":
+                        beid = scr["enemy_id"]
+                        base_en = _object(self.enemies.get(beid), f"{where} enemy {beid}")
+                        ov_en = dict(base_en)
+                        ov_en.update(scr["overrides"])
+                        legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+                        legacy_v26 = self.is_legacy_v26
+                        self.enemy_id_at[at] = beid
+                        self.enemy_overrides_at[at] = (ov_en, f"{where} boss {beid}")
+                        self.ui_flags_set.update(scr.get("set_flags", {}).keys())
+                        self._add_event(
+                            at, "monster",
+                            _enemy(
+                                ov_en, f"{where} boss {beid}", self.flags, self.values,
+                                legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                                allow_add_point=bool(self.unit_point_choices),
+                                special22_field=self.special22_field,
+                            ),
+                            ov_en.get("name") or beid,
+                        )
+                        if entries["afterBattle"] is not None:
+                            ab_acts = _actions(entries["afterBattle"], f"{where} boss {beid}", self.common)
+                            if not ov_en.get("afterBattle") and is_ranking_win_after_battle(ab_acts, init_flags=self.init_flag_values):
+                                self.goals.add(at)
+                            else:
+                                ab_ending = self._effect_combined(
+                                    entries["afterBattle"], ov_en.get("afterBattle"), f"{where} boss {beid}", at=at
+                                )
+                                if ab_ending:
+                                    self.goals.add(at)
+                        boss_spawn_handled = True
+                        is_door = False
+                        npc_handled = True
+            if not npc_handled and not is_door:
+                npc_handled = self._try_npc_or_plot_event(at, tile_id, tile, ratio, raw, where, walkable=walkable)
+        if cell_disabled and raw and not (passive_hidden or npc_handled or tile_ev_handled):
+            dis_scr = compile_script_event(
+                raw, at, at[0], self.floor_numbers, self.tiles, where, init_flags=self.init_flag_values
+            )
+            if dis_scr is not None and dis_scr.get("kind") == "open_door_talk" and not is_enemy:
+                self._add_event(at, "talk", None, str(tile.get("name") or "小偷"))
+                self.pending_script_open_doors.append(
+                    (at, dis_scr["open_doors"], dis_scr["show_cells"], dis_scr.get("require_clear_tile"), where)
+                )
+                is_door = False
+                npc_handled = True
+                event = None
+            elif dis_scr is not None and dis_scr.get("kind") == "pure_dialogue_hide" and not is_enemy:
+                self._add_event(at, "talk", None, str(tile.get("name") or "剧情"))
+                is_door = False
+                npc_handled = True
+                event = None
+            else:
+                try:
+                    event = self._effect(raw, where, ("win", "changeFloor", "openShop"))
+                except UnsupportedTowerError:
+                    self.disabled_uncompiled_events.add(at)
+                    event = None
+        else:
+            event = (
+                None
+                if (passive_hidden or npc_handled or tile_ev_handled)
+                else self._effect(raw, where, ("win", "changeFloor", "choices", "openShop"))
+            )
 
         if is_enemy:
             if walkable or event or trigger not in (None, "battle"):
@@ -2845,6 +3334,39 @@ class _Project:
                     self.breakable_tiles["canBreak"].add(at)
 
         for key, applies in (("afterBattle", is_enemy), ("afterOpenDoor", is_door), ("afterGetItem", is_item)):
+            if key == "afterOpenDoor" and applies and entries[key] and at in self.free_doors:
+                aod_acts = _actions(entries[key], f"{where} afterOpenDoor", self.common)
+                if len(aod_acts) == 1 and aod_acts[0].get("type") == "setBlock":
+                    bnum = aod_acts[0].get("number")
+                    blocs = aod_acts[0].get("loc")
+                    if blocs is None or blocs == [[at[1], at[2]]] or blocs == [at[1], at[2]]:
+                        btile_id = str(bnum)
+                        if btile_id in self.tiles:
+                            btile_id = str(self.tiles[btile_id].get("id") or btile_id)
+                        self.free_doors.discard(at)
+                        self._scan_item(at, btile_id, ratio, where)
+                        self.fake_wall_item_cells.add(at)
+                        continue
+            if key == "afterGetItem" and applies and entries[key]:
+                agi_acts = _actions(entries[key], f"{where} afterGetItem", self.common)
+                if all(
+                    a.get("type") in ("setValue", "addValue")
+                    and isinstance(a.get("name"), str)
+                    and a["name"].startswith("flag:")
+                    and (a.get("operator") in (None, "=") if a.get("type") == "setValue" else False)
+                    and str(a.get("value")).strip().lower() in ("true", "false", "0", "1")
+                    for a in agi_acts
+                ):
+                    for a in agi_acts:
+                        self.ui_flags_set.add(a["name"][5:])
+                    continue
+            if key == "afterBattle" and not applies and entries[key]:
+                if boss_spawn_handled:
+                    continue
+                if not _actions(entries[key], f"{where} afterBattle", self.common):
+                    continue
+                self.pending_orphan_after_battles[at] = where
+                continue
             if key != "afterBattle" or not applies:
                 self._effect(entries[key], f"{where} {key}")
 
@@ -2853,13 +3375,15 @@ class _Project:
             or trigger == "changeFloor"
             or (event is not None and event.get("type") == "changeFloor")
         )
-        if walkable or is_enemy or is_door or is_item or passive_hidden or is_stair_portal or tile_ev_handled:
+        if walkable or is_enemy or is_door or is_item or passive_hidden or is_stair_portal or (tile_ev_handled and not one_way_secret_wall) or (npc_handled and not script_shop_handled and not keep_impassable):
             self.cells.add(at)
         if tile_key != "0" and not (is_enemy or is_door or is_item or passive_hidden):
             self.snipe_static_blocks.add(at)
             if tile_id == "airwall":
                 self.airwall_cells.add(at)
             self.fly_blocked_cells.add(at)
+        if walkable and tile_key == "0":
+            self.walkable_ground_cells.add(at)
         if cell_disabled:
             self.disabled_cells.add(at)
         if passive_hidden:
@@ -3109,7 +3633,383 @@ class _Project:
                 if not has_win:
                     self.after_battle_side_effects.add(at)
                 return has_win
+        if at is not None:
+            if is_ranking_win_after_battle(actions, init_flags=self.init_flag_values):
+                return True
+            ab_scr = compile_after_battle_script(
+                actions, at[0], self.floor_numbers, where, init_flags=self.init_flag_values
+            )
+            if ab_scr is not None:
+                self.pending_after_battle_scripts.append((at, ab_scr, where))
+                self.after_battle_side_effects.add(at)
+                return False
         _reject("dynamic_event", where, f"unsupported afterBattle actions {[act.get('type') for act in actions]!r}")
+
+    def _finalize_script_events(self):
+        # 0. Apply floor firstArrive show cells (unhiding initially disabled tiles on arrival)
+        for spos in self.first_arrive_show_cells:
+            self.disabled_cells.discard(spos)
+
+        # 0b. Process battle gauntlets (e.g. MT40 (6,7)) before removing moved_away_enemies
+        gated_portal_positions = {p[0] for p in self.pending_flag_gated_portals}
+        for gpos, scr, gwhere in self.pending_battle_gauntlets:
+            legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+            legacy_v26 = self.is_legacy_v26
+            enemy_tuples = []
+            for epos in scr["enemy_coords"]:
+                ev = self.events.get(epos)
+                if ev is None or ev.kind != "monster" or epos not in self.enemy_id_at:
+                    _reject("dynamic_event", gwhere, f"gauntlet enemy missing at {epos}")
+                eid = self.enemy_id_at[epos]
+                if eid in scr["special_override"]:
+                    base_en = _object(self.enemies.get(eid), f"{gwhere} gauntlet {eid}")
+                    ov_en = dict(base_en)
+                    ov_en["special"] = scr["special_override"][eid]
+                    etup = _enemy(
+                        ov_en, f"{gwhere} gauntlet {eid}", self.flags, self.values,
+                        legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                        allow_add_point=bool(self.unit_point_choices),
+                        special22_field=self.special22_field,
+                    )
+                else:
+                    etup = ev.value
+                enemy_tuples.append(etup)
+            for epos in scr["enemy_coords"]:
+                self.events.pop(epos, None)
+                self.enemy_id_at.pop(epos, None)
+                self.enemy_overrides_at.pop(epos, None)
+                self.bombable_candidates.discard(epos)
+            self._add_event(gpos, "gauntlet", tuple(enemy_tuples), "连战事件")
+            self.cells.add(gpos)
+            for fk, fv in scr.get("set_flags", {}).items():
+                if fv:
+                    self.flag_unlock_setters[fk] = gpos
+            for spos, bnum in scr["spawn_blocks"].items():
+                btile = self.tiles.get(str(bnum))
+                btid = str(btile.get("id") if isinstance(btile, dict) else bnum)
+                if btid in ("upFloor", "downFloor") and spos in gated_portal_positions:
+                    continue
+                fratio = self.floor_ratios.get(spos[0], 1)
+                self._scan_item(spos, btid, fratio, f"{gwhere} gauntlet spawn {spos}")
+                self.cells.add(spos)
+                if spos in self.events:
+                    self._add_event_prereq(spos, gpos)
+                    self.deferred_spawn_events.add(spos)
+            for spos in scr["show_cells"]:
+                self.remote_show_targets.setdefault(spos, []).append((gpos,))
+
+        # 1. Remove outer enemies vacated by arena_trigger moves
+        for mpos in self.moved_away_enemies:
+            self.events.pop(mpos, None)
+            self.enemy_id_at.pop(mpos, None)
+            self.enemy_overrides_at.pop(mpos, None)
+            self.bombable_candidates.discard(mpos)
+
+        # 2. Process arena triggers (spawned enemies, opened/closed doors, cleared airwalls)
+        arena_closed_by_door = {}  # door_pos -> trig_pos
+        arena_overwritten_with_flags = {}  # pos -> set of flags set by the arena trigger
+        for trig_pos, scr in self.pending_arena_triggers:
+            trig_flags_on = {fk for fk, fv in scr.get("set_flags", {}).items() if fv}
+            for spos in scr["spawned_blocks"]:
+                arena_overwritten_with_flags.setdefault(spos, set()).update(trig_flags_on)
+            for cpos in scr["cleared_cells"]:
+                self.cells.add(cpos)
+                self.airwall_cells.discard(cpos)
+                self.snipe_static_blocks.discard(cpos)
+                self.fly_blocked_cells.discard(cpos)
+            for dpos in scr["opened_doors"]:
+                self.special_doors.discard(dpos)
+                self.free_doors.discard(dpos)
+                self.cells.add(dpos)
+                self._add_cell_prereq(dpos, trig_pos)
+            for dpos in scr["closed_doors"]:
+                arena_closed_by_door[dpos] = trig_pos
+            for spos, bnum in scr["spawned_blocks"].items():
+                btile = self.tiles.get(str(bnum))
+                btid = str(btile.get("id") if isinstance(btile, dict) else bnum)
+                if btid in self.enemies:
+                    enemy = _object(self.enemies[btid], f"arena spawn {btid}")
+                    legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+                    legacy_v26 = self.is_legacy_v26
+                    self.enemy_id_at[spos] = btid
+                    self.enemy_overrides_at[spos] = (enemy, f"arena spawn {btid}")
+                    self.events.pop(spos, None)
+                    self._add_event(
+                        spos, "monster",
+                        _enemy(
+                            enemy, f"arena spawn {btid}", self.flags, self.values,
+                            legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                            allow_add_point=bool(self.unit_point_choices),
+                            special22_field=self.special22_field,
+                        ),
+                        enemy.get("name") or btid,
+                    )
+                    self.cells.add(spos)
+                    self._add_event_prereq(spos, trig_pos)
+                    self.deferred_spawn_events.add(spos)
+                    fid = self.floor_id_by_num[spos[0]]
+                    fl_ab = self.floors[fid].get("afterBattle") or {}
+                    ab_raw = fl_ab.get(f"{spos[1]},{spos[2]}")
+                    if ab_raw:
+                        ab_scr = compile_after_battle_script(
+                            _actions(ab_raw, f"floors/{fid}.js ({spos[1]},{spos[2]}) afterBattle", self.common),
+                            spos[0], self.floor_numbers, f"floors/{fid}.js ({spos[1]},{spos[2]}) afterBattle",
+                            init_flags=self.init_flag_values,
+                        )
+                        if ab_scr is None:
+                            _reject("dynamic_event", f"floors/{fid}.js ({spos[1]},{spos[2]})", "unsupported spawned boss afterBattle")
+                        self.pending_after_battle_scripts.append((spos, ab_scr, f"floors/{fid}.js ({spos[1]},{spos[2]})"))
+                        self.after_battle_side_effects.add(spos)
+
+        # 2b. Process conditional enemy spawns (e.g. MT41 (10,2))
+        for cpos, scr, cwhere in self.pending_cond_enemy_spawns:
+            req_flag = scr["req_flag"]
+            setters = [
+                epos for epos, ab_s, _ in self.pending_after_battle_scripts
+                if ab_s.get("set_flags", {}).get(req_flag) == 1
+            ]
+            if len(setters) != 1:
+                _reject("dynamic_event", cwhere, f"conditional spawn flag {req_flag!r} needs unique setter, found {len(setters)}")
+            setter_pos = setters[0]
+            bnum = scr["block_num"]
+            btile = self.tiles.get(str(bnum))
+            btid = str(btile.get("id") if isinstance(btile, dict) else bnum)
+            if btid not in self.enemies:
+                _reject("dynamic_event", cwhere, f"conditional spawn non-enemy {btid!r}")
+            enemy = _object(self.enemies[btid], f"{cwhere} spawn {btid}")
+            legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+            legacy_v26 = self.is_legacy_v26
+            self.enemy_id_at[cpos] = btid
+            self.enemy_overrides_at[cpos] = (enemy, f"{cwhere} spawn {btid}")
+            self.events.pop(cpos, None)
+            self._add_event(
+                cpos, "monster",
+                _enemy(
+                    enemy, f"{cwhere} spawn {btid}", self.flags, self.values,
+                    legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                    allow_add_point=bool(self.unit_point_choices),
+                    special22_field=self.special22_field,
+                ),
+                enemy.get("name") or btid,
+            )
+            self.cells.add(cpos)
+            self._add_event_prereq(cpos, setter_pos)
+            self.deferred_spawn_events.add(cpos)
+            fid = self.floor_id_by_num[cpos[0]]
+            fl_ab = self.floors[fid].get("afterBattle") or {}
+            ab_raw = fl_ab.get(f"{cpos[1]},{cpos[2]}")
+            if ab_raw:
+                ab_scr = compile_after_battle_script(
+                    _actions(ab_raw, f"floors/{fid}.js ({cpos[1]},{cpos[2]}) afterBattle", self.common),
+                    cpos[0], self.floor_numbers, f"floors/{fid}.js ({cpos[1]},{cpos[2]}) afterBattle",
+                    init_flags=self.init_flag_values,
+                )
+                if ab_scr is None:
+                    _reject("dynamic_event", f"floors/{fid}.js ({cpos[1]},{cpos[2]})", "unsupported spawned enemy afterBattle")
+                self.pending_after_battle_scripts.append((cpos, ab_scr, f"floors/{fid}.js ({cpos[1]},{cpos[2]})"))
+                self.after_battle_side_effects.add(cpos)
+
+        # 2c. Process flag-unlock events (e.g. MT26 (6,6)) & flag-gated portals (MT24 (6,2), MT40 (6,1))
+        for upos, scr in self.pending_flag_unlocks:
+            for cpos in scr["clear_cells"]:
+                self.cells.add(cpos)
+                self._add_cell_prereq(cpos, upos)
+            for spos in scr["show_cells"]:
+                self.remote_show_targets.setdefault(spos, []).append((upos,))
+        for ppos, pflag, pdict, pwhere in self.pending_flag_gated_portals:
+            if pflag not in self.flag_unlock_setters:
+                _reject("dynamic_event", pwhere, f"unmatched flag-gated portal {pflag!r}")
+            setter_pos = self.flag_unlock_setters[pflag]
+            self.cells.add(ppos)
+            self.portals[ppos] = _object(pdict, pwhere)
+            self._add_cell_prereq(ppos, setter_pos)
+
+        # Verify every flag_guarded_noop and orphan afterBattle was overwritten by an arena trigger
+        for fg_pos, (fg_flag, fg_where) in self.pending_flag_guarded_noops.items():
+            if fg_flag not in arena_overwritten_with_flags.get(fg_pos, ()):
+                _reject("dynamic_event", fg_where, f"unverified flag-guarded fallback on {fg_flag!r}")
+        for ab_pos, ab_where in self.pending_orphan_after_battles.items():
+            if ab_pos not in self.enemy_id_at:
+                _reject("dynamic_event", ab_where, "orphan afterBattle on non-enemy cell")
+        for cb_pos, cb_where in self.pending_cutscene_enemy_blockers.items():
+            if cb_pos not in self.remote_hide_targets:
+                _reject("unsupported_enemy", cb_where, "nonstandard action-only enemy not cleared by cutscene")
+
+        # 3. Process thief/NPC openDoor + show scripts
+        for trig_pos, open_doors, show_cells, req_clear_tile, trig_where in self.pending_script_open_doors:
+            if req_clear_tile is not None:
+                touch_list = self.tile_touch_events_by_id.get(req_clear_tile)
+                if not touch_list:
+                    _reject("dynamic_event", trig_where, f"unmatched searchBlock tile {req_clear_tile!r}")
+                for wpos in touch_list:
+                    self._add_event_prereq(trig_pos, wpos)
+            for dpos in open_doors:
+                self.special_doors.discard(dpos)
+                self.free_doors.discard(dpos)
+                if dpos in self.events and self.events[dpos].kind == "door":
+                    self.events.pop(dpos, None)
+                self.cells.add(dpos)
+                self._add_cell_prereq(dpos, trig_pos)
+            for spos in show_cells:
+                self.remote_show_targets.setdefault(spos, []).append((trig_pos,))
+
+        # 4. Process afterBattle scripts (guard gates, loot spawns, show/hide, arena unlock)
+        for enemy_pos, ab_scr, where in self.pending_after_battle_scripts:
+            for flag_name, thr, doors in ab_scr["inc_gates"]:
+                for dpos in doors:
+                    if dpos in self.events and self.events[dpos].kind == "door":
+                        self.events.pop(dpos, None)
+                    self.free_doors.discard(dpos)
+                    self.special_doors.add(dpos)
+                    self.sentry_gates.setdefault((flag_name, thr, dpos), []).append(enemy_pos)
+        sentry_gate_positions = {pos for _, _, pos in self.sentry_gates}
+        for enemy_pos, ab_scr, where in self.pending_after_battle_scripts:
+            for dpos in ab_scr["open_doors"]:
+                if dpos in arena_closed_by_door:
+                    trig_pos = arena_closed_by_door.pop(dpos)
+                    if dpos in sentry_gate_positions:
+                        self.cells.add(dpos)
+                        self.temp_cell_locks[dpos] = (trig_pos, enemy_pos)
+                    elif dpos in self.special_doors:
+                        self.special_doors.discard(dpos)
+                        self.cells.add(dpos)
+                        self._add_cell_prereq(dpos, enemy_pos)
+                    else:
+                        self.cells.add(dpos)
+                        self.temp_cell_locks[dpos] = (trig_pos, enemy_pos)
+                elif dpos in sentry_gate_positions:
+                    # Redundant safety openDoor on a gate already opened by its sentry kill counter
+                    continue
+                else:
+                    self.special_doors.discard(dpos)
+                    self.free_doors.discard(dpos)
+                    if dpos in self.events and self.events[dpos].kind == "door":
+                        self.events.pop(dpos, None)
+                    self.cells.add(dpos)
+                    self._add_cell_prereq(dpos, enemy_pos)
+            close_set = set(ab_scr.get("close_doors", ()))
+            for cpos in close_set:
+                self.cells.add(cpos)
+                self.temp_cell_locks[cpos] = (enemy_pos, None)
+            show_set = set(ab_scr["show_cells"])
+            for cpos in ab_scr.get("clear_blocks", ()):
+                if cpos not in show_set and cpos not in close_set:
+                    _reject("dynamic_event", where, f"unsupported afterBattle setBlock(0) at {cpos}")
+            for hpos in ab_scr["hide_cells"]:
+                if hpos in self.events and self.events[hpos].kind == "door" and hpos in show_set:
+                    continue
+                if hpos in self.events and self.events[hpos].kind == "monster":
+                    continue
+                self.events.pop(hpos, None)
+                self.special_doors.discard(hpos)
+                self.free_doors.discard(hpos)
+                self.cells.add(hpos)
+                self._add_cell_prereq(hpos, enemy_pos)
+            for spos in ab_scr["show_cells"]:
+                if spos in self.events and self.events[spos].kind == "door" and spos not in self.disabled_cells:
+                    continue
+                self.remote_show_targets.setdefault(spos, []).append((enemy_pos,))
+            for spos, bnum in ab_scr["spawn_blocks"].items():
+                btile = self.tiles.get(str(bnum))
+                if not isinstance(btile, dict):
+                    btile = next(
+                        (t for t in self.tiles.values() if isinstance(t, dict) and t.get("id") == str(bnum)),
+                        None,
+                    )
+                btid = str(btile.get("id") if isinstance(btile, dict) else bnum)
+                if (
+                    isinstance(btile, dict)
+                    and btile.get("cls") in ("terrains", "animates", "autotile")
+                    and btile.get("noPass") is not False
+                    and not btile.get("canPass")
+                    and not btile.get("trigger")
+                    and not btile.get("event")
+                ):
+                    if spos in self.cells or spos in self.events:
+                        self.temp_cell_locks[spos] = (enemy_pos, None)
+                    continue
+                if spos in self.events:
+                    self.temp_cell_locks[spos] = (enemy_pos, None)
+                    continue
+                fratio = self.floor_ratios.get(spos[0], 1)
+                self._scan_item(spos, btid, fratio, f"{where} spawn {spos}")
+                self.cells.add(spos)
+                if spos in self.events:
+                    self._add_event_prereq(spos, enemy_pos)
+                    self.deferred_spawn_events.add(spos)
+
+        # 5. Process clear-cells autoEvent gates (e.g. MT10, MT14, MT33, MT34, MT39)
+        for cg in self.pending_clear_gates:
+            req_events = [cpos for cpos in cg["req_clear_cells"] if cpos in self.events]
+            for dpos in cg.get("door_positions", ()):
+                if dpos in arena_closed_by_door:
+                    trig_pos = arena_closed_by_door.pop(dpos)
+                    self.cells.add(dpos)
+                    self.temp_cell_locks[dpos] = (trig_pos, tuple(req_events) if req_events else None)
+                else:
+                    self.special_doors.discard(dpos)
+                    self.free_doors.discard(dpos)
+                    self.cells.add(dpos)
+                    for rpos in req_events:
+                        self._add_cell_prereq(dpos, rpos)
+            for spos, bnum in cg.get("spawn_blocks", ()):
+                if spos in self.events and self.events[spos].kind == "door" and spos in cg.get("door_positions", ()):
+                    self.events.pop(spos, None)
+                btile = self.tiles.get(str(bnum))
+                btid = str(btile.get("id") if isinstance(btile, dict) else bnum)
+                fratio = self.floor_ratios.get(spos[0], 1)
+                self._scan_item(spos, btid, fratio, f"autoEvent spawn {spos}")
+                self.cells.add(spos)
+                if spos in self.events:
+                    for rpos in req_events:
+                        self._add_event_prereq(spos, rpos)
+                    self.deferred_spawn_events.add(spos)
+                    forbid_evs = [
+                        fp for fp in cg.get("forbid_clear_cells", ())
+                        if fp in self.events and fp != spos
+                    ]
+                    if forbid_evs:
+                        self.event_forbid_prereqs[spos] = tuple(forbid_evs)
+
+        # 5b. Process conditional door trap prereqs (e.g. MT43 (8,1))
+        for dpos, gpos in self.pending_door_trap_prereqs:
+            if gpos not in self.events:
+                _reject("dynamic_event", "floors", f"conditional door trap guard {gpos} missing")
+            self._add_event_prereq(dpos, gpos)
+
+        # 5c. Process enemy stat-scale autoEvents (e.g. MT49 seal weakening redKing // 10)
+        for esc in self.pending_enemy_stat_scales:
+            fnum = esc["door_pos"][0]
+            target_eid = esc["enemy_id"]
+            targets = [
+                epos for epos, eid in self.enemy_id_at.items()
+                if epos[0] == fnum and eid == target_eid and epos in self.events
+            ]
+            if not targets:
+                _reject("dynamic_event", "floors", f"enemy_stat_scale target {target_eid!r} missing on floor {fnum}")
+            req_events = tuple(p for p in esc["req_clear_cells"] if p in self.events)
+            forbid_events = tuple(p for p in esc["forbid_clear_cells"] if p in self.events)
+            legacy_v28 = self.functions_sha256 in _V28_FUNCTIONS_SHA256
+            legacy_v26 = self.is_legacy_v26
+            for epos in targets:
+                base_en, ewhere = self.enemy_overrides_at[epos]
+                weak_en = dict(base_en)
+                for fld, div in esc["divisors"].items():
+                    weak_en[fld] = int(weak_en.get(fld, 0)) // div
+                weak_tup = _enemy(
+                    weak_en, f"{ewhere} scaled", self.flags, self.values,
+                    legacy_v28=legacy_v28, legacy_v26=legacy_v26,
+                    allow_add_point=bool(self.unit_point_choices),
+                    special22_field=self.special22_field,
+                )
+                self.conditional_enemy_mutations.setdefault(epos, []).append(
+                    (req_events, forbid_events, weak_tup)
+                )
+
+        for dpos, trig_pos in arena_closed_by_door.items():
+            if dpos not in self.special_doors:
+                self.cells.add(dpos)
+                self.temp_cell_locks[dpos] = (trig_pos, None)
 
     def _finalize_sentry_gates(self):
         if self.pending_auto_gates or self.flag_unit_increments:
@@ -3128,6 +4028,14 @@ class _Project:
         if not self.sentry_gates and not self.special_doors:
             return
         gate_positions = [pos for _, _, pos in self.sentry_gates]
+        # Permanently sealed specialDoors with no matching sentry gate or openDoor event
+        # (e.g. MT48 (8,8) sealed barrier bypassed via spatial tools) remain impassable walls.
+        unreferenced_special = self.special_doors - set(gate_positions)
+        for spos in list(unreferenced_special):
+            self.special_doors.discard(spos)
+            self.cells.discard(spos)
+        if not self.sentry_gates and not self.special_doors:
+            return
         if len(gate_positions) != len(set(gate_positions)) or self.special_doors != set(gate_positions):
             _reject("unsupported_door", "floors", "specialDoor requires a unique matching sentry gate")
         for (flag_name, threshold, _), sentries in self.sentry_gates.items():
@@ -3136,6 +4044,7 @@ class _Project:
         if len(self.sentry_gates) == 1:
             (_, _, gate_pos), sentries = next(iter(self.sentry_gates.items()))
             self.gate_at = gate_pos
+            self.cells.add(gate_pos)
             self.sentry_events = frozenset((pos[0], self.events[pos].id) for pos in sentries)
         else:
             for (_, _, gate_pos), sentries in self.sentry_gates.items():
@@ -3265,7 +4174,7 @@ class _Project:
             _reject("nonstandard_gimmick", "data.js flags", "disableShopOnDamage with active hazards")
 
         has_bombs = self.init_bombs > 0 or self.bomb_items_count > 0
-        if has_bombs:
+        if has_bombs and not (self.bomb_spec is not None and self.bomb_spec.run_after_battle):
             bad_bomb_after = (self.bombable_candidates & self.after_battle_side_effects) - self.goals
             if bad_bomb_after:
                 _reject("unsupported_enemy", sorted(bad_bomb_after)[0], "bombable enemy has afterBattle side effects")
@@ -3312,6 +4221,12 @@ class _Project:
             src_from, src_to = self.can_fly_floor.get(src[0], (True, True))
             dst_from, dst_to = self.can_fly_floor.get(dst[0], (True, True))
             if (not src_from and not src_to) or (not dst_from and not dst_to):
+                continue
+            if not src_to:
+                # Cannot fly back to src, so one-way src -> dst gains no fly-return edge
+                continue
+            if not dst_to and any(s2[0] == dst[0] for s2 in self.portals):
+                # Cannot fly into dst, and dst has an outgoing stair/portal (pass-through floor)
                 continue
             if not src_to and not dst_to:
                 adj_on_dst = [
@@ -3906,20 +4821,51 @@ class _Project:
 
     def _finalize_remote_effects(self):
         for target_pos, req_groups in self.remote_show_targets.items():
+            if (
+                target_pos in self.cells
+                and target_pos in self.walkable_ground_cells
+                and target_pos not in self.disabled_cells
+                and target_pos not in self.events
+                and target_pos not in self.portals
+            ):
+                continue
             self.cells.add(target_pos)
             for grp in req_groups:
                 for req in grp:
                     self._add_cell_prereq(target_pos, self._resolve_req_entry(req))
         for target_pos, req_groups in self.remote_hide_targets.items():
+            if (
+                target_pos in self.cells
+                and target_pos in self.walkable_ground_cells
+                and target_pos not in self.disabled_cells
+                and target_pos not in self.events
+                and target_pos not in self.special_doors
+            ):
+                continue
             self.special_doors.discard(target_pos)
             self.cells.add(target_pos)
             for grp in req_groups:
                 for req in grp:
                     self._add_cell_prereq(target_pos, self._resolve_req_entry(req))
-        for pos in self.disabled_cells - set(self.remote_show_targets):
+        for pos in self.disabled_uncompiled_events & set(self.remote_show_targets):
+            _reject("dynamic_event", pos, "disabled event shown later is not compiled")
+        unshown_disabled = self.disabled_cells - set(self.remote_show_targets)
+        for pos in unshown_disabled:
             if pos in self.portals:
                 _reject("unsupported_portal", pos, "disabled portal is never shown")
-            self.cells.discard(pos)
+            if pos in self.events:
+                self.events.pop(pos, None)
+            if pos not in self.walkable_ground_cells:
+                self.cells.discard(pos)
+        if unshown_disabled:
+            for cpos, reqs in list(self.cell_prereqs.items()):
+                if any(r in unshown_disabled for r in reqs):
+                    self.cell_prereqs.pop(cpos, None)
+                    self.cells.discard(cpos)
+            for epos, reqs in list(self.event_prereqs.items()):
+                if any(r in unshown_disabled for r in reqs):
+                    self.event_prereqs.pop(epos, None)
+                    self.events.pop(epos, None)
         for pos, portal_dict in self.pending_blocked_portals.items():
             if pos in self.post_win_portals:
                 continue
@@ -4075,6 +5021,8 @@ class _Project:
                 self.item_positions.setdefault(tile_id, []).append(at)
                 self._add_event(at, "item", tile_id, name)
                 return
+            if is_benign_constant_item(item, self.common):
+                return
             _reject("unsupported_item", where, f"usable or equippable item {tile_id!r}")
         if tile_id in _DEBUFF_WINE_ITEMS:
             self._validate_debuff_wine_item(where, tile_id)
@@ -4119,6 +5067,7 @@ class _Project:
         effects = _item_effects(
             tile_id, item, ratio, self.values, f"{where} item {tile_id}",
             enable_level_up=bool(self.flags.get("enableLevelUp")),
+            ui_flags_out=self.ui_flags_set,
         )
         if len(effects) == 1 and effects[0][0] == "hp_scale":
             self._add_event(at, "scale", (effects[0][1], 1, 1, 1, 1, 1, 1, 1), name)
@@ -4235,6 +5184,8 @@ class _Project:
         self.shop_locations[shop_id] = (at, where)
 
     def _remote_shops(self):
+        if not self.shop_defs:
+            return
         hidden_never_shown = self.disabled_cells - set(self.remote_show_targets)
         if True not in self.quick_shop_availability:
             for shop_id, (at, loc_where) in self.shop_locations.items():
@@ -4344,9 +5295,13 @@ class _Project:
             coord = self.floors[floor_id].get(stair)
             if coord is None:
                 positions = self.stairs.get((self.floor_numbers[floor_id], stair), ())
-                if len(positions) != 1:
+                if len(positions) == 0:
+                    # mota-js changeFloor falls back to current (x, y) when target stair is absent
+                    coord = (x, y)
+                elif len(positions) == 1:
+                    coord = positions[0][1:]
+                else:
                     _reject("unsupported_portal", where, f"target {stair}: expected one landing")
-                coord = positions[0][1:]
         elif stair in (None, ""):
             coord = portal.get("loc") or (x, y)
         elif stair == ":now":
@@ -4363,8 +5318,24 @@ class _Project:
     def _resolve_portals(self):
         floor_ids = list(self.floors)
         event_landings = []
-        for at, portal in self.portals.items():
+        to_remove = []
+        for at, portal in list(self.portals.items()):
+            if self.max_floor_num is not None and at[0] == self.max_floor_num:
+                raw_fid = portal.get("floorId")
+                cur_idx = self.floor_numbers[self.floor_id_by_num[at[0]]] - 1
+                if raw_fid == ":next":
+                    target_num = cur_idx + 2
+                elif raw_fid in self.floor_numbers:
+                    target_num = self.floor_numbers[raw_fid]
+                else:
+                    target_num = None
+                if target_num is not None and target_num > self.max_floor_num:
+                    self.goals.add(at)
+                    to_remove.append(at)
+                    continue
             self.portals[at] = self._resolve_single_portal(at, portal, floor_ids, event_landings)
+        for at in to_remove:
+            self.portals.pop(at, None)
         for at, portal in self.pending_after_battle_portals.items():
             if at in self.events and self.events[at].kind == "monster":
                 self.event_dests[at] = self._resolve_single_portal(
@@ -4422,6 +5393,16 @@ class _Project:
             _reject("unsupported_ending", "objective", "target overlaps a non-terminal interaction")
         self.cells.add(at)
         meta = {"floor_ids": dict(self.floor_numbers), "engine": "h5mota"}
+        if self.start_choices:
+            meta["start_choices"] = list(self.start_choices)
+        if self.fake_wall_shop_cells:
+            meta["fake_wall_shop_cells"] = sorted(self.fake_wall_shop_cells)
+        if self.fake_wall_item_cells:
+            meta["fake_wall_item_cells"] = sorted(self.fake_wall_item_cells)
+        if self.pct_stat_choices:
+            meta["pct_stat_choices"] = dict(self.pct_stat_choices)
+        if self.max_floor_id is not None:
+            meta["max_floor_id"] = self.max_floor_id
         if self.difficulty is not None:
             meta["difficulty"] = self.difficulty
         if self.init_bombs > 0:
@@ -4448,12 +5429,17 @@ class _Project:
             self.cell_hazards
             or self.pincer_cells
             or self.snipe_enemies
+            or self.temp_cell_locks
             or any(src in self.step_into_items for src, _ in self.blocked_moves)
         )
         step_items = (self.step_into_items & self.events.keys()) if need_step_into else None
         step_trigs = (self.step_into_triggers & self.events.keys()) if need_step_into else None
         b_choices = {pos: opts for pos, opts in self.battle_choices.items() if pos in self.events} or None
         win_w_bonus = self.win_wand_bonus_at.get(at, 0)
+        cross_targets = [
+            pos for pos, eid in self.enemy_id_at.items()
+            if eid in self.cross_target_ids and pos in self.events
+        ]
         return StaticTowerIR(
             str(self.first.get("title") or self.report["name"]), self.cells, self.portals,
             self.events.values(), self.initial, at, at, objective=mode,
@@ -4486,14 +5472,21 @@ class _Project:
             floor_dims=self.floor_dims or None,
             fly_blocked_cells=self.fly_blocked_cells or None,
             airwall_cells=self.airwall_cells or None,
+            temp_cell_locks=self.temp_cell_locks or None,
+            cross_events=self.cross_positions or None,
+            cross_targets=cross_targets or None,
+            deferred_spawn_events=self.deferred_spawn_events or None,
+            conditional_enemy_mutations=self.conditional_enemy_mutations or None,
+            event_forbid_prereqs=self.event_forbid_prereqs or None,
+            trade_tool_deltas=self.trade_tool_deltas or None,
         )
 
 
-def _scan(project_dir, difficulty=None, *, keep_post_win=False):
+def _scan(project_dir, difficulty=None, *, keep_post_win=False, max_floor_id=None):
     project = _Project(project_dir, difficulty=difficulty)
     report = project.report
     try:
-        project.scan(keep_post_win=keep_post_win)
+        project.scan(keep_post_win=keep_post_win, max_floor_id=max_floor_id)
     except UnsupportedTowerError as exc:
         reason = str(exc)
         code, _, detail = reason.partition(":")
@@ -4552,14 +5545,14 @@ def screen_h5mota_project(project_dir):
     return _scan(project_dir).report
 
 
-def load_h5mota(project_dir, objective="auto", difficulty=None):
+def load_h5mota(project_dir, objective="auto", difficulty=None, *, max_floor_id=None):
     """Import a static project. Use a win event or a (floorId, x, y) target.
 
     'reach_goal' and 'full_clear' select the IR mode for an in-project win.
     Portals model manual step-by-step movement and the replay is an IR replay.
     """
     keep_post_win = isinstance(objective, (list, tuple)) and len(objective) == 3
-    project = _scan(project_dir, difficulty=difficulty, keep_post_win=keep_post_win)
+    project = _scan(project_dir, difficulty=difficulty, keep_post_win=keep_post_win, max_floor_id=max_floor_id)
     if project.report["gimmick_reasons"]:
         raise UnsupportedTowerError(project.report["gimmick_reasons"][0])
     return project.tower(objective)

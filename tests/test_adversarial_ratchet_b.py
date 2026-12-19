@@ -514,6 +514,547 @@ class AdversarialRatchetBTests(unittest.TestCase):
         self.assertEqual(res["stepsExecuted"], len(recs))
         self.assertEqual(res["finalState"]["hp"], int(fin.hp))
 
+    def test_wave1_50f_script_events_fail_closed_poison_pills(self):
+        """Wave 1 Fail-Closed guard: real-disk mutations on 50F scripts/shops/plugins/afterBattle MUST reject."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _make_copy(dst_proj):
+            shutil.copytree(src51, dst_proj)
+
+        cases = [
+            (
+                "tampered_mt1_first_arrive",
+                "floors/MT1.js",
+                '"firstArrive": [',
+                '"firstArrive": [{"type": "setValue", "name": "status:atk", "operator": "+=", "value": "50"}, ',
+            ),
+            (
+                "tampered_common_event_shop",
+                "events.js",
+                '"商店": [',
+                '"商店": [{"type": "setValue", "name": "flag:poison_shop", "operator": "+=", "value": "1"}, ',
+            ),
+            (
+                "tampered_mt3_stat_reset_warp",
+                "floors/MT3.js",
+                '"type": "changeFloor",',
+                '"type": "setValue", "name": "flag:poison_mt3", "operator": "+=", "value": "1"}, {"type": "changeFloor",',
+            ),
+            (
+                "tampered_plugins_js",
+                "plugins.js",
+                "registerSystemEvent",
+                "core.status.hero.atk += 100; registerSystemEvent",
+            ),
+            (
+                "tampered_orphan_after_battle",
+                "floors/MT10.js",
+                '"afterBattle": {',
+                '"afterBattle": {"0,0": [{"type": "openDoor", "loc": [6, 9]}], ',
+            ),
+        ]
+        for label, rel_path, old, new in cases:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    _make_copy(pdir)
+                    fpath = pdir / rel_path
+                    txt = fpath.read_text(encoding="utf-8-sig")
+                    self.assertIn(old, txt, f"anchor missing in {rel_path}")
+                    fpath.write_text(txt.replace(old, new, 1), encoding="utf-8")
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir, max_floor_id="MT10")
+
+    def test_wave1_critic_reject_f6d1e5b_six_fail_closed_poisons(self):
+        """CRITIC_REJECT @ f6d1e5b (Blockers 3.1-3.6): all 6 AST/script bypasses MUST Fail-Closed."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _load_js_obj(path: Path):
+            raw = path.read_text(encoding="utf-8-sig")
+            eq = raw.index("=")
+            prefix = raw[: eq + 1]
+            body = raw[eq + 1 :].strip()
+            semi = ";" if body.endswith(";") else ""
+            if semi:
+                body = body[:-1].strip()
+            return prefix, json.loads(body), semi
+
+        def _save_js_obj(path: Path, prefix: str, obj, semi: str):
+            path.write_text(
+                f"{prefix}\n{json.dumps(obj, ensure_ascii=False, indent=2)}{semi}\n",
+                encoding="utf-8",
+            )
+
+        def _walk_mutate(obj, pred, mutator) -> bool:
+            if isinstance(obj, dict):
+                if pred(obj):
+                    mutator(obj)
+                    return True
+                return any(_walk_mutate(v, pred, mutator) for v in obj.values())
+            if isinstance(obj, list):
+                return any(_walk_mutate(item, pred, mutator) for item in obj)
+            return False
+
+        def _mut_p1_oldman_additem(pdir: Path):
+            p = pdir / "events.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["commonEvent"]["对话"].insert(
+                0,
+                {"type": "function", "function": "function(){ core.addItem('yellowKey', 99); }"},
+            )
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p2_trader_additem(pdir: Path):
+            p = pdir / "events.js"
+            pre, obj, semi = _load_js_obj(p)
+            hit = _walk_mutate(
+                obj["commonEvent"],
+                lambda d: d.get("type") == "function" and "core.setFlag(name, 1)" in str(d.get("function", "")),
+                lambda d: d.__setitem__(
+                    "function",
+                    str(d["function"]).replace(
+                        "core.setFlag(name, 1)",
+                        "core.addItem('redKey', 5); core.setFlag(name, 1)",
+                        1,
+                    ),
+                ),
+            )
+            self.assertTrue(hit)
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p3_pct_stat_second_choice(pdir: Path):
+            p = pdir / "floors" / "MT2.js"
+            pre, obj, semi = _load_js_obj(p)
+            hit = _walk_mutate(
+                obj.get("events", {}),
+                lambda d: d.get("type") == "choices" and "Math.round" in json.dumps(d, ensure_ascii=False),
+                lambda d: d["choices"].append(
+                    {
+                        "text": "暗箱加攻",
+                        "action": [
+                            {"type": "setValue", "name": "status:atk", "operator": "+=", "value": "999"},
+                            {"type": "hide"},
+                        ],
+                    }
+                ),
+            )
+            self.assertTrue(hit)
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p4_afterbattle_setblock_zero(pdir: Path):
+            p = pdir / "floors" / "MT10.js"
+            pre, obj, semi = _load_js_obj(p)
+            coord = next(iter(obj["afterBattle"].keys()))
+            obj["afterBattle"][coord].append({"type": "setBlock", "number": 0, "loc": [[1, 1]]})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p5_firstarrive_alias_mutation(pdir: Path):
+            p = pdir / "floors" / "MT1.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["firstArrive"].insert(
+                0,
+                {
+                    "type": "function",
+                    "function": "function(){ var h = core.status.hero; h.atk += 999; }",
+                },
+            )
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_p6_arena_if_false_poison(pdir: Path):
+            p = pdir / "floors" / "MT10.js"
+            pre, obj, semi = _load_js_obj(p)
+            hit = _walk_mutate(
+                obj.get("events", {}),
+                lambda d: d.get("type") == "if" and "blockId:" in str(d.get("condition", "")),
+                lambda d: d.__setitem__(
+                    "false",
+                    [{"type": "setValue", "name": "status:atk", "operator": "+=", "value": "500"}],
+                ),
+            )
+            self.assertTrue(hit)
+            _save_js_obj(p, pre, obj, semi)
+
+        poisons = [
+            ("P1_oldman_direct_common_addItem", _mut_p1_oldman_additem),
+            ("P2_trader_switch_common_addItem", _mut_p2_trader_additem),
+            ("P3_pct_stat_second_choice_poison", _mut_p3_pct_stat_second_choice),
+            ("P4_afterBattle_setBlock_zero_drop", _mut_p4_afterbattle_setblock_zero),
+            ("P5_firstArrive_pure_ui_alias_mutation", _mut_p5_firstarrive_alias_mutation),
+            ("P6_arena_trigger_if_false_poison", _mut_p6_arena_if_false_poison),
+        ]
+        for label, mut_fn in poisons:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    shutil.copytree(src51, pdir)
+                    mut_fn(pdir)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir, max_floor_id="MT10")
+
+    def test_wave1_critic_reject_f6d1e5b_single_sentry_gate_solves_and_replays_native_js(self):
+        """CRITIC_REJECT @ f6d1e5b (Blocker 4.1): single sentry_gate must add gate_pos to cells and pass JS replay."""
+        grid = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 201, 2, 0, 0, 2],
+            [2, 0, 0, 85, 0, 0, 2],
+            [2, 0, 201, 2, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        ab_script = [
+            {
+                "type": "if",
+                "condition": "flag:gdoor",
+                "true": [{"type": "openDoor", "loc": [3, 2]}],
+                "false": [{"type": "setValue", "name": "flag:gdoor", "operator": "+=", "value": "1"}],
+            }
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = _write_h5_project(
+                Path(tmp),
+                grid=grid,
+                start=(1, 1),
+                exit_pos=(5, 3),
+                hero_hp=100,
+                hero_atk=15,
+                hero_def=5,
+            )
+            # Add specialDoor (85, trigger=openDoor) and greenSlime (201) to maps.js / enemys.js / MT0.js
+            maps_p = proj / "maps.js"
+            maps_raw = maps_p.read_text(encoding="utf-8-sig")
+            maps_eq = maps_raw.index("=")
+            maps_obj = json.loads(maps_raw[maps_eq + 1 :].strip().rstrip(";"))
+            maps_obj["85"] = {
+                "cls": "animates",
+                "id": "specialDoor",
+                "trigger": "openDoor",
+                "doorInfo": {"time": 160, "openSound": "door.mp3", "keys": {}},
+            }
+            maps_obj["201"] = {"cls": "enemys", "id": "greenSlime"}
+            maps_p.write_text(
+                maps_raw[: maps_eq + 1] + "\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            en_p = proj / "enemys.js"
+            en_raw = en_p.read_text(encoding="utf-8-sig")
+            en_eq = en_raw.index("=")
+            en_obj = json.loads(en_raw[en_eq + 1 :].strip().rstrip(";"))
+            en_obj["greenSlime"] = {
+                "name": "绿史莱姆",
+                "hp": 30,
+                "atk": 15,
+                "def": 5,
+                "money": 1,
+                "exp": 0,
+                "special": 0,
+            }
+            en_p.write_text(
+                en_raw[: en_eq + 1] + "\n" + json.dumps(en_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            mt0_p = proj / "floors" / "MT0.js"
+            mt0_raw = mt0_p.read_text(encoding="utf-8-sig")
+            mt0_eq = mt0_raw.index("=")
+            mt0_obj = json.loads(mt0_raw[mt0_eq + 1 :].strip().rstrip(";"))
+            mt0_obj["afterBattle"] = {"2,1": ab_script, "2,3": ab_script}
+            mt0_p.write_text(
+                mt0_raw[: mt0_eq + 1] + "\n" + json.dumps(mt0_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            tower = load_h5mota(proj)
+            sol, _ = solve_tower(tower, width=128, seconds=5.0)
+            self.assertIsNotNone(sol, "Single sentry_gate tower must be solvable")
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertGreaterEqual(min_hp, 1)
+            self.assertEqual(int(fin.hp), 60)
+            self._verify_native_if_available(tower, recs, proj)
+
+    def test_wave2_jump_and_open_floor_doors_fail_closed_poisons(self):
+        """Wave 2 Fail-Closed: poisoned JumpSpec (jumpShoes) & OpenFloorDoorsSpec (bigKey) MUST reject."""
+        from mota.adapters.h5mota import _parse_source
+        from mota.h5_spatial_tools import extract_spatial_tool_spec
+
+        src_5c = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "5cengxiaota9" / "5层小塔9" / "project"
+        src_51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not (src_5c / "items.js").is_file() or not (src_51 / "items.js").is_file():
+            self.skipTest("Local 5cengxiaota9 or h5mota 51 corpus not present")
+
+        it_5c = _parse_source((src_5c / "items.js").read_text(encoding="utf-8-sig"), "items.js", "items")
+        it_51 = _parse_source((src_51 / "items.js").read_text(encoding="utf-8-sig"), "items.js", "items")
+
+        for label, item_id, base_item, poison_js in [
+            ("jumpShoes_addItem", "jumpShoes", it_5c["jumpShoes"], "core.addItem('yellowKey', 5); "),
+            ("jumpShoes_atk", "jumpShoes", it_5c["jumpShoes"], "core.status.hero.atk += 99; "),
+            ("bigKey_addItem", "bigKey", it_51["bigKey"], "core.addItem('redKey', 3); "),
+            ("bigKey_hp", "bigKey", it_51["bigKey"], "core.status.hero.hp += 500; "),
+        ]:
+            with self.subTest(poison=label):
+                tampered = dict(base_item)
+                tampered["useItemEffect"] = poison_js + str(tampered["useItemEffect"])
+                self.assertIsNone(
+                    extract_spatial_tool_spec(item_id, tampered),
+                    f"{label} must Fail-Closed in extract_spatial_tool_spec",
+                )
+
+    def test_wave2_50f_21f_to_50f_fail_closed_poisons(self):
+        """Wave 2 Fail-Closed: real-disk mutations in h5mota_51 21F-50F (MT26/MT40/MT49/MT50) MUST reject."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _load_js_obj(path: Path):
+            raw = path.read_text(encoding="utf-8-sig")
+            eq = raw.index("=")
+            prefix = raw[: eq + 1]
+            body = raw[eq + 1 :].strip()
+            semi = ";" if body.endswith(";") else ""
+            if semi:
+                body = body[:-1].strip()
+            return prefix, json.loads(body), semi
+
+        def _save_js_obj(path: Path, prefix: str, obj, semi: str):
+            path.write_text(
+                f"{prefix}\n{json.dumps(obj, ensure_ascii=False, indent=2)}{semi}\n",
+                encoding="utf-8",
+            )
+
+        def _mutate_mt26(pdir: Path):
+            p = pdir / "floors" / "MT26.js"
+            pre, obj, semi = _load_js_obj(p)
+            ev = obj["events"]["6,6"]
+            ev.insert(0, {"type": "setValue", "name": "status:def", "operator": "+=", "value": "100"})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mutate_mt40(pdir: Path):
+            p = pdir / "floors" / "MT40.js"
+            pre, obj, semi = _load_js_obj(p)
+            ev = obj["events"]["6,7"]
+            ev.insert(0, {"type": "setValue", "name": "status:atk", "operator": "+=", "value": "500"})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mutate_mt49(pdir: Path):
+            p = pdir / "floors" / "MT49.js"
+            pre, obj, semi = _load_js_obj(p)
+            first_ae = next(iter(obj["autoEvent"].values()))
+            first_page = next(iter(first_ae.values()))
+            first_page["data"].insert(0, {"type": "setValue", "name": "status:hp", "operator": "+=", "value": "999"})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mutate_mt50(pdir: Path):
+            p = pdir / "floors" / "MT50.js"
+            pre, obj, semi = _load_js_obj(p)
+            ab = obj["afterBattle"]["6,5"]
+            ab.insert(0, {"type": "function", "function": "function(){ core.status.hero.atk += 10; }"})
+            _save_js_obj(p, pre, obj, semi)
+
+        for label, mut_fn in [
+            ("mt26_flag_unlock_poison", _mutate_mt26),
+            ("mt40_gauntlet_poison", _mutate_mt40),
+            ("mt49_enemy_stat_scale_poison", _mutate_mt49),
+            ("mt50_ranking_win_poison", _mutate_mt50),
+        ]:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    shutil.copytree(src51, pdir)
+                    mut_fn(pdir)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir)
+
+    def test_wave2_critic_reject_dc67f78_ten_fail_closed_poisons(self):
+        """CRITIC_REJECT @ dc67f78 (Axis 3): all 10 Wave 2 real-disk poisons MUST Fail-Closed."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+
+        def _load_js_obj(path: Path):
+            raw = path.read_text(encoding="utf-8-sig")
+            eq = raw.index("=")
+            prefix = raw[: eq + 1]
+            body = raw[eq + 1 :].strip()
+            semi = ";" if body.endswith(";") else ""
+            if semi:
+                body = body[:-1].strip()
+            return prefix, json.loads(body), semi
+
+        def _save_js_obj(path: Path, prefix: str, obj, semi: str):
+            path.write_text(
+                f"{prefix}\n{json.dumps(obj, ensure_ascii=False, indent=2)}{semi}\n",
+                encoding="utf-8",
+            )
+
+        # W2_P1..W2_P4: real-disk jumpShoes & fly canUseItemEffect poisons
+        grid_jump = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 2, 0, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        valid_jump_can = (
+            "(function () { var nx = core.nextX(2), ny = core.nextY(2); "
+            "return nx >= 0 && nx < core.bigmap.width && ny >= 0 && ny < core.bigmap.height "
+            "&& core.getBlockId(nx, ny) == null; })();"
+        )
+        valid_jump_use = 'core.playSound("跳跃"); core.insertAction({"type":"jumpHero","loc":[core.nextX(2),core.nextY(2)]});'
+
+        def _build_jump_proj(dst: Path, jump_can: str, fly_can: str | None = None) -> Path:
+            proj = _write_h5_project(
+                dst,
+                grid=grid_jump,
+                start=(1, 1),
+                exit_pos=(5, 1),
+                hero_hp=100,
+                hero_tools={"jumpShoes": 1} if fly_can is None else {"fly": 1},
+            )
+            ip = proj / "items.js"
+            pre, obj, semi = _load_js_obj(ip)
+            obj["jumpShoes"] = {
+                "cls": "tools",
+                "name": "跳跃靴",
+                "useItemEffect": valid_jump_use,
+                "canUseItemEffect": jump_can,
+            }
+            if fly_can is not None:
+                obj["fly"] = {
+                    "cls": "constants",
+                    "name": "楼层传送器",
+                    "useItemEffect": "core.ui.drawFly(core.floorIds.indexOf(core.status.floorId));",
+                    "canUseItemEffect": fly_can,
+                }
+            _save_js_obj(ip, pre, obj, semi)
+            return proj
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ctrl_proj = _build_jump_proj(Path(tmp) / "ctrl", valid_jump_can)
+            ctrl_t = load_h5mota(ctrl_proj)
+            self.assertGreaterEqual(len(ctrl_t.events), 1)
+
+        item_poisons = [
+            (
+                "W2_P1_jump_canUse_true_or_oob",
+                valid_jump_can.replace(");", " || true);"),
+                None,
+            ),
+            (
+                "W2_P2_jump_canUse_math_random",
+                valid_jump_can.replace("== null;", "== null && Math.random() < 0.5;"),
+                None,
+            ),
+            (
+                "W2_P3_jump_canUse_dynamic_flag",
+                valid_jump_can.replace("== null;", "== null && core.getFlag('allow_jump');"),
+                None,
+            ),
+            (
+                "W2_P4_fly_canUse_hero_alias",
+                valid_jump_can,
+                "(function(){ var s = core.status; s.hero.atk += 999; return core.nearStair(); })();",
+            ),
+        ]
+        for label, jcan, fcan in item_poisons:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = _build_jump_proj(Path(tmp) / label, jcan, fcan)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir)
+
+        # W2_P5..W2_P10 (+ non-random || variant for W2_P8): real-disk h5mota_51 poisons
+        def _mut_w2_p5(pdir: Path):
+            p = pdir / "floors" / "MT40.js"
+            pre, obj, semi = _load_js_obj(p)
+            for a in obj["events"]["6,7"]:
+                if isinstance(a, dict) and a.get("type") == "function":
+                    a["function"] = a["function"].replace(
+                        "core.insertAction(todo);",
+                        'core.push(todo, {"type":"setValue","name":"status:atk","operator":"+=","value":"999"}); core.insertAction(todo);',
+                        1,
+                    )
+                    break
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p6(pdir: Path):
+            p = pdir / "floors" / "MT43.js"
+            pre, obj, semi = _load_js_obj(p)
+            raw_ev = obj["events"]["8,1"]
+            ev_list = raw_ev["data"] if isinstance(raw_ev, dict) else raw_ev
+            outer_if = next(a for a in ev_list if isinstance(a, dict) and a.get("type") == "if")
+            inner_if = next(a for a in outer_if["true"] if isinstance(a, dict) and a.get("type") == "if")
+            inner_if["true"].append({"type": "setValue", "name": "status:atk", "operator": "+=", "value": "500"})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p7(pdir: Path):
+            p = pdir / "floors" / "MT50.js"
+            pre, obj, semi = _load_js_obj(p)
+            w_act = next(a for a in obj["afterBattle"]["6,5"] if isinstance(a, dict) and a.get("type") == "while")
+            ch_act = next(a for a in w_act["data"] if isinstance(a, dict) and a.get("type") == "choices")
+            ch_act["choices"][1]["action"].insert(
+                0, {"type": "setValue", "name": "status:hp", "operator": "+=", "value": "99999"}
+            )
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p8_rand(pdir: Path):
+            p = pdir / "floors" / "MT41.js"
+            pre, obj, semi = _load_js_obj(p)
+            ev = obj["events"]["10,2"]
+            ev[0]["condition"] = f"({ev[0]['condition']}) || Math.random() < 0.5"
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p8_or_flag(pdir: Path):
+            p = pdir / "floors" / "MT41.js"
+            pre, obj, semi = _load_js_obj(p)
+            ev = obj["events"]["10,2"]
+            ev[0]["condition"] = f"({ev[0]['condition']}) || flag:extra==1"
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p9(pdir: Path):
+            p = pdir / "floors" / "MT32.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["events"]["6,10"].insert(0, {"type": "setBlock", "number": "redKey", "loc": [[5, 10]]})
+            _save_js_obj(p, pre, obj, semi)
+
+        def _mut_w2_p10(pdir: Path):
+            p = pdir / "floors" / "MT33.js"
+            pre, obj, semi = _load_js_obj(p)
+            obj["events"]["10,5"].insert(0, {"type": "setBlock", "number": "redGem", "loc": [[9, 5]]})
+            _save_js_obj(p, pre, obj, semi)
+
+        for label, mut_fn in [
+            ("W2_P5_mt40_gauntlet_todo_setValue", _mut_w2_p5),
+            ("W2_P6_mt43_door_trap_inner_setValue", _mut_w2_p6),
+            ("W2_P7_mt50_ranking_choices1_hp_poison", _mut_w2_p7),
+            ("W2_P8_mt41_cond_spawn_random_or", _mut_w2_p8_rand),
+            ("W2_P8b_mt41_cond_spawn_flag_or", _mut_w2_p8_or_flag),
+            ("W2_P9_mt32_scripted_battle_setBlock_key", _mut_w2_p9),
+            ("W2_P10_mt33_cond_arena_leading_setBlock", _mut_w2_p10),
+        ]:
+            with self.subTest(poison=label):
+                with tempfile.TemporaryDirectory() as tmp:
+                    pdir = Path(tmp) / "project"
+                    shutil.copytree(src51, pdir)
+                    mut_fn(pdir)
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(pdir)
+
+    def test_wave3_h5mota_51_full_51f_trade_tool_deltas_and_tower_analysis(self):
+        """Wave 3 ratchet: full 51F h5mota_51 (MT47 earthquake trade_tool_deltas) must pass TowerAnalysis cleanly."""
+        from mota.static_solver import TowerAnalysis
+
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(src51)
+        self.assertEqual(len(tower.floor_dims), 51)
+        self.assertTrue(tower.trade_tool_deltas, "MT47 earthquake merchant must populate trade_tool_deltas")
+        for ev in tower.events:
+            if ev.kind == "trade":
+                self.assertEqual(len(ev.value), 7, "trade event.value must stay a 7-tuple for solver compatibility")
+        analysis = TowerAnalysis(tower)
+        self.assertIsNotNone(analysis.final_stats)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -499,9 +499,11 @@ class H5OracleTests(unittest.TestCase):
         """Anti-cheating guard: solver and IR kernels must NEVER reference leaderboard oracle files."""
         protected_files = [
             PROJECT_ROOT / "mota" / "static_solver.py",
+            PROJECT_ROOT / "mota" / "macro_skeleton.py",
             PROJECT_ROOT / "mota" / "lns_polish.py",
             PROJECT_ROOT / "mota" / "s2_accel.py",
             PROJECT_ROOT / "mota" / "h5_spatial_tools.py",
+            PROJECT_ROOT / "mota" / "h5_script_events.py",
             PROJECT_ROOT / "mota" / "ir.py",
             PROJECT_ROOT / "mota" / "rust_core.py",
             PROJECT_ROOT / "mota" / "fast_kernel.py",
