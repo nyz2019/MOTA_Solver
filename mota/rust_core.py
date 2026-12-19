@@ -490,6 +490,14 @@ def encode_heur_spec(spec):
             bool(horizon_decay),
             [float(concave_beta), float(concave_ratio)],
         )
+    if kind == "shop_exchange_marginal":
+        _, atk_mult, def_mult, key_cost_scale, gold_mult, horizon_decay, concave_beta, concave_ratio = spec
+        return (
+            7,
+            (float(atk_mult), float(def_mult), float(key_cost_scale), float(gold_mult)),
+            bool(horizon_decay),
+            [float(concave_beta), float(concave_ratio)],
+        )
     if kind == "smooth_stat":
         _, atk_mult, def_mult, ward_mult, key_weight = spec
         return (2, (float(atk_mult), float(def_mult), float(ward_mult), float(key_weight)), False, None)

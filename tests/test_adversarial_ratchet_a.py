@@ -1151,6 +1151,168 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, 100)
         self.assertGreater(low, 0)
 
+    def test_wave2_nonshop_2d_pareto_ad_preserves_stat_pivot(self):
+        """Wave 2 ratchet: non-shop 2D (ATK, DEF) Pareto-frontier seed preservation
+        and 5-bin tilt stratification preserve extreme ATK/DEF trajectories under
+        a narrow beam so late-game armor-break guards remain solvable."""
+        from mota.static_solver import Node, _smooth_stat_priority, select_diverse_beam
+
+        # Real non-shop StaticTowerIR: 3 parallel branches behind 1-key yellow doors
+        # (hero has 1 yellow key):
+        # - Branch A (ATK-heavy): +12 ATK gem -> breaks FinalGuard (DEF=20)
+        # - Branch B (DEF-heavy): +12 DEF gem -> high defense, cannot break FinalGuard
+        # - Branch C (HP-heavy):  +400 HP potion -> highest naive HP score, cannot break FinalGuard
+        cells = {
+            (1, 0, 0), (1, 1, 0),  # start + key
+            (1, -1, 0), (1, -2, 0),  # Branch A door + ATK+12
+            (1, 0, -1), (1, 0, -2),  # Branch B door + DEF+12
+            (1, 0, 1), (1, 0, 2),    # Branch C door + HP+400
+            (1, 2, 0), (1, 3, 0),    # FinalGuard + Exit
+        }
+        events = [
+            EventIR(1, (1, 1, 0), "key", 0, "YKey"),
+            EventIR(2, (1, -1, 0), "door", 0, "DoorA"),
+            EventIR(3, (1, -2, 0), "stat", (2, 12), "AtkGem"),
+            EventIR(4, (1, 0, -1), "door", 0, "DoorB"),
+            EventIR(5, (1, 0, -2), "stat", (3, 12), "DefGem"),
+            EventIR(6, (1, 0, 1), "door", 0, "DoorC"),
+            EventIR(7, (1, 0, 2), "hp", 400, "BigPot"),
+            EventIR(8, (1, 2, 0), "monster", (40, 15, 20, 0, 0, False, 1), "FinalGuard"),
+            EventIR(9, (1, 3, 0), "goal", 1, "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 12, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_wave2_nonshop_pareto_ad",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertFalse(an.has_shops)
+
+        # Direct select_diverse_beam(pareto_ad=True) check with 6 states of same sig
+        # where 4 HP-heavy balanced states outscore the ATK-heavy and DEF-heavy Pareto extremes.
+        st_bal = [
+            IRState((1, 0, 0), 500 - i * 10, 12, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+            for i in range(4)
+        ]
+        st_atk = IRState((1, 0, 0), 120, 24, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        st_def = IRState((1, 0, 0), 120, 12, 22, 0, 0, 0, (0, 0, 0, 0), 0)
+        entries = [(Node(s), 0, 0, 0, ()) for s in (st_bal + [st_atk, st_def])]
+        # Width=3: without pareto_ad, top-3 by pure HP are all st_bal[0..2];
+        # with pareto_ad=True, both (24,10) and (12,22) lie on the 2D Pareto front
+        # and at least one extreme Pareto seed is guaranteed to survive.
+        picked_no_p = select_diverse_beam(
+            entries, 3, 0, lambda n, _sp: float(n.state.hp), pareto_ad=False
+        )
+        picked_with_p = select_diverse_beam(
+            entries, 3, 0, lambda n, _sp: float(n.state.hp), pareto_ad=True
+        )
+        ad_no_p = {(it[0].state.attack, it[0].state.defense) for it in picked_no_p}
+        ad_with_p = {(it[0].state.attack, it[0].state.defense) for it in picked_with_p}
+        self.assertEqual(ad_no_p, {(12, 10)})
+        self.assertTrue((24, 10) in ad_with_p or (12, 22) in ad_with_p, f"Expected Pareto seed in {ad_with_p}")
+
+        # End-to-end bucketed_beam_search with diversity_mode=2 solves the tower cleanly.
+        h = _smooth_stat_priority(an, 1.0, 1.0, key_weight=0.0)
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 16, an.door_indices, h, lazy_hp=False, diversity_mode=2
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_wave2_shop_exchange_marginal_brake_and_armor_break_floor(self):
+        """Wave 2 ratchet: _shop_exchange_priority(..., marginal_brake=True) brakes
+        stat valuation when remaining monster marginal damage reduction falls below
+        shop HP exchange rate, while preserving the armor-break ATK floor when
+        unbreakable guards remain."""
+        from mota.static_solver import Node
+
+        cells = {(1, x, 0) for x in range(6)} | {(1, 0, 1), (1, 0, -1)}
+        events = [
+            EventIR(1, (1, 1, 0), "gold", 60, "GoldPile"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HolyWater2x"),
+            EventIR(3, (1, 3, 0), "monster", (20, 12, 5, 0, 0, False, 1), "WeakSlime"),
+            EventIR(4, (1, 4, 0), "monster", (80, 20, 22, 0, 0, False, 1), "ArmorGuard"),
+            EventIR(5, (1, 5, 0), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "StatShop",
+                "gold",
+                ("linear", 30, 0),
+                0,
+                (
+                    ShopOption("+1000 HP", None, hp=1000),
+                    ShopOption("+2 ATK", None, attack=2),
+                    ShopOption("+4 DEF", None, defense=4),
+                ),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 0, -1),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        tower = StaticTowerIR(
+            "ratchet_wave2_marginal_brake",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        h_base = _shop_exchange_priority(an, 1.6, 1.4, 0.33, horizon_decay=False, marginal_brake=False)
+        h_mb = _shop_exchange_priority(an, 1.6, 1.4, 0.33, horizon_decay=False, marginal_brake=True)
+
+        # Case 1: Both monsters already dead -> marginal_brake zeros stat weight (prefers HP over stats).
+        done_all_m = (1 << 2) | (1 << 3)
+        st_hp_buy = IRState((1, 0, 0), 1200, 18, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))
+        st_atk_buy = IRState((1, 0, 0), 200, 20, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))
+        self.assertGreater(h_mb(Node(st_hp_buy), None), h_mb(Node(st_atk_buy), None))
+        # Marginal value of +2 ATK when no monsters remain is 0 under marginal_brake, >0 under base.
+        delta_mb_clear = h_mb(Node(st_atk_buy), None) - h_mb(Node(IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))), None)
+        delta_base_clear = h_base(Node(st_atk_buy), None) - h_base(Node(IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))), None)
+        self.assertAlmostEqual(delta_mb_clear, 0.0, places=6)
+        self.assertGreater(delta_base_clear, 100.0)
+
+        # Case 2: ArmorGuard (DEF=22) still alive and unbreakable at ATK=18 -> armor-break floor keeps ATK weight >= base.
+        st_unbreak = IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        st_unbreak_p1 = IRState((1, 0, 0), 200, 19, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        delta_mb_unbreak = h_mb(Node(st_unbreak_p1), None) - h_mb(Node(st_unbreak), None)
+        delta_base_unbreak = h_base(Node(st_unbreak_p1), None) - h_base(Node(st_unbreak), None)
+        self.assertGreaterEqual(delta_mb_unbreak, delta_base_unbreak - 1e-6)
+
+        # Case 3: End-to-end solve with marginal_brake=True verifies cleanly.
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 64, an.door_indices, h_mb, allow_hp_buys=True, diversity_mode=2
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
         for rel in ("mota/lns_polish.py", "mota/s2_accel.py", "mota/macro_skeleton.py"):

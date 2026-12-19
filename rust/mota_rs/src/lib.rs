@@ -229,6 +229,21 @@ mod py_bridge {
                     concave_ratio,
                 }
             }
+            7 => {
+                let (concave_beta, concave_ratio) = match opt_pen.as_deref() {
+                    Some([beta, ratio, ..]) => (*beta, *ratio),
+                    _ => (0.0, 0.0),
+                };
+                HeuristicSpec::ShopExchangeMarginal {
+                    atk_mult: f0,
+                    def_mult: f1,
+                    key_cost_scale: f2,
+                    gold_mult: f3,
+                    horizon_decay: b0,
+                    concave_beta,
+                    concave_ratio,
+                }
+            }
             _ => HeuristicSpec::HpOnly,
         }
     }

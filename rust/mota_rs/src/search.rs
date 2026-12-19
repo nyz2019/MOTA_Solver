@@ -516,8 +516,7 @@ fn select_diverse_beam<B: BitSet>(
         for &(_, _, idx) in &scored {
             let item = &entries[idx];
             let mk = if use_multi_macro {
-                let mut key: u64 = 0;
-                if core.has_shops {
+                let mut key: u64 = if core.has_shops {
                     let da = (item.state.attack - core.init_attack) as f64;
                     let dd = (item.state.defense - core.init_defense) as f64 * core.def_scale;
                     let tot = (da.abs() + dd.abs()).max(1.0);
@@ -555,7 +554,7 @@ fn select_diverse_beam<B: BitSet>(
                             }
                         }
                     }
-                    key = (((tilt as i32 + 10) as u64) << 2)
+                    let mut k = (((tilt as i32 + 10) as u64) << 2)
                         | (u64::from(hoard) << 1)
                         | u64::from(trade_hoard);
                     if diversity_mode == 2 && core.shops.len() > 1 {
@@ -565,9 +564,27 @@ fn select_diverse_beam<B: BitSet>(
                                 smask |= 1u64 << si;
                             }
                         }
-                        key = (key << 8) | smask;
+                        k = (k << 8) | smask;
                     }
-                }
+                    k
+                } else {
+                    let da = (item.state.attack - core.init_attack) as f64;
+                    let dd = (item.state.defense - core.init_defense) as f64;
+                    let tot = (da.abs() + dd.abs()).max(1.0);
+                    let ratio = (da - dd) / tot;
+                    let tilt: i8 = if ratio > 0.45 {
+                        2
+                    } else if ratio > 0.12 {
+                        1
+                    } else if ratio < -0.45 {
+                        -2
+                    } else if ratio < -0.12 {
+                        -1
+                    } else {
+                        0
+                    };
+                    (tilt as i32 + 10) as u64
+                };
                 if !core.perm_src_mask.is_zero() {
                     let pd = item.vis.count_and(&core.perm_src_mask) as u64;
                     key = (key << 8) | (pd & 0xff);
@@ -622,8 +639,72 @@ fn select_diverse_beam<B: BitSet>(
 
     let mut selected_indices = Vec::with_capacity(width);
     let mut skipped_indices = Vec::new();
+    let mut picked = vec![false; scored.len()];
+
+    // Wave 2: 2D (attack, defense) Pareto-frontier seed preservation for non-shop conversion towers.
+    if diversity_mode >= 2 && !core.has_shops && scored.len() > width {
+        let mut best_by_ad: FxHashMap<(i64, i64), usize> = FxHashMap::default();
+        for (rank_pos, &(_, _, idx)) in scored.iter().enumerate() {
+            let st = &entries[idx].state;
+            best_by_ad.entry((st.attack, st.defense)).or_insert(rank_pos);
+        }
+        let mut ad_pts: Vec<(i64, i64, usize)> = best_by_ad
+            .into_iter()
+            .map(|((a, d), rp)| (a, d, rp))
+            .collect();
+        ad_pts.sort_by(|x, y| y.0.cmp(&x.0).then_with(|| y.1.cmp(&x.1)));
+        let mut pareto_ranks: Vec<usize> = Vec::new();
+        let mut best_def = i64::MIN;
+        for (_, d, rp) in ad_pts {
+            if d > best_def {
+                pareto_ranks.push(rp);
+                best_def = d;
+            }
+        }
+        if pareto_ranks.len() >= 2 {
+            let pareto_cap = (width / 5).max(1).min(pareto_ranks.len());
+            let pn = pareto_ranks.len();
+            for k in 0..pareto_cap {
+                let p_i = if pareto_cap > 1 {
+                    (k * (pn - 1)) / (pareto_cap - 1)
+                } else {
+                    0
+                };
+                let rank_pos = pareto_ranks[p_i];
+                if picked[rank_pos] {
+                    continue;
+                }
+                let idx = scored[rank_pos].2;
+                let item = &entries[idx];
+                let gdist = if use_goal_bonus {
+                    core.min_goal_dist(&item.vis)
+                } else {
+                    0
+                };
+                let mut sig_done = B::zero(core.words);
+                sig_done.assign_and(&item.state.done, sig_mask);
+                let sig = BeamSig::Plain(gdist, sig_done);
+                picked[rank_pos] = true;
+                *group_counts.entry(sig).or_insert(0) += 1;
+                if use_macro {
+                    let mk = macro_keys[rank_pos];
+                    *macro_counts.entry(mk).or_insert(0) += 1;
+                }
+                selected_indices.push(idx);
+                if selected_indices.len() == width {
+                    break;
+                }
+            }
+        }
+    }
 
     for (rank_pos, &(_, _, idx)) in scored.iter().enumerate() {
+        if picked[rank_pos] {
+            continue;
+        }
+        if selected_indices.len() == width {
+            break;
+        }
         let item = &entries[idx];
         let gdist = if use_goal_bonus {
             core.min_goal_dist(&item.vis)

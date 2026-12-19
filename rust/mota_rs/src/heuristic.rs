@@ -35,6 +35,15 @@ pub enum HeuristicSpec {
         concave_beta: f64,
         concave_ratio: f64,
     },
+    ShopExchangeMarginal {
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+        horizon_decay: bool,
+        concave_beta: f64,
+        concave_ratio: f64,
+    },
     SmoothStat {
         atk_mult: f64,
         def_mult: f64,
@@ -314,6 +323,10 @@ pub struct ShopExchangeRuntime {
     concave_beta: f64,
     concave_ratio: f64,
     guard_boss_idx: Option<usize>,
+    marginal_brake: bool,
+    atk_unit: f64,
+    def_unit: f64,
+    mb_scales: Vec<(usize, f64)>,
 }
 
 impl ShopExchangeRuntime {
@@ -357,6 +370,31 @@ impl ShopExchangeRuntime {
         horizon_decay: bool,
         concave_beta: f64,
         concave_ratio: f64,
+    ) -> Self {
+        Self::new_full(
+            core,
+            atk_mult,
+            def_mult,
+            key_cost_scale,
+            gold_mult,
+            horizon_decay,
+            concave_beta,
+            concave_ratio,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_full<B: BitSet>(
+        core: &TowerCore<B>,
+        atk_mult: f64,
+        def_mult: f64,
+        key_cost_scale: f64,
+        gold_mult: f64,
+        horizon_decay: bool,
+        concave_beta: f64,
+        concave_ratio: f64,
+        marginal_brake: bool,
     ) -> Self {
         let mut hp_rates = [core.best_hp_per_gold, core.best_hp_per_xp, core.best_hp_per_lp];
         let counts = ShopCountArray::from_slice(&core.init_shop_counts, core.num_counters);
@@ -566,6 +604,17 @@ impl ShopExchangeRuntime {
             None
         };
 
+        let mut mb_scales = Vec::new();
+        if marginal_brake {
+            for (ei, ev) in core.events.iter().enumerate() {
+                if let crate::model::EventKindData::Scale { hp_n, hp_d, .. } = ev {
+                    if *hp_d > 0 && *hp_n > *hp_d {
+                        mb_scales.push((ei, *hp_n as f64 / *hp_d as f64));
+                    }
+                }
+            }
+        }
+
         Self {
             attack_weight: atk_mult * atk_unit,
             defense_weight: def_mult * def_unit,
@@ -580,6 +629,10 @@ impl ShopExchangeRuntime {
             concave_beta: concave_beta.clamp(0.0, 1.0),
             concave_ratio: concave_ratio.max(0.0),
             guard_boss_idx,
+            marginal_brake,
+            atk_unit,
+            def_unit,
+            mb_scales,
         }
     }
 
@@ -594,7 +647,7 @@ impl ShopExchangeRuntime {
             let sum_k: i64 = (0..core.num_keys).map(|c| state.keys.get(c) as i64).sum();
             key_score = 50.0 * sum_k as f64;
         }
-        let (eff_atk_w, eff_def_w, boss_pen) = if self.horizon_decay && core.total_work > 0 {
+        let (mut eff_atk_w, mut eff_def_w, boss_pen) = if self.horizon_decay && core.total_work > 0 {
             let tw = core.total_work as f64;
             let dw = (core.work_mask.count_and(&state.done) as usize).min(core.total_work) as f64;
             let rem_frac = (tw - dw) / tw;
@@ -630,6 +683,90 @@ impl ShopExchangeRuntime {
         } else {
             (self.attack_weight, self.defense_weight, 0.0)
         };
+        if self.marginal_brake {
+            let mut rem_hp_mult = 1.0f64;
+            for &(si, sm) in &self.mb_scales {
+                if !state.done.test(si) {
+                    rem_hp_mult *= sm;
+                }
+            }
+            if rem_hp_mult > 8.0 {
+                rem_hp_mult = 8.0;
+            }
+            let ref_hp = state.hp.max(1000);
+            let mut marg_atk = 0.0f64;
+            let mut marg_def = 0.0f64;
+            let mut rem_weight = 0.0f64;
+            let mut unbreak_cnt: u32 = 0;
+            for mt in core.monster_types.iter() {
+                let done_c = mt.mask.count_and(&state.done);
+                let rem_c = mt.total_count.saturating_sub(done_c);
+                if rem_c == 0 {
+                    continue;
+                }
+                let w = if mt.has_mandatory { 1.0 } else { 0.35 };
+                let eff_w = w * rem_c as f64;
+                rem_weight += eff_w;
+                let bl0 = crate::combat::battle_loss_enemy(
+                    &mt.enemy,
+                    state.attack,
+                    state.defense,
+                    state.ward,
+                    core.use_ward,
+                    core.difficulty,
+                    ref_hp,
+                );
+                match bl0 {
+                    None => {
+                        unbreak_cnt += rem_c;
+                        marg_atk += eff_w * (self.atk_unit * rem_hp_mult * 1.5);
+                    }
+                    Some(l0) if l0 > 0 => {
+                        if let Some(la) = crate::combat::battle_loss_enemy(
+                            &mt.enemy,
+                            state.attack + 1,
+                            state.defense,
+                            state.ward,
+                            core.use_ward,
+                            core.difficulty,
+                            ref_hp,
+                        ) {
+                            if la < l0 {
+                                marg_atk += eff_w * (l0 - la) as f64;
+                            }
+                        }
+                        if let Some(ld) = crate::combat::battle_loss_enemy(
+                            &mt.enemy,
+                            state.attack,
+                            state.defense + 1,
+                            state.ward,
+                            core.use_ward,
+                            core.difficulty,
+                            ref_hp,
+                        ) {
+                            if ld < l0 {
+                                marg_def += eff_w * (l0 - ld) as f64;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if rem_weight == 0.0 {
+                eff_atk_w = 0.0;
+                eff_def_w = 0.0;
+            } else {
+                let atk_thresh = (self.atk_unit * rem_hp_mult).max(1.0);
+                let def_thresh = (self.def_unit * rem_hp_mult).max(1.0);
+                let mut atk_dyn = (marg_atk / atk_thresh).clamp(0.12, 1.35);
+                if unbreak_cnt > 0 && atk_dyn < 1.0 {
+                    atk_dyn = 1.0;
+                }
+                let def_dyn = (marg_def / def_thresh).clamp(0.08, 1.35);
+                eff_atk_w *= atk_dyn;
+                eff_def_w *= def_dyn;
+            }
+        }
         let stat_score = if self.concave_beta > 0.0 && self.concave_ratio > 0.0 {
             let a = (state.attack as f64).max(1.0);
             let d = (state.defense as f64).max(1.0);
@@ -1596,6 +1733,25 @@ impl HeuristicRuntime {
                 *horizon_decay,
                 *concave_beta,
                 *concave_ratio,
+            )),
+            HeuristicSpec::ShopExchangeMarginal {
+                atk_mult,
+                def_mult,
+                key_cost_scale,
+                gold_mult,
+                horizon_decay,
+                concave_beta,
+                concave_ratio,
+            } => HeuristicRuntime::ShopExchange(ShopExchangeRuntime::new_full(
+                core,
+                *atk_mult,
+                *def_mult,
+                *key_cost_scale,
+                *gold_mult,
+                *horizon_decay,
+                *concave_beta,
+                *concave_ratio,
+                true,
             )),
             HeuristicSpec::SmoothStat {
                 atk_mult,
