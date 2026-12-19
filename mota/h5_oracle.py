@@ -76,7 +76,7 @@ HISTORICAL_CALIBRATION_KEYS = frozenset({
 DEFAULT_H5_STAGING = PROJECT_ROOT / "outputs" / "_h5_probe_staging"
 DEFAULT_H5_DISCOVERY_LOG = PROJECT_ROOT / "outputs" / "H5_DISCOVERY_LOG_20261218.json"
 DEFAULT_HALL_OF_FAME_DIR = PROJECT_ROOT / "outputs" / "hall_of_fame_routes"
-DEFAULT_HOF_MILESTONE_KEYS = frozenset({"h5mota_24", "h5mota_51"})
+DEFAULT_MILESTONE_DIR = PROJECT_ROOT / "outputs" / "milestone_routes"
 _DISCOVERY_SKIP_TAGS = frozenset({"技能塔", "随机塔", "多角色", "境界塔"})
 DEFAULT_DISCOVERY_QUERIES = (
     {"label": "title_rescue_new", "sections": (0, 1), "sortmode": "new", "tags": (), "title": "拯救", "pages": (1, 2, 3)},
@@ -2401,6 +2401,7 @@ def _refresh_hof_index(out_dir):
                 "optimality_ratio": meta.get("optimality_ratio"),
                 "native_js_verified": meta.get("native_js_verified"),
                 "has_native_sprites": meta.get("has_native_sprites"),
+                "archive_bucket": meta.get("archive_bucket", "hall_of_fame"),
                 "html_file": meta.get("html_file"),
                 "archived_at": meta.get("archived_at"),
             }
@@ -2432,16 +2433,22 @@ def archive_hall_of_fame_html(
     native_js_result=None,
     verify_native_js=True,
     out_dir=DEFAULT_HALL_OF_FAME_DIR,
+    milestone_out_dir=None,
+    allow_milestone=False,
     asset_dir="auto",
-    min_ratio=0.95,
-    milestone_keys=DEFAULT_HOF_MILESTONE_KEYS,
+    min_ratio=1.0,
     force=False,
 ):
-    """Archive a native-JS-verified Hall-of-Fame or milestone route into standalone HTML + JSON.
+    """Archive a strict 100% MAX Hall-of-Fame route (or divert explicit milestones).
 
-    Only overwrites an existing archive for the same (corpus_key, difficulty, milestone) when
-    the new route achieves a deeper stage or strictly higher exit_hp (or equal exit_hp with
-    fewer steps), unless ``force=True``.
+    ``hall_of_fame_routes/`` strictly admits ONLY non-sliced full-tower completions with
+    ``oracle_status == "OPTIMAL_MATCH"`` (100% human Top-1 MAX) dual-verified by
+    ``verify_records(require_economy=True)`` and ``verify_route_with_native_js``
+    (``ok=True`` and ``winTriggered=True``).
+
+    When ``milestone`` (or ``tower.metadata["max_floor_id"]``) or ``allow_milestone=True``
+    is explicitly passed for a partial slice or non-MAX first-clear route, the archive is
+    diverted to ``milestone_routes/`` so ``hall_of_fame_routes/`` stays 100% pure MAX.
     """
     from .staged_relay import _verify_records_with_deferred_spawns
     from .visualizer import build_route_payload, render_route_html
@@ -2452,27 +2459,48 @@ def archive_hall_of_fame_html(
 
     diff_norm = str(difficulty or "default")
     end_norm = str(ending or "default")
-    mile_norm = str(milestone).strip() if milestone else None
+    meta_slice = (
+        tower.metadata.get("max_floor_id")
+        if isinstance(getattr(tower, "metadata", None), dict)
+        else None
+    )
+    mile_norm = str(milestone or meta_slice).strip() if (milestone or meta_slice) else None
 
-    # 1. Strict IR economy verification (supporting deferred-spawn walk cells & partial milestones)
-    verify_view = tower
-    if mile_norm:
-        last_rec = rec_list[-1]
-        last_pos = last_rec.get("终点") or last_rec.get("位置") or last_rec.get("事件格")
-        if last_pos is None and last_rec.get("步行"):
-            last_pos = last_rec["步行"][-1].get("踏入")
-        if last_pos is not None and tuple(last_pos) != tuple(tower.exit_at):
-            import copy as _copy
+    # 1. Strict IR economy verification (full-tower strict for HOF; partial exit only on explicit milestone)
+    if not mile_norm:
+        final_state, _, lowest_hp = _verify_records_with_deferred_spawns(tower, rec_list)
+        if tuple(final_state.at) != tuple(tower.exit_at):
+            return {
+                "archived": False,
+                "status": "not_full_tower_completion",
+                "corpus_key": corpus_key,
+            }
+    else:
+        try:
+            final_state, _, lowest_hp = _verify_records_with_deferred_spawns(tower, rec_list)
+        except ValueError:
+            last_rec = rec_list[-1]
+            last_pos = (
+                last_rec.get("结算落点")
+                or last_rec.get("终点")
+                or last_rec.get("事件格")
+                or last_rec.get("位置")
+            )
+            if last_pos is None and last_rec.get("步行"):
+                last_pos = last_rec["步行"][-1].get("踏入")
+            verify_view = tower
+            if last_pos is not None and tuple(last_pos) != tuple(tower.exit_at):
+                import copy as _copy
 
-            verify_view = _copy.copy(tower)
-            verify_view.exit_at = tuple(last_pos)
-            verify_view.required = 0
-    final_state, _, lowest_hp = _verify_records_with_deferred_spawns(verify_view, rec_list)
+                verify_view = _copy.copy(tower)
+                verify_view.exit_at = tuple(last_pos)
+                verify_view.required = 0
+            final_state, _, lowest_hp = _verify_records_with_deferred_spawns(verify_view, rec_list)
     exit_hp = int(final_state.hp)
     steps_count = len(rec_list)
 
     # 2. Evaluate against leaderboard oracle if not supplied
-    if oracle_info is None and oracle_data is not None:
+    if oracle_info is None and oracle_data is not None and not mile_norm:
         trial_stub = {
             "status": "verified",
             "exit_hp": exit_hp,
@@ -2489,7 +2517,10 @@ def archive_hall_of_fame_html(
         )
         oracle_info = ev_rows[0] if ev_rows else {}
     oracle_info = dict(oracle_info or {})
-    oracle_status = oracle_info.get("oracle_status") or ("MILESTONE" if mile_norm else "NO_ORACLE_SCORE")
+    if mile_norm:
+        oracle_status = "MILESTONE"
+    else:
+        oracle_status = oracle_info.get("oracle_status") or "NO_ORACLE_SCORE"
     top1_score = oracle_info.get("top1_score")
     opt_ratio = oracle_info.get("optimality_ratio")
 
@@ -2536,11 +2567,38 @@ def archive_hall_of_fame_html(
                 "native_js": js_res,
             }
 
-    # 4. Eligibility check: OPTIMAL_MATCH, >= min_ratio, milestone tower/slice, or force
-    is_milestone = bool(mile_norm) or (corpus_key in (milestone_keys or ()))
-    is_optimal = oracle_status == "OPTIMAL_MATCH"
-    is_high_ratio = (opt_ratio is not None and float(opt_ratio) >= float(min_ratio))
-    if not force and not (is_optimal or is_high_ratio or is_milestone):
+    # 4. Strict 100% MAX Hall-of-Fame admission vs. explicit milestone diversion
+    out_path_raw = Path(out_dir)
+    direct_milestone_target = out_path_raw.name == "milestone_routes"
+    eff_min_ratio = max(1.0, float(min_ratio))
+    is_strict_max_hof = (
+        mile_norm is None
+        and oracle_status == "OPTIMAL_MATCH"
+        and (top1_score is None or int(exit_hp) == int(top1_score))
+        and (opt_ratio is None or float(opt_ratio) >= eff_min_ratio)
+        and js_ok
+        and js_win
+    )
+    explicit_milestone_archive = bool(
+        mile_norm is not None
+        or allow_milestone
+        or milestone_out_dir is not None
+        or direct_milestone_target
+    )
+    if is_strict_max_hof and not direct_milestone_target:
+        archive_bucket = "hall_of_fame"
+        out_path = out_path_raw
+    elif explicit_milestone_archive:
+        archive_bucket = "milestone"
+        if milestone_out_dir is not None:
+            out_path = Path(milestone_out_dir)
+        elif direct_milestone_target:
+            out_path = out_path_raw
+        elif out_path_raw == DEFAULT_HALL_OF_FAME_DIR:
+            out_path = DEFAULT_MILESTONE_DIR
+        else:
+            out_path = out_path_raw.parent / "milestone_routes"
+    else:
         return {
             "archived": False,
             "status": "below_hof_threshold",
@@ -2551,7 +2609,6 @@ def archive_hall_of_fame_html(
         }
 
     # 5. Monotonic record-improvement gate
-    out_path = Path(out_dir)
     out_path.mkdir(parents=True, exist_ok=True)
     stem_parts = [_sanitize_hof_token(corpus_key, "tower"), _sanitize_hof_token(diff_norm, "default")]
     if mile_norm:
@@ -2615,6 +2672,7 @@ def archive_hall_of_fame_html(
         "native_js_win_triggered": js_win,
         "native_js_steps": int(js_res.get("stepsExecuted", steps_count)) if js_res else None,
         "has_native_sprites": bool(payload["summary"].get("has_native_sprites")),
+        "archive_bucket": archive_bucket,
         "html_file": html_path.name,
         "html_bytes": len(html_text.encode("utf-8")),
         "archived_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -2636,6 +2694,7 @@ def archive_hall_of_fame_html(
         "oracle_status": oracle_status,
         "optimality_ratio": meta_obj["optimality_ratio"],
         "has_native_sprites": meta_obj["has_native_sprites"],
+        "archive_bucket": archive_bucket,
         "html_path": str(html_path),
         "meta_path": str(meta_path),
     }
@@ -2653,8 +2712,10 @@ def archive_hall_of_fame_from_project(
     corpus_root=DEFAULT_H5_CORPUS,
     fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
     out_dir=DEFAULT_HALL_OF_FAME_DIR,
+    milestone_out_dir=None,
+    allow_milestone=False,
     asset_dir="auto",
-    min_ratio=0.95,
+    min_ratio=1.0,
     force=False,
 ):
     """Solve a single H5 project, verify with native Node.js, and archive to Hall of Fame HTML."""
@@ -2692,6 +2753,8 @@ def archive_hall_of_fame_from_project(
         oracle_data=oracle_data,
         verify_native_js=True,
         out_dir=out_dir,
+        milestone_out_dir=milestone_out_dir,
+        allow_milestone=allow_milestone,
         asset_dir=asset_dir,
         min_ratio=min_ratio,
         force=force,
@@ -2764,15 +2827,10 @@ def generate_oracle_gap_report(
             if not ckey:
                 continue
             status_e = ev.get("oracle_status")
-            ratio_e = ev.get("optimality_ratio")
-            if (
-                status_e == "OPTIMAL_MATCH"
-                or (ratio_e is not None and float(ratio_e) >= 0.95)
-                or ckey in DEFAULT_HOF_MILESTONE_KEYS
-            ):
+            if status_e == "OPTIMAL_MATCH":
                 archive_hall_of_fame_from_project(
                     ckey,
-                    difficulty=str(trial.get("difficulty") or "default"),
+                    difficulty=str(trial.get("difficulty") or ev.get("aligned_difficulty") or "default"),
                     seconds=archive_seconds,
                     oracle_path=oracle_path,
                     corpus_root=corpus_root,
@@ -2871,11 +2929,13 @@ def main(argv=None):
     p_arc.add_argument("--max-floor-id", default=None, help="Optional milestone floor slice (e.g. MT10)")
     p_arc.add_argument("--seconds", type=float, default=15.0, help="Solver time budget in seconds")
     p_arc.add_argument("--width", type=int, default=None, help="Optional solver beam width override")
-    p_arc.add_argument("--out-dir", type=Path, default=DEFAULT_HALL_OF_FAME_DIR, help="Output directory for HTML + JSON")
+    p_arc.add_argument("--out-dir", type=Path, default=DEFAULT_HALL_OF_FAME_DIR, help="Output directory for 100%% MAX Hall-of-Fame HTML + JSON")
+    p_arc.add_argument("--milestone-out-dir", type=Path, default=None, help="Output directory for milestone or first-clear non-MAX routes (default: outputs/milestone_routes)")
+    p_arc.add_argument("--allow-milestone", action="store_true", help="Divert verified non-MAX first-clear routes to milestone_routes instead of rejecting")
     p_arc.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Leaderboard oracle JSON")
     p_arc.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
-    p_arc.add_argument("--min-ratio", type=float, default=0.95, help="Minimum optimality ratio for auto-archiving")
-    p_arc.add_argument("--force", action="store_true", help="Force archive even below threshold or non-improving")
+    p_arc.add_argument("--min-ratio", type=float, default=1.0, help="Minimum optimality ratio (strict 1.0 OPTIMAL_MATCH enforced for Hall of Fame)")
+    p_arc.add_argument("--force", action="store_true", help="Force overwrite existing archive even when score/steps did not improve")
 
     args = parser.parse_args(argv)
 
@@ -3011,6 +3071,8 @@ def main(argv=None):
             oracle_path=args.oracle,
             corpus_root=args.corpus,
             out_dir=args.out_dir,
+            milestone_out_dir=args.milestone_out_dir,
+            allow_milestone=args.allow_milestone,
             min_ratio=args.min_ratio,
             force=args.force,
         )

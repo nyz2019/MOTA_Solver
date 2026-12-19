@@ -681,8 +681,9 @@ class H5OracleTests(unittest.TestCase):
         records = tower.unpack_route(sol)
 
         with tempfile.TemporaryDirectory() as tmp:
-            hof_dir = Path(tmp) / "hof"
-            # 1. Rejected when native JS fails
+            hof_dir = Path(tmp) / "hall_of_fame_routes"
+            mile_dir = Path(tmp) / "milestone_routes"
+            # 1. Rejected when native JS fails or lacks winTriggered
             r_fail = archive_hall_of_fame_html(
                 tower,
                 records,
@@ -694,19 +695,70 @@ class H5OracleTests(unittest.TestCase):
             self.assertFalse(r_fail["archived"])
             self.assertEqual(r_fail["status"], "native_js_failed")
 
-            # 2. Rejected when below 95% threshold and not a milestone tower
-            r_low = archive_hall_of_fame_html(
+            r_nowin = archive_hall_of_fame_html(
                 tower,
                 records,
                 corpus_key="h5mota_test_hof",
-                oracle_info={"oracle_status": "SUBOPTIMAL_GAP", "top1_score": 500, "optimality_ratio": 0.24},
-                native_js_result={"ok": True, "winTriggered": True, "stepsExecuted": len(records)},
+                oracle_info={"oracle_status": "OPTIMAL_MATCH", "top1_score": 120, "optimality_ratio": 1.0},
+                native_js_result={"ok": True, "winTriggered": False, "stepsExecuted": len(records)},
                 out_dir=hof_dir,
             )
-            self.assertFalse(r_low["archived"])
-            self.assertEqual(r_low["status"], "below_hof_threshold")
+            self.assertFalse(r_nowin["archived"])
+            self.assertEqual(r_nowin["status"], "native_js_no_win_trigger")
 
-            # 3. Archived on OPTIMAL_MATCH
+            # 2. Rejected when SUBOPTIMAL_GAP (even 98.0% near-MAX or former milestone tower keys, even with force=True)
+            for ckey, ratio, force_flag in (
+                ("h5mota_point_practice", 0.98, False),
+                ("h5mota_24", 0.076, False),
+                ("h5mota_test_hof", 0.99, True),
+            ):
+                r_low = archive_hall_of_fame_html(
+                    tower,
+                    records,
+                    corpus_key=ckey,
+                    oracle_info={"oracle_status": "SUBOPTIMAL_GAP", "top1_score": 122, "optimality_ratio": ratio},
+                    native_js_result={"ok": True, "winTriggered": True, "stepsExecuted": len(records)},
+                    out_dir=hof_dir,
+                    min_ratio=0.95,
+                    force=force_flag,
+                )
+                self.assertFalse(r_low["archived"])
+                self.assertEqual(r_low["status"], "below_hof_threshold")
+            self.assertFalse(hof_dir.exists())
+
+            # 3. Explicit milestone slice (partial prefix) or first-clear non-MAX route is diverted to milestone_routes/
+            r_slice = archive_hall_of_fame_html(
+                tower,
+                records[:1],
+                corpus_key="h5mota_51",
+                milestone="MT10",
+                oracle_info={"oracle_status": "OPTIMAL_MATCH", "top1_score": 120, "optimality_ratio": 1.0},
+                native_js_result={"ok": True, "winTriggered": False, "stepsExecuted": 1},
+                out_dir=hof_dir,
+            )
+            self.assertTrue(r_slice["archived"])
+            self.assertEqual(r_slice["archive_bucket"], "milestone")
+            self.assertEqual(r_slice["oracle_status"], "MILESTONE")
+            self.assertEqual(Path(r_slice["html_path"]).parent, mile_dir)
+            self.assertFalse(hof_dir.exists())
+
+            r_first_clear = archive_hall_of_fame_html(
+                tower,
+                records,
+                corpus_key="h5mota_point_practice",
+                oracle_info={"oracle_status": "SUBOPTIMAL_GAP", "top1_score": 125, "optimality_ratio": 0.96},
+                native_js_result={"ok": True, "winTriggered": True, "stepsExecuted": len(records)},
+                out_dir=hof_dir,
+                allow_milestone=True,
+            )
+            self.assertTrue(r_first_clear["archived"])
+            self.assertEqual(r_first_clear["archive_bucket"], "milestone")
+            self.assertEqual(Path(r_first_clear["html_path"]).parent, mile_dir)
+            self.assertFalse(hof_dir.exists())
+            mile_idx = json.loads((mile_dir / "INDEX.json").read_text(encoding="utf-8"))
+            self.assertEqual(mile_idx["count"], 2)
+
+            # 4. Strict 100% MAX OPTIMAL_MATCH full-tower dual-verified route enters hall_of_fame_routes/
             r_ok = archive_hall_of_fame_html(
                 tower,
                 records,
@@ -717,14 +769,18 @@ class H5OracleTests(unittest.TestCase):
             )
             self.assertTrue(r_ok["archived"])
             self.assertEqual(r_ok["status"], "archived")
+            self.assertEqual(r_ok["archive_bucket"], "hall_of_fame")
+            self.assertEqual(Path(r_ok["html_path"]).parent, hof_dir)
             self.assertTrue(Path(r_ok["html_path"]).is_file())
             self.assertTrue(Path(r_ok["meta_path"]).is_file())
             self.assertTrue((hof_dir / "INDEX.json").is_file())
+            hof_idx = json.loads((hof_dir / "INDEX.json").read_text(encoding="utf-8"))
+            self.assertEqual(hof_idx["count"], 1)
             html_txt = Path(r_ok["html_path"]).read_text(encoding="utf-8")
             self.assertIn("荣誉室测试塔", html_txt)
             self.assertIn('id="route-data"', html_txt)
 
-            # 4. Monotonic gate: identical or worse score does not overwrite
+            # 5. Monotonic gate: identical or worse score does not overwrite
             r_keep = archive_hall_of_fame_html(
                 tower,
                 records,
