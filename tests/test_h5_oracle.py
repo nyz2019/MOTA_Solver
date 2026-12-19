@@ -500,6 +500,7 @@ class H5OracleTests(unittest.TestCase):
         protected_files = [
             PROJECT_ROOT / "mota" / "static_solver.py",
             PROJECT_ROOT / "mota" / "macro_skeleton.py",
+            PROJECT_ROOT / "mota" / "staged_relay.py",
             PROJECT_ROOT / "mota" / "lns_polish.py",
             PROJECT_ROOT / "mota" / "s2_accel.py",
             PROJECT_ROOT / "mota" / "h5_spatial_tools.py",

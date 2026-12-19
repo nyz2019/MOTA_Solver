@@ -1055,6 +1055,67 @@ class AdversarialRatchetBTests(unittest.TestCase):
         analysis = TowerAnalysis(tower)
         self.assertIsNotNone(analysis.final_stats)
 
+    def test_wave2_staged_relay_discover_and_pareto_seeds(self):
+        """Wave 2: discover_stage_milestones & extract_pareto_seeds on real 51F h5mota_51 (zero stubs)."""
+        from dataclasses import replace as dc_replace
+        from mota.ir import Node
+        from mota.staged_relay import discover_stage_milestones, extract_pareto_seeds
+
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(src51)
+        milestones = discover_stage_milestones(tower)
+        self.assertGreaterEqual(len(milestones), 4, "51F tower must auto-discover >=4 topological stages")
+        self.assertTrue(milestones[-1].is_final)
+        self.assertIsNone(milestones[-1].target_comp)
+        for st in milestones[:-1]:
+            self.assertFalse(st.is_final)
+            self.assertIsNotNone(st.target_comp)
+            self.assertIsNotNone(st.allowed_event_mask)
+            self.assertGreater(st.allowed_event_mask.bit_count(), 0)
+
+        # Build real Node instances from tower.initial to test multi-axis Pareto retention.
+        base = tower.initial
+        n_hp = Node(dc_replace(base, hp=5000, attack=20, defense=20, gold=10))
+        n_atk = Node(dc_replace(base, hp=500, attack=120, defense=15, gold=10))
+        n_def = Node(dc_replace(base, hp=500, attack=15, defense=120, gold=10))
+        n_tools = Node(dc_replace(base, hp=400, attack=15, defense=15, tools=(1, 1, 0, 0, 0, 0, 0, 0)))
+        n_dom = Node(dc_replace(base, hp=300, attack=10, defense=10, gold=0))
+        seeds = extract_pareto_seeds([n_hp, n_atk, n_def, n_tools, n_dom], max_seeds=4)
+        self.assertEqual(len(seeds), 4)
+        self.assertIn(n_hp, seeds)
+        self.assertIn(n_atk, seeds)
+        self.assertIn(n_def, seeds)
+        self.assertIn(n_tools, seeds)
+        self.assertNotIn(n_dom, seeds)
+
+    def test_wave2_staged_relay_h5mota_51_mt10_and_native_js(self):
+        """Wave 2: solve_staged_relay on real h5mota_51 MT10 passes verify_records + authentic Node.js mota-js."""
+        from mota.h5_native_oracle import verify_route_with_native_js
+        from mota.staged_relay import relay_node_to_records, solve_staged_relay
+
+        root51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51"
+        proj51 = root51 / "project"
+        if not proj51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(root51, max_floor_id="MT10")
+        res = solve_staged_relay(tower, total_seconds=60.0, width=60, min_floor_span=4, max_stages=3)
+        self.assertTrue(res.full_solved, f"h5mota_51 MT10 staged relay must solve (deepest_floor={res.deepest_floor})")
+        self.assertIsNotNone(res.best_node)
+        # Verify unbroken parent chain back to tower.initial.
+        cur = res.best_node
+        while cur.parent is not None:
+            cur = cur.parent
+        self.assertEqual(cur.state, tower.initial)
+        recs = relay_node_to_records(tower, res.best_node, require_complete=True)
+        self.assertGreater(len(recs), 50)
+        js = verify_route_with_native_js(tower, recs, proj51, timeout=45)
+        self.assertTrue(
+            js.get("ok"),
+            f"h5mota_51 MT10 staged relay native JS mismatch: {js.get('firstMismatch') or js.get('error')}",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
