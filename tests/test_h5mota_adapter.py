@@ -2128,25 +2128,25 @@ class H5motaAdapterTests(unittest.TestCase):
     def test_null_level_choose_shops_enemy_null_and_start_text_init(self):
         self.edit(
             "data.js",
-            "shops: [],",
-            "shops: null,",
+            "firstData: {",
+            "firstData: { shops: null, flags: {statusBarItems: null},",
         )
         self.edit(
             "data.js",
-            "floorIds: ['F1', 'F2'],",
-            "floorIds: ['F1', 'F2'], levelChoose: null,",
+            "floorIds: ['F1', 'F2']}",
+            "floorIds: ['F1', 'F2'], levelChoose: null}",
         )
         self.edit(
             "data.js",
-            "startText: ['Welcome'],",
+            "startText: ['Math.random() appears in dialogue only'],",
             "startText: ['Welcome', {type: 'setValue', name: 'status:hp', value: '55'}, {type: 'setValue', name: 'item:yellowKey', value: '2'}],",
         )
         self.edit(
             "enemys.js",
-            "money: 1, exp: 2",
-            "money: null, exp: null",
+            "atk: 3, def: 0, money: 9, exp: 4,",
+            "atk: null, def: null, money: null, exp: null,",
         )
-        tower = load_h5mota(self.project)
+        tower = load_h5mota(self.root)
         self.assertEqual(tower.initial.hp, 55)
         self.assertEqual(tower.initial.keys[0], 2)
 

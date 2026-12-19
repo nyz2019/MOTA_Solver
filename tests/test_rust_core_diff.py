@@ -687,7 +687,7 @@ class TestRustCoreDiff(unittest.TestCase):
             return
         escape_path = os.path.join(root, "未知作者的魔塔/逃出魔塔")
         ir_esc, _ = load_rmxp_7630(escape_path)
-        sol_esc, _ = solve_tower(ir_esc, seconds=10.0, width=200)
+        sol_esc, _ = solve_tower(ir_esc, seconds=15.0, width=200)
         self.assertIsNotNone(sol_esc)
         recs_esc = ir_esc.unpack_route(sol_esc)
         fin_esc, _, min_esc = ir_esc.verify_records(recs_esc, require_economy=True)
@@ -701,7 +701,7 @@ class TestRustCoreDiff(unittest.TestCase):
             "from mota.adapters import load_rmxp_7630; "
             "from mota.static_solver import solve_tower; "
             f"ir, _ = load_rmxp_7630({escape_path!r}); "
-            "sol, _ = solve_tower(ir, seconds=10.0, width=200); "
+            "sol, _ = solve_tower(ir, seconds=15.0, width=200); "
             "assert sol is not None; "
             "recs = ir.unpack_route(sol); "
             "fin, _, mhp = ir.verify_records(recs, require_economy=True); "

@@ -2802,7 +2802,7 @@ class TowerAnalysis:
                 for cut_mask in cuts_c:
                     if not (done & cut_mask):
                         need += 1
-            if need <= 0:
+            if keys[c] >= need:
                 continue
             avail = keys[c] + (_remaining_sum(total_c, tables_c, done) if total_c else 0)
             if avail < need:
@@ -2813,7 +2813,10 @@ class TowerAnalysis:
         need_gold = self.min_buyable_key_gold(state)
         if need_gold <= 0:
             return True
-        return getattr(state, "gold", 0) + self.rem_gold(state.done) >= need_gold
+        cur_gold = getattr(state, "gold", 0)
+        if cur_gold >= need_gold:
+            return True
+        return cur_gold + self.rem_gold(state.done) >= need_gold
 
     def keys_feasible(self, state):
         """Fast exact key-feasibility check (equivalent to keys_spare(state) is not None)."""
