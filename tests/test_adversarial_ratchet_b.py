@@ -1116,6 +1116,91 @@ class AdversarialRatchetBTests(unittest.TestCase):
             f"h5mota_51 MT10 staged relay native JS mismatch: {js.get('firstMismatch') or js.get('error')}",
         )
 
+    def test_wave2_critic_reject_32873b3_breakable_sword_completeness(self):
+        """CRITIC_REJECT @ 32873b3 (Blocker 4.1): staged_relay must never permanently strip brk_mask."""
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.staged_relay import (
+            discover_stage_milestones,
+            relay_node_to_records,
+            solve_staged_relay,
+        )
+        from mota.static_solver import TowerAnalysis
+
+        for label, one_way_drop in (("two_way_stairs", False), ("one_way_3f_to_4f_drop", True)):
+            with self.subTest(case=label):
+                cells = {(f, x, 1) for f in range(1, 7) for x in range(1, 4)}
+                cells.add((1, 2, 2))
+                cells.add((1, 2, 3))
+                portals = {}
+                for f in range(1, 6):
+                    portals[(f, 3, 1)] = (f + 1, 1, 1)
+                    if not (one_way_drop and f == 3):
+                        portals[(f + 1, 1, 1)] = (f, 3, 1)
+
+                brk = BreakSpec(
+                    item_id="pickaxe",
+                    name="破墙镐",
+                    scope="FACING_1",
+                    target_filter="canBreak",
+                    reusable=False,
+                )
+                events = [
+                    EventIR(id=0, at=(1, 2, 1), kind="tool", value=(0, 1), name="破墙镐"),
+                    EventIR(id=1, at=(1, 2, 2), kind="breakable", value="canBreak", name="藏剑暗墙"),
+                    EventIR(id=2, at=(1, 2, 3), kind="stat", value=((2, 550),), name="神剑"),
+                    EventIR(id=3, at=(3, 2, 1), kind="monster", value=(10, 10, 0, 0, False, False, 0), name="3F小怪"),
+                    EventIR(id=4, at=(4, 2, 1), kind="monster", value=(10, 10, 0, 0, False, False, 0), name="4F小怪"),
+                    EventIR(id=5, at=(6, 2, 1), kind="monster", value=(500, 100, 50, 0, False, False, 1), name="致命守门Boss"),
+                    EventIR(id=6, at=(6, 3, 1), kind="goal", value=None, name="终点"),
+                ]
+                init = IRState(
+                    at=(1, 1, 1),
+                    hp=100,
+                    attack=10,
+                    defense=10,
+                    ward=0,
+                    xp=0,
+                    rank=0,
+                    keys=(0, 0, 0, 0),
+                    done=0,
+                    tools=(0,),
+                )
+                tower = StaticTowerIR(
+                    name=f"ratchet_32873b3_brk_{label}",
+                    cells=cells,
+                    portals=portals,
+                    events=events,
+                    initial=init,
+                    boss_at=(6, 3, 1),
+                    exit_at=(6, 3, 1),
+                    objective="reach_goal",
+                    spatial_tool_defs=(brk,),
+                )
+                analysis = TowerAnalysis(tower)
+                milestones = discover_stage_milestones(tower, analysis, min_floor_span=2, max_stages=3)
+                self.assertGreaterEqual(len(milestones), 2)
+                res = solve_staged_relay(
+                    tower,
+                    total_seconds=10.0,
+                    width=40,
+                    milestones=milestones,
+                )
+                self.assertTrue(
+                    res.full_solved,
+                    f"{label}: staged_relay must solve via breakable-wall fallback (deepest={res.deepest_floor})",
+                )
+                self.assertIsNotNone(res.best_node)
+                self.assertEqual(res.best_node.state.hp, 100)
+                self.assertEqual(res.best_node.state.attack, 560)
+                # Verify unbroken parent chain back to tower.initial.
+                cur = res.best_node
+                while cur.parent is not None:
+                    cur = cur.parent
+                self.assertEqual(cur.state, tower.initial)
+                recs = relay_node_to_records(tower, res.best_node, require_complete=True)
+                self.assertGreaterEqual(len(recs), 5)
+
 
 if __name__ == "__main__":
     unittest.main()

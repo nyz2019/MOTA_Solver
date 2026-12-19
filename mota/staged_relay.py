@@ -716,6 +716,110 @@ def _scope_stage_view(
     return t_st, a_st
 
 
+def _stage_has_break_tool(
+    tower: StaticTowerIR,
+    stage_mask: int | None,
+    seeds: Sequence[Node],
+) -> bool:
+    """Return True if any BreakSpec tool is held in ``seeds`` or obtainable in ``stage_mask``."""
+    tool_defs = getattr(tower, "spatial_tool_defs", None) or ()
+    break_indices = [
+        ti for ti, spec in enumerate(tool_defs) if hasattr(spec, "target_filter")
+    ]
+    if not break_indices:
+        return False
+    break_set = set(break_indices)
+    for ti in break_indices:
+        spec = tool_defs[ti]
+        if getattr(spec, "reusable", False):
+            return True
+        for node in seeds:
+            tools = getattr(node.state, "tools", ()) or ()
+            if ti < len(tools) and int(tools[ti]) > 0:
+                return True
+    trade_td = getattr(tower, "trade_tool_deltas", None) or {}
+    for ev_idx, ev in enumerate(tower.events):
+        if stage_mask is not None and not (stage_mask & (1 << ev_idx)):
+            continue
+        if ev.kind == "tool" and isinstance(ev.value, tuple) and len(ev.value) >= 2:
+            if int(ev.value[0]) in break_set and int(ev.value[1]) > 0:
+                return True
+        td = trade_td.get(ev_idx)
+        if td:
+            for ti, delta in td:
+                if int(ti) in break_set and int(delta) > 0:
+                    return True
+    for shop in getattr(tower, "shops", ()) or ():
+        for opt in getattr(shop, "options", ()) or ():
+            for ti, delta in getattr(opt, "tool_deltas", ()) or ():
+                if int(ti) in break_set and int(delta) > 0:
+                    return True
+    return False
+
+
+def _run_stage_profiles(
+    stage_tower: StaticTowerIR,
+    stage_analysis: TowerAnalysis,
+    run_stage: StageMilestone,
+    *,
+    width: int,
+    all_doors: int,
+    seeds: Sequence[Node],
+    deadline: float,
+    reached_nodes: list[Node],
+    fallback_pool: list[Node],
+    max_profiles: int | None = None,
+    force_no_stop_on_first: bool = False,
+) -> int:
+    """Run stage beam profiles until ``deadline`` and return total expanded nodes."""
+    profiles = _make_stage_profiles(stage_tower, stage_analysis, run_stage)
+    if max_profiles is not None and max_profiles > 0:
+        profiles = profiles[:max_profiles]
+    expanded = 0
+    for p_idx, (p_name, prio_fn, allow_hp, div_mode) in enumerate(profiles):
+        p_now = perf_counter()
+        p_rem = deadline - p_now
+        if p_rem <= 0.1:
+            break
+        profiles_left = len(profiles) - p_idx
+        if p_idx == 0 and not reached_nodes and profiles_left > 1:
+            p_budget = max(p_rem * 0.65, p_rem / profiles_left)
+        else:
+            p_budget = p_rem / profiles_left
+        p_deadline = min(deadline, p_now + p_budget)
+        anchor_out: dict = {}
+        stop_flag = False if force_no_stop_on_first else (
+            (p_name == "local_fast_climb" and not reached_nodes)
+            or (not run_stage.is_final and p_idx >= 1 and len(reached_nodes) >= 1)
+        )
+        sol_node, near_node, exp = bucketed_beam_search(
+            stage_tower,
+            stage_analysis,
+            width=width,
+            allowed_doors=all_doors,
+            priority_fn=prio_fn,
+            start_node=seeds[0],
+            start_nodes=seeds[1:] if len(seeds) > 1 else None,
+            deadline=p_deadline,
+            allowed_event_mask=run_stage.allowed_event_mask,
+            target_comp=run_stage.target_comp,
+            stop_on_first=stop_flag,
+            allow_hp_buys=allow_hp,
+            diversity_mode=div_mode,
+            anchor_pool_out=anchor_out,
+        )
+        expanded += exp
+        if sol_node is not None:
+            reached_nodes.append(sol_node)
+        if near_node is not None:
+            fallback_pool.append(near_node)
+        if anchor_out:
+            top_anchors = sorted(anchor_out.values(), key=lambda x: x[0], reverse=True)[:8]
+            for _, cand in top_anchors:
+                fallback_pool.append(cand)
+    return expanded
+
+
 def solve_staged_relay(
     tower: StaticTowerIR,
     *,
@@ -810,6 +914,7 @@ def solve_staged_relay(
                 if can_skip_brk:
                     eff_mask = cand_no_brk
 
+        skipped_brk = eff_mask != base_mask
         eff_stage = (
             StageMilestone(
                 index=stage.index,
@@ -820,59 +925,81 @@ def solve_staged_relay(
                 reasons=stage.reasons,
                 is_final=stage.is_final,
             )
-            if eff_mask != base_mask
+            if skipped_brk
             else stage
         )
 
         stage_tower, stage_analysis = _scope_stage_view(tower, analysis, eff_stage)
-        profiles = _make_stage_profiles(stage_tower, stage_analysis, eff_stage)
         reached_nodes: list[Node] = []
         fallback_pool: list[Node] = []
-        stage_expanded = 0
+        # When running the lean no-breakable fast pass, reserve 40% of stage_budget
+        # so an automatic full base_mask fallback always has budget if combat lethality
+        # or hidden resources require breaking walls.
+        lean_deadline = (
+            min(stage_deadline, stage_start + stage_budget * 0.60)
+            if skipped_brk
+            else stage_deadline
+        )
+        stage_expanded = _run_stage_profiles(
+            stage_tower,
+            stage_analysis,
+            eff_stage,
+            width=width,
+            all_doors=all_doors,
+            seeds=seeds,
+            deadline=lean_deadline,
+            reached_nodes=reached_nodes,
+            fallback_pool=fallback_pool,
+        )
 
-        for p_idx, (p_name, prio_fn, allow_hp, div_mode) in enumerate(profiles):
-            p_now = perf_counter()
-            p_rem = stage_deadline - p_now
-            if p_rem <= 0.1:
-                break
-            profiles_left = len(profiles) - p_idx
-            # Give the primary profile up to 65% of stage budget if no seed has reached yet,
-            # so difficult bottleneck stages do not starve before breaking through.
-            if p_idx == 0 and not reached_nodes and profiles_left > 1:
-                p_budget = max(p_rem * 0.65, p_rem / profiles_left)
-            else:
-                p_budget = p_rem / profiles_left
-            p_deadline = min(stage_deadline, p_now + p_budget)
-            anchor_out: dict = {}
-            sol_node, near_node, exp = bucketed_beam_search(
-                stage_tower,
-                stage_analysis,
-                width=width,
-                allowed_doors=all_doors,
-                priority_fn=prio_fn,
-                start_node=seeds[0],
-                start_nodes=seeds[1:] if len(seeds) > 1 else None,
-                deadline=p_deadline,
-                allowed_event_mask=eff_stage.allowed_event_mask,
-                target_comp=eff_stage.target_comp,
-                stop_on_first=(
-                    (p_name == "local_fast_climb" and not reached_nodes)
-                    or (not stage.is_final and p_idx >= 1 and len(reached_nodes) >= 1)
-                ),
-                allow_hp_buys=allow_hp,
-                diversity_mode=div_mode,
-                anchor_pool_out=anchor_out,
-            )
-            stage_expanded += exp
-            if sol_node is not None:
-                reached_nodes.append(sol_node)
-            if near_node is not None:
-                fallback_pool.append(near_node)
-            if anchor_out:
-                # Harvest any anchors that already stepped onto the next floor or highest floor reached.
-                top_anchors = sorted(anchor_out.values(), key=lambda x: x[0], reverse=True)[:8]
-                for _, cand in top_anchors:
-                    fallback_pool.append(cand)
+        # Completeness fallback & cross-stage breakable-resource preservation:
+        # 1) If the lean no-breakable pass failed to reach the stage target, always
+        #    fall back to the full base_mask (with breakable walls enabled).
+        # 2) On intermediate stages where a break tool is available, also run a bounded
+        #    full base_mask pass so Pareto seeds retain resources hidden behind walls
+        #    for downstream stages (even across one-way drops).
+        if skipped_brk:
+            rem_after_lean = stage_deadline - perf_counter()
+            if not reached_nodes and rem_after_lean > 0.1:
+                full_tower, full_analysis = _scope_stage_view(tower, analysis, stage)
+                stage_expanded += _run_stage_profiles(
+                    full_tower,
+                    full_analysis,
+                    stage,
+                    width=width,
+                    all_doors=all_doors,
+                    seeds=seeds,
+                    deadline=stage_deadline,
+                    reached_nodes=reached_nodes,
+                    fallback_pool=fallback_pool,
+                )
+            elif (
+                reached_nodes
+                and not stage.is_final
+                and rem_after_lean > 0.15
+                and _stage_has_break_tool(tower, base_mask, seeds)
+            ):
+                stage_brk_count = (
+                    (base_mask & brk_mask).bit_count()
+                    if base_mask is not None
+                    else brk_mask.bit_count()
+                )
+                bonus_budget = min(rem_after_lean, max(0.8, stage_budget * 0.25))
+                bonus_deadline = min(stage_deadline, perf_counter() + bonus_budget)
+                full_tower, full_analysis = _scope_stage_view(tower, analysis, stage)
+                stage_expanded += _run_stage_profiles(
+                    full_tower,
+                    full_analysis,
+                    stage,
+                    width=width,
+                    all_doors=all_doors,
+                    seeds=seeds,
+                    deadline=bonus_deadline,
+                    reached_nodes=reached_nodes,
+                    fallback_pool=fallback_pool,
+                    max_profiles=2,
+                    force_no_stop_on_first=(stage_brk_count <= 32),
+                )
 
         total_expanded += stage_expanded
         stage_elapsed = perf_counter() - stage_start
