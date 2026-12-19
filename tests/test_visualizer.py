@@ -387,6 +387,53 @@ class VisualizerTests(unittest.TestCase):
             self.assertFalse(payload["summary"]["has_native_sprites"])
             self.assertEqual(payload["sprites"], {})
 
+    def test_adj4_bomb_preserves_immune_monsters_until_actual_kill(self):
+        from mota.h5_spatial_tools import BombSpec
+
+        # (1,3,1) is detonation center; adjacent monsters:
+        # - (1,4,1): weak_slime (hp=100 < 500, in bombable_events) -> cleared by ADJ_4 bomb
+        # - (1,3,0): notbomb_guard (hp=100 < 500, NOT in bombable_events) -> immune via bombable_mask
+        # - (1,3,2): tank_boss (hp=600 >= 500, in bombable_events) -> immune via hp_lt=500, killed later
+        cells = {(1, x, 1) for x in range(1, 7)} | {(1, 3, 0), (1, 3, 2), (1, 3, 3)}
+        events = [
+            EventIR(id=0, at=(1, 2, 1), kind="bomb", value=1, name="炸弹"),
+            EventIR(id=1, at=(1, 4, 1), kind="monster", value=(100, 900, 0, 0, False, False, 1), name="weak_slime", display_name="小史莱姆"),
+            EventIR(id=2, at=(1, 3, 0), kind="monster", value=(100, 900, 900, 0, False, False, 1), name="notbomb_guard", display_name="免疫卫兵"),
+            EventIR(id=3, at=(1, 3, 2), kind="monster", value=(600, 100, 50, 0, False, False, 1), name="tank_boss", display_name="高血卫兵"),
+            EventIR(id=4, at=(1, 5, 1), kind="stat", value=((2, 650),), name="圣剑"),
+            EventIR(id=5, at=(1, 3, 3), kind="goal", value=None, name="终点"),
+        ]
+        tower = StaticTowerIR(
+            name="ADJ4_Bomb_Immune_Regression",
+            initial=IRState(at=(1, 1, 1), hp=1000, attack=20, defense=15, ward=0, xp=0, rank=0, keys=(0, 0, 0, 0)),
+            cells=cells,
+            events=events,
+            portals={},
+            boss_at=(1, 3, 3),
+            exit_at=(1, 3, 3),
+            bombable_events=[(1, 4, 1), (1, 3, 2)],
+            bomb_spec=BombSpec(item_id="bomb", name="炸弹", scope="ADJ_4", pred="hp_lt", hp_lt=500),
+        )
+        sol, _ = solve_tower(tower, seconds=5.0)
+        self.assertIsNotNone(sol)
+        recs = list(tower.unpack_route(sol))
+        self.assertTrue(tower.verify_records(recs, require_economy=True))
+
+        bomb_steps = [i for i, r in enumerate(recs, 1) if r.get("类别") == "use_bomb"]
+        kill_steps = [i for i, r in enumerate(recs, 1) if r.get("类别") == "monster" and r.get("事件位置") == (1, 3, 2)]
+        self.assertEqual(len(bomb_steps), 1)
+        self.assertEqual(len(kill_steps), 1)
+        b_step = bomb_steps[0]
+        k_step = kill_steps[0]
+        self.assertGreater(k_step, b_step)
+
+        payload = build_route_payload(tower, recs)
+        evs = {(e["x"], e["y"]): e["cleared_step"] for e in payload["floors"]["1"]["events"]}
+        self.assertEqual(evs[(4, 1)], b_step)
+        self.assertIsNone(evs[(3, 0)])
+        self.assertEqual(evs[(3, 2)], k_step)
+        self.assertEqual(payload["steps"][b_step].get("affected_cells"), [[4, 1]])
+
 
 if __name__ == "__main__":
     unittest.main()

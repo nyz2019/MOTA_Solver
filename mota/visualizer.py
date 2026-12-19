@@ -1174,20 +1174,27 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
     # Pre-index spatial tool specs & events for multi-cell dynamic board clearing
     spatial_by_id = {}
     events_by_pos_map = {}
+    event_idx_by_pos_map = {}
     events_on_floor_list = {}
     if tower is not None:
         for sp in getattr(tower, "spatial_tool_defs", None) or ():
             sid = getattr(sp, "item_id", None)
             if sid:
                 spatial_by_id[str(sid)] = sp
-        for ev in tower.events:
+        for ev_idx, ev in enumerate(tower.events):
             p3 = _pos3(ev.at)
             events_by_pos_map[p3] = ev
+            event_idx_by_pos_map[p3] = ev_idx
             events_on_floor_list.setdefault(p3[0], []).append((p3, ev))
 
     cleared_step_by_pos = {}
+    cleared_done_mask = 0
     broken_cells_by_floor = {}
     affected_by_step = {}
+    bomb_spec = getattr(tower, "bomb_spec", None) if tower is not None else None
+    bombable_mask = int(getattr(tower, "bombable_mask", 0) or 0) if tower is not None else 0
+    event_prereqs = getattr(tower, "event_prereqs", None) or {} if tower is not None else {}
+    enemy_mutations = getattr(tower, "enemy_mutations", None) if tower is not None else None
     for step_idx, rec in enumerate(rec_list, 1):
         kind_r = str(rec.get("类别", ""))
         step_aff = []
@@ -1201,6 +1208,8 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             if scope == "FACING_1" or (scope is None and str(rec.get("接触方向", "")) != "self"):
                 if ev_p not in cleared_step_by_pos:
                     cleared_step_by_pos[ev_p] = step_idx
+                    if ev_p in event_idx_by_pos_map:
+                        cleared_done_mask |= 1 << event_idx_by_pos_map[ev_p]
                     broken_cells_by_floor.setdefault(ev_p[0], []).append([ev_p[1], ev_p[2], step_idx])
                 step_aff.append([ev_p[1], ev_p[2]])
             elif scope == "ADJ_4":
@@ -1211,6 +1220,8 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                     if ev_nb is not None and ev_nb.kind == "breakable" and (not t_ids or ev_nb.name in t_ids):
                         if p_nb not in cleared_step_by_pos:
                             cleared_step_by_pos[p_nb] = step_idx
+                            if p_nb in event_idx_by_pos_map:
+                                cleared_done_mask |= 1 << event_idx_by_pos_map[p_nb]
                             broken_cells_by_floor.setdefault(f0, []).append([nx, ny, step_idx])
                         step_aff.append([nx, ny])
             elif scope == "FLOOR_ALL":
@@ -1219,6 +1230,8 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                     if ev_nb.kind == "breakable" and (not t_ids or ev_nb.name in t_ids):
                         if p_nb not in cleared_step_by_pos:
                             cleared_step_by_pos[p_nb] = step_idx
+                            if p_nb in event_idx_by_pos_map:
+                                cleared_done_mask |= 1 << event_idx_by_pos_map[p_nb]
                             broken_cells_by_floor.setdefault(f0, []).append([p_nb[1], p_nb[2], step_idx])
                         step_aff.append([p_nb[1], p_nb[2]])
         elif kind_r == "use_bomb":
@@ -1226,17 +1239,33 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             orig_p = _pos3(rec.get("起格"), ev_p)
             if str(rec.get("接触方向", "")) == "self":
                 f0, ox, oy = orig_p
-                no_bomb_ids = set(getattr(getattr(tower, "bomb_spec", None), "no_bomb_ids", ()) or ()) if tower is not None else set()
                 for nx, ny in ((ox + 1, oy), (ox - 1, oy), (ox, oy + 1), (ox, oy - 1)):
                     p_nb = (f0, nx, ny)
                     ev_nb = events_by_pos_map.get(p_nb)
-                    if ev_nb is not None and ev_nb.kind == "monster" and p_nb not in cleared_step_by_pos:
-                        if ev_nb.name not in no_bomb_ids:
-                            cleared_step_by_pos[p_nb] = step_idx
-                            step_aff.append([nx, ny])
+                    ev_idx = event_idx_by_pos_map.get(p_nb)
+                    if ev_nb is None or ev_nb.kind != "monster" or p_nb in cleared_step_by_pos or ev_idx is None:
+                        continue
+                    if not (bombable_mask & (1 << ev_idx)):
+                        continue
+                    req = event_prereqs.get(ev_idx, 0)
+                    if req and (cleared_done_mask & req) != req:
+                        continue
+                    if (
+                        bomb_spec is not None
+                        and getattr(bomb_spec, "pred", None) == "hp_lt"
+                        and getattr(bomb_spec, "hp_lt", None) is not None
+                    ):
+                        enemy_val = tower.effective_enemy(ev_idx, cleared_done_mask) if enemy_mutations else ev_nb.value
+                        if int(enemy_val[0]) >= int(bomb_spec.hp_lt):
+                            continue
+                    cleared_step_by_pos[p_nb] = step_idx
+                    cleared_done_mask |= 1 << ev_idx
+                    step_aff.append([nx, ny])
             else:
                 if ev_p not in cleared_step_by_pos:
                     cleared_step_by_pos[ev_p] = step_idx
+                    if ev_p in event_idx_by_pos_map:
+                        cleared_done_mask |= 1 << event_idx_by_pos_map[ev_p]
                 step_aff.append([ev_p[1], ev_p[2]])
         elif kind_r == "use_open_floor_doors":
             d_id = str(rec.get("货币", ""))
@@ -1247,11 +1276,15 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             for p_nb, ev_nb in events_on_floor_list.get(f0, ()):
                 if ev_nb.kind == "door" and ev_nb.value == d_color and p_nb not in cleared_step_by_pos:
                     cleared_step_by_pos[p_nb] = step_idx
+                    if p_nb in event_idx_by_pos_map:
+                        cleared_done_mask |= 1 << event_idx_by_pos_map[p_nb]
                     step_aff.append([p_nb[1], p_nb[2]])
         elif kind_r not in ("shop", "use_wand", "use_tool", "use_fly", "use_jump") and "事件位置" in rec:
             pos = _pos3(rec["事件位置"])
             if pos not in cleared_step_by_pos:
                 cleared_step_by_pos[pos] = step_idx
+                if pos in event_idx_by_pos_map:
+                    cleared_done_mask |= 1 << event_idx_by_pos_map[pos]
         if step_aff:
             affected_by_step[step_idx] = step_aff
 
