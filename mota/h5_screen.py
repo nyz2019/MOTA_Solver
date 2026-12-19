@@ -177,7 +177,8 @@ def _target_name(spec, base_url):
 def _prescreen_flags(main, first, flags, hero):
     if main.get("floorPartitions") or flags.get("startUsingCanvas"):
         return "dynamic_event:data.js: floor partitions or executable start canvas"
-    status_bar = _array(flags.get("statusBarItems", []), "data.js flags.statusBarItems")
+    raw_sb = flags.get("statusBarItems")
+    status_bar = [] if raw_sb is None else _array(raw_sb, "data.js flags.statusBarItems")
     for flag in _FORBIDDEN_FLAGS:
         if flags.get(flag) or flag in status_bar:
             return f"nonstandard_gimmick:data.js flags: {flag}"
@@ -244,7 +245,8 @@ def prescreen_h5_texts(texts, name="h5_project", *, max_floors=None, _partial=Fa
         result["title"] = str(first.get("title") or name)
         result["floor_ids"] = list(floor_ids)
         result["floor_count"] = len(floor_ids)
-        result["shops_declared"] = len(_array(first.get("shops", []), "data.js firstData.shops"))
+        raw_shops = first.get("shops")
+        result["shops_declared"] = len([] if raw_shops is None else _array(raw_shops, "data.js firstData.shops"))
 
         if max_floors is not None and len(floor_ids) > max_floors:
             result["blocker"] = f"too_many_floors:{len(floor_ids)}>{max_floors}"

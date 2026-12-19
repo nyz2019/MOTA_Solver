@@ -1044,6 +1044,52 @@
       ]
     },
     {
+      "corpus_key": "h5mota_A001Laboratory",
+      "tower_id": "A001Laboratory",
+      "title": "A001实验室",
+      "split": "calibration",
+      "project_sha256": "a6b836b7a5717d2f8bf010d648ac1ccdd233084837a17c584ac8655db76a4824",
+      "available_difficulties": [
+        "Easy"
+      ],
+      "default_difficulty": "Easy",
+      "difficulty_aliases": {
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy"
+      },
+      "records": [
+        {
+          "difficulty": "Easy",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": 291,
+          "captured_at": "2026-12-18T15:56:53Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_GLWsmallmotathree",
+      "tower_id": "GLWsmallmotathree",
+      "title": "GLW小塔3",
+      "split": "holdout",
+      "project_sha256": "d967d8a1bf730c9fc9ac363daf5b48462e2e5e9a12977979467bedc0ec3c3aac",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "胜利",
+          "metric": "exit_hp",
+          "top1_score": 25,
+          "captured_at": "2026-12-18T15:10:02Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
       "corpus_key": "h5mota_Hedgehogqinmin1",
       "tower_id": "Hedgehogqinmin1",
       "title": "小刺猬亲民塔1",
@@ -1094,6 +1140,86 @@
       ]
     },
     {
+      "corpus_key": "h5mota_HelpSkylink",
+      "tower_id": "HelpSkylink",
+      "title": "拯救Skylink",
+      "split": "holdout",
+      "project_sha256": "86cc9e3e7b7a4af258548c833c6bc778a62391b3d38174070b6de258c44b666f",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "拯救成功",
+          "metric": "exit_hp",
+          "top1_score": 56,
+          "captured_at": "2026-12-18T15:10:02Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_Helpchunfeng",
+      "tower_id": "Helpchunfeng",
+      "title": "拯救纯封",
+      "split": "calibration",
+      "project_sha256": "199d7e2420167da90ef36a88e455b752ef41a58eefb16cb27b6702f0e5300701",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 952,
+          "captured_at": "2026-12-18T15:10:02Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_Helpgyq",
+      "tower_id": "Helpgyq",
+      "title": "拯救绿gyq",
+      "split": "holdout",
+      "project_sha256": "56693de10ca5cf4b871f7e8a8f4d758f6ee1f3596c2ca20e13d06f6add1099a9",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 294,
+          "captured_at": "2026-12-18T15:44:14Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_Helpxksgz",
+      "tower_id": "Helpxksgz",
+      "title": "拯救虚空收割者",
+      "split": "calibration",
+      "project_sha256": "8e4a3dc09e4e7aad36f517df6c1d7bf14a70787af559d3431d57ee2b13ce19c7",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 21,
+          "captured_at": "2026-12-18T15:10:02Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
       "corpus_key": "h5mota_jdst",
       "tower_id": "jdst",
       "title": "简单水塔",
@@ -1132,6 +1258,106 @@
       ]
     },
     {
+      "corpus_key": "h5mota_jdxt",
+      "tower_id": "jdxt",
+      "title": "加点小塔",
+      "split": "calibration",
+      "project_sha256": "8af99418709625d5eea375363b136a2bddfb2dc46a626fadb53a07e1f2fb9cba",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "win",
+          "metric": "exit_hp",
+          "top1_score": 182,
+          "captured_at": "2026-12-18T15:56:53Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_mt0115",
+      "tower_id": "mt0115",
+      "title": "拯救Sunumbrella",
+      "split": "holdout",
+      "project_sha256": "4742091ddfed2096f67b0695310cb9451da50d0e3907c6461756bcefeee8353c",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 13,
+          "captured_at": "2026-12-18T15:56:53Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_mt01151",
+      "tower_id": "mt01151",
+      "title": "逆向拯救Sunumbrella",
+      "split": "calibration",
+      "project_sha256": "72d8a182078df6c9fb8fde2fe98451290cd5b808b16c704736bd22b8898cdc02",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 1,
+          "captured_at": "2026-12-18T15:56:53Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_mt0116",
+      "tower_id": "mt0116",
+      "title": "拯救白切鸡",
+      "split": "holdout",
+      "project_sha256": "dd3a905fba4e66bb7b8cbfaf93435c772f41f5c7c4487558d67fde5ab635ca7b",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 33,
+          "captured_at": "2026-12-18T15:56:53Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_mt0138",
+      "tower_id": "mt0138",
+      "title": "从下面拯救Sunumbrella",
+      "split": "calibration",
+      "project_sha256": "31d9f76d3f0b3b6e07f5559f05a20cad3c42467738ab2e1c5c3ae009fbcdc9df",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "得救了",
+          "metric": "exit_hp",
+          "top1_score": 70,
+          "captured_at": "2026-12-18T15:56:53Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
       "corpus_key": "h5mota_point_practice",
       "tower_id": "point_practice",
       "title": "加点练习小塔",
@@ -1153,6 +1379,32 @@
           "metric": "exit_hp",
           "top1_score": 99000000001,
           "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_sancengxiuxianxiaota",
+      "tower_id": "sancengxiuxianxiaota",
+      "title": "三层休闲小塔",
+      "split": "holdout",
+      "project_sha256": "f5e4bee64aade0820d3167753dfb30af26027cf4daa539ed24260b8274359c58",
+      "available_difficulties": [
+        "Easy"
+      ],
+      "default_difficulty": "Easy",
+      "difficulty_aliases": {
+        "简单": "Easy",
+        "Easy": "Easy",
+        "easy": "Easy"
+      },
+      "records": [
+        {
+          "difficulty": "Easy",
+          "ending": "you win!",
+          "metric": "exit_hp",
+          "top1_score": 1043,
+          "captured_at": "2026-12-18T15:10:02Z",
           "note": "auto-sync (official H5 leaderboard)"
         }
       ]
@@ -1220,6 +1472,77 @@
       ]
     },
     {
+      "corpus_key": "h5mota_xt6171",
+      "tower_id": "xt6171",
+      "title": "小转换练习小塔3",
+      "split": "calibration",
+      "project_sha256": "6afa9b744d8b967115056519c54a90b2779f3f1693f1e7bca495d6f061d076a2",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "很简单",
+          "metric": "exit_hp",
+          "top1_score": 1,
+          "captured_at": "2026-12-18T15:36:36Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_yasyMiniTower3",
+      "tower_id": "yasyMiniTower3",
+      "title": "yasy的水塔3",
+      "split": "holdout",
+      "project_sha256": "273eb0eec571ce845c446367d2e29bdaa6b636f18b6a09776b14d07c6dcb45af",
+      "available_difficulties": [
+        "SuperEasy"
+      ],
+      "default_difficulty": "SuperEasy",
+      "difficulty_aliases": {
+        "极度简单": "SuperEasy",
+        "SuperEasy": "SuperEasy",
+        "supereasy": "SuperEasy"
+      },
+      "records": [
+        {
+          "difficulty": "SuperEasy",
+          "ending": "轻松过关",
+          "metric": "exit_hp",
+          "top1_score": 1,
+          "captured_at": "2026-12-18T15:23:41Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_ycxsttwo_bjbf",
+      "tower_id": "ycxsttwo_bjbf",
+      "title": "一层小水塔2",
+      "split": "calibration",
+      "project_sha256": "62af02e480b59c9af6b527af8f07560423badf2cd6b4743cf48bd680be583f0f",
+      "available_difficulties": [
+        "water"
+      ],
+      "default_difficulty": "water",
+      "difficulty_aliases": {
+        "水塔": "water",
+        "water": "water"
+      },
+      "records": [
+        {
+          "difficulty": "water",
+          "ending": "打败超大刺猬！",
+          "metric": "exit_hp",
+          "top1_score": 3533,
+          "captured_at": "2026-12-18T15:10:02Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
       "corpus_key": "h5mota_zhlx10",
       "tower_id": "zhlx10",
       "title": "转换练习小塔10",
@@ -1240,6 +1563,46 @@
       ]
     },
     {
+      "corpus_key": "h5mota_zhlxxt",
+      "tower_id": "zhlxxt",
+      "title": "转换练习小塔",
+      "split": "holdout",
+      "project_sha256": "67a013b5f74fb241d8d7b95b0c4c5da139775a12a9fcf6f9ca3635e9b9bc2d88",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "完成练习",
+          "metric": "exit_hp",
+          "top1_score": 12,
+          "captured_at": "2026-12-18T14:59:22Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_zhlxxtthree",
+      "tower_id": "zhlxxtthree",
+      "title": "转换练习小塔3",
+      "split": "calibration",
+      "project_sha256": "8e585b2816866ae3c1d24d773b2232b6a26175043f12f5d8bdd2a88193cc2eda",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "完成练习",
+          "metric": "exit_hp",
+          "top1_score": 3,
+          "captured_at": "2026-12-18T14:59:22Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
       "corpus_key": "h5mota_zhlxxttwo",
       "tower_id": "zhlxxttwo",
       "title": "转换练习小塔2",
@@ -1255,6 +1618,66 @@
           "metric": "exit_hp",
           "top1_score": 10,
           "captured_at": "2026-12-18T04:12:50Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_zjfy3",
+      "tower_id": "zjfy3",
+      "title": "拯救yf",
+      "split": "holdout",
+      "project_sha256": "014f2003c77438dfdc921e5dde1f9a4fde151d26d926e2d1cbc0dea051b2b921",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": 1,
+          "captured_at": "2026-12-18T15:44:14Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_zjnzj",
+      "tower_id": "zjnzj",
+      "title": "拯救年终奖",
+      "split": "calibration",
+      "project_sha256": "22f5c08699fca822d7291be6b423101eabd0fab6315dbc4a0174c26ad19ac8ce",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "年终奖大大的",
+          "metric": "exit_hp",
+          "top1_score": 1,
+          "captured_at": "2026-12-18T15:44:14Z",
+          "note": "auto-sync (official H5 leaderboard)"
+        }
+      ]
+    },
+    {
+      "corpus_key": "h5mota_zjtls",
+      "tower_id": "zjtls",
+      "title": "拯救吉拉米苏",
+      "split": "holdout",
+      "project_sha256": "6268848613785895727f05b1355e73f719279e9dd1c0f8d7cddc1173be4c3c59",
+      "available_difficulties": [],
+      "default_difficulty": "default",
+      "difficulty_aliases": {},
+      "records": [
+        {
+          "difficulty": "default",
+          "ending": "default",
+          "metric": "exit_hp",
+          "top1_score": 58,
+          "captured_at": "2026-12-18T15:10:02Z",
           "note": "auto-sync (official H5 leaderboard)"
         }
       ]

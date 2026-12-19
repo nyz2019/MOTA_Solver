@@ -557,6 +557,104 @@ class H5OracleTests(unittest.TestCase):
         self.assertEqual(rows[2]["oracle_status"], "OPTIMAL_MATCH")
         self.assertEqual(rows[2]["top1_score"], 251957)
 
+    def test_stratified_splits_and_gap_report_split_summary(self):
+        from mota.h5_oracle import assign_stratified_splits, render_oracle_gap_report, summarize_oracle_splits
+
+        oracle_data = {
+            "schema_version": 1,
+            "towers": [
+                {"corpus_key": "h5mota_24", "tower_id": "24", "title": "24层魔塔", "split": "calibration", "project_sha256": "a" * 64, "available_difficulties": [], "default_difficulty": "default", "difficulty_aliases": {}, "records": [{"difficulty": "default", "ending": "default", "metric": "exit_hp", "top1_score": 1000}]},
+                {"corpus_key": "h5mota_new_s0_a", "tower_id": "new_s0_a", "title": "新S0甲", "split": "calibration", "project_sha256": "b" * 64, "available_difficulties": [], "default_difficulty": "default", "difficulty_aliases": {}, "records": [{"difficulty": "default", "ending": "default", "metric": "exit_hp", "top1_score": 100}]},
+                {"corpus_key": "h5mota_new_s0_b", "tower_id": "new_s0_b", "title": "新S0乙", "split": "calibration", "project_sha256": "c" * 64, "available_difficulties": [], "default_difficulty": "default", "difficulty_aliases": {}, "records": [{"difficulty": "default", "ending": "default", "metric": "exit_hp", "top1_score": 200}]},
+                {"corpus_key": "h5mota_new_s2_u1", "tower_id": "new_s2_u1", "title": "新S2未通1", "split": "calibration", "project_sha256": "d" * 64, "available_difficulties": [], "default_difficulty": "default", "difficulty_aliases": {}, "records": [{"difficulty": "default", "ending": "default", "metric": "exit_hp", "top1_score": 500}]},
+                {"corpus_key": "h5mota_new_s2_u2", "tower_id": "new_s2_u2", "title": "新S2未通2", "split": "calibration", "project_sha256": "e" * 64, "available_difficulties": [], "default_difficulty": "default", "difficulty_aliases": {}, "records": [{"difficulty": "default", "ending": "default", "metric": "exit_hp", "top1_score": 600}]},
+            ],
+        }
+        screen_records = [
+            {"rel_path": "h5mota_24", "tier": "S1_classic_static", "project_sha256": "a" * 64, "trial": {"status": "verified", "exit_hp": 500, "lowest_hp": 10, "steps": 20}},
+            {"rel_path": "h5mota_new_s0_a", "tier": "S0_pure_static", "project_sha256": "b" * 64, "trial": {"status": "verified", "exit_hp": 100, "lowest_hp": 10, "steps": 5}},
+            {"rel_path": "h5mota_new_s0_b", "tier": "S0_pure_static", "project_sha256": "c" * 64, "trial": {"status": "verified", "exit_hp": 160, "lowest_hp": 20, "steps": 8}},
+            {"rel_path": "h5mota_new_s2_u1", "tier": "S2_spatial_or_tool_static", "project_sha256": "d" * 64, "trial": {"status": "no_solution_within_budget", "seconds_budget": 15}},
+            {"rel_path": "h5mota_new_s2_u2", "tier": "S2_spatial_or_tool_static", "project_sha256": "e" * 64, "trial": {"status": "no_solution_within_budget", "seconds_budget": 15}},
+        ]
+        assigns = assign_stratified_splits(oracle_data, screen_records)
+        self.assertEqual(sorted(assigns.values()), ["calibration", "calibration", "holdout", "holdout"])
+        by_key = {t["corpus_key"]: t["split"] for t in oracle_data["towers"]}
+        self.assertEqual(by_key["h5mota_24"], "calibration")
+        evals = evaluate_against_oracle(screen_records, oracle_data, corpus_root=None, fallback_roots=())
+        md = render_oracle_gap_report(screen_records, evals, oracle_data)
+        self.assertIn("`calibration`（校准集）", md)
+        self.assertIn("`holdout`（留出盲测集）", md)
+        self.assertIn("中位榜首达成率", md)
+        self.assertIn("平均榜首达成率", md)
+        stats = summarize_oracle_splits(list(zip(screen_records, evals)))
+        self.assertEqual(stats["calibration"]["static_count"], 3)
+        self.assertEqual(stats["holdout"]["static_count"], 2)
+        self.assertEqual(stats["all"]["over_oracle_alerts"], 0)
+
+    def test_discover_and_ingest_sandbox_isolation_offline(self):
+        from mota.h5_oracle import discover_and_ingest_h5_corpus
+
+        good_files = _sample_files(shop=False)
+        bad_files = dict(_sample_files(shop=False))
+        bad_files["data.js"] = bad_files["data.js"].replace("values: {", "flags: {enableHPMax: true}, values: {")
+
+        def make_ssr(slug, title, metric_end, score):
+            payload = {
+                "tower": {"name": slug, "title": title},
+                "record": [{"label": "", "endings": [{"name": metric_end, "norank": "0", "submissions": [{"score": score}]}]}],
+            }
+            return f'<script data-ssr="tower" type="application/json">{json.dumps(payload, ensure_ascii=False)}</script>'.encode("utf-8")
+
+        def mock_opener(url, timeout):
+            if "/backend/towers/list.php" in url:
+                rows = [
+                    {"name": "good1", "title": "静态好塔", "floors": 3, "win": 10, "createtime": 1700000000, "tags": ["转换塔"]},
+                    {"name": "badflag", "title": "非标拒绝塔", "floors": 3, "win": 10, "createtime": 1700000000, "tags": ["转换塔"]},
+                    {"name": "nonhponly", "title": "仅攻防榜塔", "floors": 3, "win": 10, "createtime": 1700000000, "tags": ["转换塔"]},
+                ]
+                return 200, json.dumps({"code": 0, "total": 3, "towers": rows}, ensure_ascii=False).encode("utf-8")
+            if "/games/good1/project/" in url:
+                rel = url.split("/project/", 1)[1]
+                return (200, good_files[rel].encode("utf-8")) if rel in good_files else (404, b"")
+            if "/games/badflag/project/" in url:
+                rel = url.split("/project/", 1)[1]
+                return (200, bad_files[rel].encode("utf-8")) if rel in bad_files else (404, b"")
+            if "/games/nonhponly/project/" in url:
+                rel = url.split("/project/", 1)[1]
+                return (200, good_files[rel].encode("utf-8")) if rel in good_files else (404, b"")
+            if "name=good1" in url:
+                return 200, make_ssr("good1", "静态好塔", "通关", 46)
+            if "name=nonhponly" in url:
+                return 200, make_ssr("nonhponly", "仅攻防榜塔", "最高攻防和", 999)
+            return 404, b""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            staging = root / "_staging"
+            corpus = root / "corpus"
+            corpus.mkdir()
+            oracle_p = root / "oracle.json"
+            log_p = root / "discovery_log.json"
+            res = discover_and_ingest_h5_corpus(
+                target_new=2,
+                max_candidates=10,
+                delay=0.0,
+                staging_root=staging,
+                corpus_root=corpus,
+                oracle_path=oracle_p,
+                fallback_roots=(),
+                log_out=log_p,
+                append_log=False,
+                cleanup_staging=True,
+                queries=({"label": "q", "sections": (1,), "sortmode": "new", "tags": (), "title": "", "pages": (1,)},),
+                opener=mock_opener,
+            )
+            self.assertFalse(staging.exists())
+            self.assertEqual(res["summary"]["accepted_count"], 1)
+            self.assertEqual([d.name for d in corpus.iterdir()], ["h5mota_good1"])
+            self.assertTrue(log_p.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

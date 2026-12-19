@@ -13,7 +13,9 @@ from hashlib import sha256
 import json
 from pathlib import Path, PurePosixPath
 import re
-from time import sleep
+import shutil
+import statistics
+from time import monotonic, sleep
 from urllib.parse import urlencode, urlsplit, urlunsplit
 import zipfile
 
@@ -53,6 +55,38 @@ CORE_PROJECT_JS = (
 )
 VALID_SPLITS = ("calibration", "holdout")
 VALID_METRICS = ("exit_hp", "non_hp")
+STATIC_MODELABLE_TIERS = (
+    "S0_pure_static",
+    "S1_classic_static",
+    "S2_spatial_or_tool_static",
+)
+HISTORICAL_CALIBRATION_KEYS = frozenset({
+    "FishieJ__OneStepToHell",
+    "ckcz123__mota-js",
+    "h5mota_24",
+    "h5mota_51",
+    "h5mota_5cengxiaota9",
+    "h5mota_Hedgehogqinmin1",
+    "h5mota_jdst",
+    "h5mota_point_practice",
+    "h5mota_wucengxiaota",
+    "h5mota_zhlx10",
+    "h5mota_zhlxxttwo",
+})
+DEFAULT_H5_STAGING = PROJECT_ROOT / "outputs" / "_h5_probe_staging"
+DEFAULT_H5_DISCOVERY_LOG = PROJECT_ROOT / "outputs" / "H5_DISCOVERY_LOG_20261218.json"
+_DISCOVERY_SKIP_TAGS = frozenset({"技能塔", "随机塔", "多角色", "境界塔"})
+DEFAULT_DISCOVERY_QUERIES = (
+    {"label": "title_rescue_new", "sections": (0, 1), "sortmode": "new", "tags": (), "title": "拯救", "pages": (1, 2, 3)},
+    {"label": "small_debut_new", "sections": (1,), "sortmode": "new", "tags": ("处女作",), "title": "", "pages": (1, 2, 3)},
+    {"label": "medium_debut_new", "sections": (0,), "sortmode": "new", "tags": ("处女作",), "title": "", "pages": (1, 2)},
+    {"label": "small_general_new", "sections": (1,), "sortmode": "new", "tags": (), "title": "", "pages": (1, 2, 3, 4)},
+    {"label": "small_spatial_tool_new", "sections": (1,), "sortmode": "new", "tags": ("道具塔",), "title": "", "pages": (1, 2, 3)},
+    {"label": "title_practice_new", "sections": (0, 1), "sortmode": "new", "tags": (), "title": "练习", "pages": (1,)},
+    {"label": "title_conversion_new", "sections": (0, 1), "sortmode": "new", "tags": (), "title": "转换", "pages": (1, 2)},
+    {"label": "title_water_new", "sections": (0, 1), "sortmode": "new", "tags": (), "title": "水塔", "pages": (1, 2)},
+    {"label": "small_conversion_new", "sections": (1,), "sortmode": "new", "tags": ("转换塔",), "title": "", "pages": (1, 2, 5, 6)},
+)
 
 _BUILTIN_DIFF_ALIASES = {
     "default": "default",
@@ -1065,6 +1099,521 @@ def _build_h5_tower_page_url(slug):
     return urlunsplit((parts.scheme, parts.netloc, "/tower/", urlencode({"name": clean_slug}), ""))
 
 
+def _build_h5_tower_list_url(*, sections=(1,), sortmode="pass", page=1, tags=(), title=""):
+    parts = urlsplit(resolve_target_url(":".join(("h5mota", "24"))))
+    params = {
+        "sections": json.dumps([int(s) for s in sections], separators=(",", ":")),
+        "colors": "[]",
+        "scope": "section",
+        "sortmode": str(sortmode),
+        "page": str(int(page)),
+        "tags": json.dumps([str(t) for t in tags], ensure_ascii=False, separators=(",", ":")),
+        "mod_of_str": "",
+    }
+    if title:
+        params["title"] = str(title)
+    return urlunsplit((parts.scheme, parts.netloc, "/backend/towers/list.php", urlencode(params), ""))
+
+
+def _existing_h5_keys(oracle_data=None, corpus_root=DEFAULT_H5_CORPUS, fallback_roots=(DEFAULT_LOCAL_H5_ROOT,)):
+    known = set(HISTORICAL_CALIBRATION_KEYS)
+    for k in list(known):
+        if k.startswith("h5mota_"):
+            known.add(k.removeprefix("h5mota_"))
+    if oracle_data:
+        for t in oracle_data.get("towers") or ():
+            ckey = t.get("corpus_key")
+            tid = t.get("tower_id")
+            if ckey:
+                known.add(ckey)
+                if ckey.startswith("h5mota_"):
+                    known.add(ckey.removeprefix("h5mota_"))
+            if tid:
+                known.add(tid)
+                known.add(f"h5mota_{tid}")
+    if corpus_root is not None and Path(corpus_root).is_dir():
+        for d in Path(corpus_root).iterdir():
+            if d.is_dir() and not d.name.startswith("."):
+                known.add(d.name)
+                if d.name.startswith("h5mota_"):
+                    known.add(d.name.removeprefix("h5mota_"))
+    for fb in fallback_roots or ():
+        if fb is not None and Path(fb).is_dir():
+            for d in Path(fb).iterdir():
+                if d.is_dir() and not d.name.startswith("."):
+                    known.add(d.name)
+                    known.add(f"h5mota_{d.name}")
+    return known
+
+
+def discover_online_h5_candidates(
+    *,
+    max_candidates=150,
+    min_floors=1,
+    max_list_floors=45,
+    delay=0.65,
+    timeout=15,
+    queries=DEFAULT_DISCOVERY_QUERIES,
+    skip_keys=(),
+    skip_tags=_DISCOVERY_SKIP_TAGS,
+    opener=None,
+):
+    """Politely enumerate candidate `tower_id` entries from H5mota list endpoint."""
+    if max_candidates <= 0:
+        return []
+    cap = min(int(max_candidates), 150)
+    eff_delay = max(0.6, float(delay)) if opener is None else max(0.0, float(delay))
+    fetch_fn = opener or _default_opener
+    seen = set(skip_keys or ())
+    candidates = []
+    last_req_at = None
+
+    exhausted = set()
+    max_page_rounds = max((len(q.get("pages", (1,))) for q in queries), default=0)
+    for round_idx in range(max_page_rounds):
+        if len(candidates) >= cap:
+            break
+        for q_idx, qspec in enumerate(queries):
+            if len(candidates) >= cap or q_idx in exhausted:
+                continue
+            pages = qspec.get("pages", (1,))
+            if round_idx >= len(pages):
+                continue
+            page = pages[round_idx]
+            label = qspec.get("label") or "list"
+            sections = qspec.get("sections", (1,))
+            sortmode = qspec.get("sortmode", "pass")
+            tags = qspec.get("tags", ())
+            title = qspec.get("title", "")
+            if eff_delay > 0 and last_req_at is not None:
+                wait = eff_delay - (monotonic() - last_req_at)
+                if wait > 0:
+                    sleep(wait)
+            list_url = _build_h5_tower_list_url(
+                sections=sections,
+                sortmode=sortmode,
+                page=page,
+                tags=tags,
+                title=title,
+            )
+            status, raw = fetch_fn(list_url, timeout)
+            last_req_at = monotonic()
+            if status != 200:
+                exhausted.add(q_idx)
+                continue
+            try:
+                payload = json.loads(raw.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                exhausted.add(q_idx)
+                continue
+            if not isinstance(payload, dict) or payload.get("code") != 0:
+                exhausted.add(q_idx)
+                continue
+            towers = payload.get("towers")
+            if not isinstance(towers, list) or not towers:
+                exhausted.add(q_idx)
+                continue
+
+            for item in towers:
+                if len(candidates) >= cap:
+                    break
+                if not isinstance(item, dict):
+                    continue
+                tid = str(item.get("name") or "").strip()
+                if not tid or not re.fullmatch(r"[A-Za-z0-9_-]+", tid):
+                    continue
+                ckey = f"h5mota_{tid}"
+                if tid in seen or ckey in seen:
+                    continue
+                try:
+                    floors = int(item.get("floors") or 0)
+                    wins = int(item.get("win") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if floors < min_floors or floors > max_list_floors or wins <= 0:
+                    continue
+                raw_ctime = item.get("createtime")
+                if raw_ctime is not None:
+                    try:
+                        if int(raw_ctime) > 0 and int(raw_ctime) < 1609459200:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+                item_tags = [str(t).strip() for t in (item.get("tags") or ()) if str(t).strip()]
+                if skip_tags and any(t in skip_tags for t in item_tags):
+                    continue
+                seen.add(tid)
+                seen.add(ckey)
+                candidates.append({
+                    "tower_id": tid,
+                    "corpus_key": ckey,
+                    "title": str(item.get("title") or tid).strip(),
+                    "floors": floors,
+                    "wins": wins,
+                    "tags": item_tags,
+                    "section": item.get("section"),
+                    "source_query": f"{label}:p{page}",
+                })
+            if len(towers) < 20:
+                exhausted.add(q_idx)
+
+    return candidates
+
+
+def _blocker_prefix_from_probe(stage, blocker):
+    if not blocker:
+        return stage or "unknown"
+    prefix = str(blocker).split(":", 1)[0]
+    rest = str(blocker).split(":", 1)[1] if ":" in str(blocker) else ""
+    src = rest.split(":", 1)[0].strip().split()[0] if rest else ""
+    if src in ("plugins.js", "functions.js"):
+        return f"{prefix}:{src}"
+    return prefix
+
+
+def discover_and_ingest_h5_corpus(
+    *,
+    target_new=24,
+    max_candidates=150,
+    min_floors=1,
+    max_list_floors=45,
+    max_floors=55,
+    delay=0.65,
+    timeout=15,
+    staging_root=DEFAULT_H5_STAGING,
+    corpus_root=DEFAULT_H5_CORPUS,
+    oracle_path=DEFAULT_H5_ORACLE,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+    log_out=DEFAULT_H5_DISCOVERY_LOG,
+    append_log=True,
+    cleanup_staging=True,
+    queries=DEFAULT_DISCOVERY_QUERIES,
+    candidates=None,
+    opener=None,
+    captured_at=None,
+    progress_cb=None,
+):
+    """Two-stage temporary-sandbox H5 discovery, clean `.js` ingestion, and SSR Top-1 sync."""
+    eff_delay = max(0.6, float(delay)) if opener is None else max(0.0, float(delay))
+    cap = min(int(max_candidates), 150)
+    oracle_file = Path(oracle_path)
+    if oracle_file.is_file():
+        oracle_data = load_oracle_file(oracle_file)
+    else:
+        oracle_data = {"schema_version": ORACLE_SCHEMA_VERSION, "towers": []}
+
+    prior_probed = []
+    if append_log and log_out is not None and Path(log_out).is_file():
+        try:
+            prev_log = json.loads(Path(log_out).read_text(encoding="utf-8"))
+            for p in prev_log.get("probed") or ():
+                if isinstance(p, dict) and p.get("corpus_key"):
+                    prior_probed.append(dict(p))
+        except (OSError, json.JSONDecodeError):
+            prior_probed = []
+
+    skip_keys = _existing_h5_keys(oracle_data, corpus_root=corpus_root, fallback_roots=fallback_roots)
+    for p in prior_probed:
+        skip_keys.add(p["corpus_key"])
+        if p.get("tower_id"):
+            skip_keys.add(p["tower_id"])
+    if candidates is None:
+        cand_list = discover_online_h5_candidates(
+            max_candidates=cap,
+            min_floors=min_floors,
+            max_list_floors=max_list_floors,
+            delay=eff_delay,
+            timeout=timeout,
+            queries=queries,
+            skip_keys=skip_keys,
+            opener=opener,
+        )
+    else:
+        cand_list = []
+        for item in candidates:
+            if len(cand_list) >= cap:
+                break
+            if isinstance(item, str):
+                ckey, tid = _normalize_corpus_and_tower_id(tower_id=item)
+                if tid in skip_keys or ckey in skip_keys:
+                    continue
+                skip_keys.update((tid, ckey))
+                cand_list.append({"tower_id": tid, "corpus_key": ckey, "title": tid, "floors": None, "wins": None, "tags": [], "source_query": "explicit"})
+            elif isinstance(item, dict):
+                ckey, tid = _normalize_corpus_and_tower_id(
+                    tower_id=item.get("tower_id"), corpus_key=item.get("corpus_key")
+                )
+                if tid in skip_keys or ckey in skip_keys:
+                    continue
+                skip_keys.update((tid, ckey))
+                cand_list.append({**item, "tower_id": tid, "corpus_key": ckey})
+
+    staging_base = Path(staging_root)
+    staging_base.mkdir(parents=True, exist_ok=True)
+    stamp = captured_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    accepted = []
+    rejected = []
+    probed_logs = []
+    blocker_counts = Counter()
+    tier_counts = Counter()
+    decision_counts = Counter()
+    last_net_at = None
+
+    def _polite_wait():
+        nonlocal last_net_at
+        if eff_delay > 0 and last_net_at is not None:
+            wait = eff_delay - (monotonic() - last_net_at)
+            if wait > 0:
+                sleep(wait)
+
+    try:
+        for idx, cand in enumerate(cand_list, 1):
+            if len(accepted) >= int(target_new):
+                break
+            tid = cand["tower_id"]
+            ckey = cand["corpus_key"]
+            spec = ":".join(("h5mota", tid))
+            base_url = resolve_target_url(spec)
+            stage_dir = staging_base / ckey
+            if stage_dir.exists():
+                shutil.rmtree(stage_dir, ignore_errors=True)
+
+            _polite_wait()
+            fetch_res = fetch_h5_text_project(
+                base_url,
+                stage_dir,
+                name=ckey,
+                delay=eff_delay,
+                max_floors=max_floors,
+                timeout=timeout,
+                offline=False,
+                refresh=True,
+                opener=opener,
+                local_fallback_dir=None,
+            )
+            last_net_at = monotonic()
+
+            stage = fetch_res.get("stage")
+            prescreen = fetch_res.get("prescreen") or {}
+            screen = fetch_res.get("screen") or {}
+            log_item = {
+                "index": idx,
+                "tower_id": tid,
+                "corpus_key": ckey,
+                "list_title": cand.get("title"),
+                "list_floors": cand.get("floors"),
+                "list_wins": cand.get("wins"),
+                "tags": cand.get("tags") or [],
+                "source_query": cand.get("source_query"),
+                "stage": stage,
+                "fetched_files_count": len(fetch_res.get("fetched_files") or ()),
+                "functions_sha256": prescreen.get("functions_sha256"),
+            }
+
+            if stage != "full":
+                blocker = fetch_res.get("blocker") or prescreen.get("blocker") or stage
+                tier = "S2_gimmick_or_unsupported" if stage == "prescreen" else None
+                decision = "rejected_phase_a" if stage == "prescreen" else f"rejected_{stage}"
+                b_prefix = _blocker_prefix_from_probe(stage, blocker)
+                blocker_counts[b_prefix] += 1
+                if tier:
+                    tier_counts[tier] += 1
+                decision_counts[decision] += 1
+                log_item.update(decision=decision, tier=tier, blocker=blocker, blocker_prefix=b_prefix)
+                probed_logs.append(log_item)
+                rejected.append(log_item)
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if progress_cb:
+                    progress_cb(log_item, len(accepted), int(target_new))
+                continue
+
+            tier = screen.get("tier")
+            blocker = _primary_blocker(screen)
+            if tier not in STATIC_MODELABLE_TIERS:
+                decision = "rejected_phase_b"
+                b_prefix = _blocker_prefix_from_probe(stage, blocker or "unsupported")
+                blocker_counts[b_prefix] += 1
+                if tier:
+                    tier_counts[tier] += 1
+                decision_counts[decision] += 1
+                log_item.update(
+                    decision=decision,
+                    tier=tier,
+                    total_maps=screen.get("total_maps"),
+                    blocker=blocker,
+                    blocker_prefix=b_prefix,
+                )
+                probed_logs.append(log_item)
+                rejected.append(log_item)
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if progress_cb:
+                    progress_cb(log_item, len(accepted), int(target_new))
+                continue
+
+            # Ensure load_h5mota agrees with screen_h5mota_project before touching corpus.
+            try:
+                load_h5mota(stage_dir)
+            except UnsupportedTowerError as exc:
+                blocker = str(exc)
+                decision = "rejected_load_guard"
+                b_prefix = _blocker_prefix_from_probe(stage, blocker)
+                blocker_counts[b_prefix] += 1
+                tier_counts["S2_gimmick_or_unsupported"] += 1
+                decision_counts[decision] += 1
+                log_item.update(
+                    decision=decision,
+                    tier="S2_gimmick_or_unsupported",
+                    total_maps=screen.get("total_maps"),
+                    blocker=blocker,
+                    blocker_prefix=b_prefix,
+                )
+                probed_logs.append(log_item)
+                rejected.append(log_item)
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if progress_cb:
+                    progress_cb(log_item, len(accepted), int(target_new))
+                continue
+
+            meta = extract_h5_project_meta(stage_dir, fallback_name=cand.get("title") or ckey)
+            temp_entry = {
+                "corpus_key": ckey,
+                "tower_id": tid,
+                "title": meta["title"],
+                "split": "calibration",
+                "available_difficulties": meta["available_difficulties"],
+                "default_difficulty": meta["default_difficulty"],
+                "difficulty_aliases": meta["difficulty_aliases"],
+            }
+            slugs = _resolve_online_slug_candidates(ckey, tid, meta) or (tid,)
+            ssr_res = None
+            for slug in slugs:
+                _polite_wait()
+                ssr_res = fetch_h5_leaderboard_scores(slug, entry=temp_entry, timeout=timeout, opener=opener)
+                last_net_at = monotonic()
+                if ssr_res["status"] == "ok" and ssr_res.get("records"):
+                    break
+
+            online_recs = list((ssr_res or {}).get("records") or ())
+            exit_hp_recs = [
+                r for r in online_recs
+                if r.get("metric") == "exit_hp"
+                and isinstance(r.get("top1_score"), int)
+                and not isinstance(r.get("top1_score"), bool)
+                and r["top1_score"] > 0
+            ]
+            if not exit_hp_recs:
+                decision = "rejected_no_exit_hp_oracle"
+                b_prefix = "no_exit_hp_leaderboard"
+                blocker_counts[b_prefix] += 1
+                tier_counts[tier] += 1
+                decision_counts[decision] += 1
+                log_item.update(
+                    decision=decision,
+                    tier=tier,
+                    total_maps=screen.get("total_maps"),
+                    blocker=f"no_exit_hp_leaderboard:status={(ssr_res or {}).get('status')},records={len(online_recs)}",
+                    blocker_prefix=b_prefix,
+                )
+                probed_logs.append(log_item)
+                rejected.append(log_item)
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if progress_cb:
+                    progress_cb(log_item, len(accepted), int(target_new))
+                continue
+
+            # Candidate passed Phase A, Phase B, load_h5mota, AND has >=1 valid exit_hp Top-1 record!
+            ing = ingest_local_h5(stage_dir, tower_id=tid, corpus_key=ckey, dest_root=corpus_root)
+            new_entry = {
+                "corpus_key": ckey,
+                "tower_id": tid,
+                "title": meta["title"] or (ssr_res or {}).get("online_title") or cand.get("title") or ckey,
+                "split": "calibration",
+                "project_sha256": ing["project_sha256"],
+                "available_difficulties": meta["available_difficulties"],
+                "default_difficulty": meta["default_difficulty"],
+                "difficulty_aliases": meta["difficulty_aliases"],
+                "records": [
+                    {
+                        "difficulty": orec["difficulty"],
+                        "ending": orec["ending"],
+                        "metric": orec["metric"],
+                        "top1_score": orec["top1_score"],
+                        "captured_at": stamp,
+                        "note": orec["note"],
+                    }
+                    for orec in online_recs
+                ],
+            }
+            _upsert_oracle_tower_list(oracle_data, new_entry)
+            save_oracle_file(oracle_data, oracle_file)
+
+            tier_counts[ing["tier"]] += 1
+            decision_counts["accepted"] += 1
+            log_item.update(
+                decision="accepted",
+                tier=ing["tier"],
+                total_maps=screen.get("total_maps"),
+                monsters_total=screen.get("monsters_total"),
+                shops_count=screen.get("shops_count"),
+                project_sha256=ing["project_sha256"],
+                oracle_records_total=len(online_recs),
+                oracle_exit_hp_records=len(exit_hp_recs),
+                max_exit_hp_top1=max(r["top1_score"] for r in exit_hp_recs),
+                reasons=screen.get("reasons") or [],
+            )
+            probed_logs.append(log_item)
+            accepted.append(log_item)
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            if progress_cb:
+                progress_cb(log_item, len(accepted), int(target_new))
+    finally:
+        if cleanup_staging and staging_base.exists():
+            shutil.rmtree(staging_base, ignore_errors=True)
+
+    merged_by_key = {}
+    for p in prior_probed:
+        merged_by_key[p["corpus_key"]] = p
+    for p in probed_logs:
+        merged_by_key[p["corpus_key"]] = p
+    all_probed = []
+    for idx_all, item in enumerate(merged_by_key.values(), 1):
+        row = dict(item)
+        row["index"] = idx_all
+        all_probed.append(row)
+    all_accepted = [x for x in all_probed if x.get("decision") == "accepted"]
+    all_rejected = [x for x in all_probed if x.get("decision") != "accepted"]
+    all_blockers = Counter(x["blocker_prefix"] for x in all_rejected if x.get("blocker_prefix"))
+
+    summary = {
+        "captured_at": stamp,
+        "target_new": int(target_new),
+        "round_candidates_enumerated": len(cand_list),
+        "round_candidates_probed": len(probed_logs),
+        "round_accepted_count": len(accepted),
+        "candidates_enumerated": len(all_probed),
+        "candidates_probed": len(all_probed),
+        "accepted_count": len(all_accepted),
+        "rejected_count": len(all_rejected),
+        "decision_counts": dict(Counter(x.get("decision") for x in all_probed)),
+        "probed_tier_counts": dict(Counter(x["tier"] for x in all_probed if x.get("tier"))),
+        "accepted_tier_counts": dict(Counter(x["tier"] for x in all_accepted if x.get("tier"))),
+        "top_blockers": all_blockers.most_common(),
+        "accepted_corpus_keys": [x["corpus_key"] for x in all_accepted],
+    }
+    report_payload = {
+        "summary": summary,
+        "accepted": all_accepted,
+        "probed": all_probed,
+    }
+    if log_out is not None:
+        _write_atomic_bytes(
+            Path(log_out),
+            (json.dumps(report_payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+        )
+    return report_payload
+
+
 def fetch_h5_leaderboard_scores(tower_id, *, entry=None, timeout=15, opener=None):
     """Fetch and parse official H5mota leaderboard Top-1 scores for `tower_id`."""
     raw_id = _validate_safe_token(tower_id, "tower_id")
@@ -1586,6 +2135,81 @@ def probe_unsolved_frontier(project_dir, *, seconds=15.0, difficulty=None):
     return out
 
 
+def assign_stratified_splits(
+    oracle_data,
+    screen_records,
+    *,
+    frozen_calibration_keys=HISTORICAL_CALIBRATION_KEYS,
+):
+    """Keep frozen historical towers in `calibration` and stratify new static towers 1:1 into calibration/holdout."""
+    frozen = set(frozen_calibration_keys or ())
+    rec_by_key = {(r.get("rel_path") or r.get("name")): r for r in screen_records}
+    entry_map = _oracle_entry_map(oracle_data)
+
+    for ckey in frozen:
+        if ckey in entry_map:
+            entry_map[ckey]["split"] = "calibration"
+
+    strata = {}
+    for ckey, entry in sorted(entry_map.items()):
+        if ckey in frozen:
+            continue
+        rec = rec_by_key.get(ckey) or {}
+        tier = rec.get("tier")
+        if tier not in STATIC_MODELABLE_TIERS:
+            entry["split"] = "calibration"
+            continue
+        trial_status = (rec.get("trial") or {}).get("status")
+        solved_flag = "solved" if trial_status == "verified" else "unsolved"
+        strata.setdefault((tier, solved_flag), []).append(ckey)
+
+    ordered_new_keys = []
+    for solved_flag in ("solved", "unsolved"):
+        for tier in STATIC_MODELABLE_TIERS:
+            ordered_new_keys.extend(sorted(strata.get((tier, solved_flag), ())))
+
+    assignments = {}
+    for idx, ckey in enumerate(ordered_new_keys):
+        split_val = "calibration" if idx % 2 == 0 else "holdout"
+        entry_map[ckey]["split"] = split_val
+        assignments[ckey] = split_val
+
+    oracle_data["towers"] = [entry_map[k] for k in sorted(entry_map)]
+    return assignments
+
+
+def summarize_oracle_splits(static_evals):
+    """Compute pass rate, median/mean optimality ratio, and OVER_ORACLE_ALERT counts by split."""
+    buckets = {"calibration": [], "holdout": [], "all": []}
+    for rec, ev in static_evals:
+        sp = ev.get("split") if ev.get("split") in VALID_SPLITS else "calibration"
+        buckets[sp].append((rec, ev))
+        buckets["all"].append((rec, ev))
+
+    out = {}
+    for sp in ("calibration", "holdout", "all"):
+        rows = buckets[sp]
+        total = len(rows)
+        solved = sum(1 for rec, _ in rows if (rec.get("trial") or {}).get("status") == "verified")
+        over_alerts = sum(1 for _, ev in rows if ev.get("oracle_status") == "OVER_ORACLE_ALERT")
+        ratios = [
+            float(ev["optimality_ratio"])
+            for _, ev in rows
+            if ev.get("oracle_status") in ("OPTIMAL_MATCH", "SUBOPTIMAL_GAP", "OVER_ORACLE_ALERT")
+            and ev.get("optimality_ratio") is not None
+        ]
+        out[sp] = {
+            "static_count": total,
+            "solved_count": solved,
+            "pass_rate": (solved / total) if total > 0 else None,
+            "ratio_count": len(ratios),
+            "median_ratio": statistics.median(ratios) if ratios else None,
+            "mean_ratio": (sum(ratios) / len(ratios)) if ratios else None,
+            "over_oracle_alerts": over_alerts,
+        }
+    return out
+
+
 def render_oracle_gap_report(screen_records, evaluations, oracle_data):
     """Render `docs/reports/H5_ORACLE_GAP_REPORT.md`."""
     status_counts = Counter(ev["oracle_status"] for ev in evaluations)
@@ -1595,27 +2219,58 @@ def render_oracle_gap_report(screen_records, evaluations, oracle_data):
     static_evals = []
     for ev in evaluations:
         rec = rec_by_key.get(ev["corpus_key"], {})
-        if rec.get("tier") in ("S0_pure_static", "S1_classic_static", "S2_spatial_or_tool_static"):
+        if rec.get("tier") in STATIC_MODELABLE_TIERS:
             static_evals.append((rec, ev))
+
+    split_summary = summarize_oracle_splits(static_evals)
+
+    def _fmt_split_row(label, stats):
+        tot = stats["static_count"]
+        sol = stats["solved_count"]
+        pass_col = f"{sol}/{tot} ({stats['pass_rate'] * 100.0:.1f}%)" if tot > 0 else "0/0 (—)"
+        med_col = f"{stats['median_ratio'] * 100.0:.1f}%" if stats["median_ratio"] is not None else "—"
+        mean_col = f"{stats['mean_ratio'] * 100.0:.1f}%" if stats["mean_ratio"] is not None else "—"
+        return (
+            label,
+            str(tot),
+            pass_col,
+            str(stats["ratio_count"]),
+            med_col,
+            mean_col,
+            str(stats["over_oracle_alerts"]),
+        )
 
     lines = [
         "# H5mota 离线榜首标尺与零泄露差距对标报告",
         "",
         "## 一、对标总览与防作弊隔离声明",
         "",
-        "- **物理隔离契约**：求解内核（`static_solver` / `s2_accel` / `ir` / `rust_core` / `mota_rs`）零读取榜首标尺；本报告全部对标指标均在求解与 `verify_records(require_economy=True)` 彻底完成后离线计算。",
+        "- **物理隔离契约**：求解内核（`static_solver` / `s2_accel` / `lns_polish` / `h5_spatial_tools` / `ir` / `rust_core` / `mota_rs`）零读取榜首标尺；本报告全部对标指标均在求解与 `verify_records(require_economy=True)` 彻底完成后离线计算。",
         f"- 标尺库收录塔数：**{len(entry_map)}**（当前筛查对齐条目：**{len(evaluations)}**，静态可建模塔：**{len(static_evals)}**）",
         "- 对标状态统计：" + "，".join(f"`{k}` **{v}**" for k, v in sorted(status_counts.items())),
         "",
+        "| 数据集划分 (`split`) | 静态塔数 | 通关数 / 通关率 | 有效达成率样本 | 中位榜首达成率 | 平均榜首达成率 | `OVER_ORACLE_ALERT` |",
+        "| :--- | ---: | :--- | ---: | ---: | ---: | ---: |",
+    ]
+    for label, key in (
+        ("`calibration`（校准集）", "calibration"),
+        ("`holdout`（留出盲测集）", "holdout"),
+        ("**全部静态集（合计）**", "all"),
+    ):
+        lines.append("| " + " | ".join(map(_md_cell, _fmt_split_row(label, split_summary[key]))) + " |")
+
+    lines.extend([
+        "",
         "## 二、静态塔求解与榜首差距明细",
         "",
-        "| 标识 | 标题 | 分级 | 对齐难度 | 求解状态 / 出塔 HP | 榜首标尺分 | 达成率 / 差距 | 对标判定 | 未通塔前沿诊断 |",
-        "| :--- | :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |",
-    ]
+        "| 标识 | 标题 | 划分 | 分级 | 对齐难度 | 求解状态 / 出塔 HP | 榜首标尺分 | 达成率 / 差距 | 对标判定 | 未通塔前沿诊断 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- | ---: | :--- | :--- | :--- |",
+    ])
 
     for rec, ev in static_evals:
         ckey = ev["corpus_key"]
         title = ev.get("title") or ckey
+        split_tag = f"`{ev.get('split', 'calibration')}`"
         tier = f"`{rec.get('tier')}`"
         diff = f"`{ev.get('aligned_difficulty', 'default')}`"
         trial = rec.get("trial") or {}
@@ -1661,7 +2316,18 @@ def render_oracle_gap_report(screen_records, evaluations, oracle_data):
         else:
             frontier_col = "—"
 
-        cells = (f"`{ckey}`", title, tier, diff, sol_col, top1_col, gap_col, f"`{ostatus}`", frontier_col)
+        cells = (
+            f"`{ckey}`",
+            title,
+            split_tag,
+            tier,
+            diff,
+            sol_col,
+            top1_col,
+            gap_col,
+            f"`{ostatus}`",
+            frontier_col,
+        )
         lines.append("| " + " | ".join(map(_md_cell, cells)) + " |")
 
     lines.extend([
@@ -1802,6 +2468,22 @@ def main(argv=None):
     p_brd.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE)
     p_brd.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS)
 
+    p_dis = sub.add_parser("discover", help="Politely discover, sandbox-screen, ingest static H5 towers, and sync SSR scores")
+    p_dis.add_argument("--target-new", type=int, default=24, help="Target count of newly ingested static towers with exit_hp scores")
+    p_dis.add_argument("--max-candidates", type=int, default=150, help="Upper bound on candidate IDs probed (<=150)")
+    p_dis.add_argument("--max-list-floors", type=int, default=45, help="Max floors in list enumeration filter")
+    p_dis.add_argument("--max-floors", type=int, default=55, help="Phase A floor cap during sandbox prescreen")
+    p_dis.add_argument("--delay", type=float, default=0.65, help="Polite delay between requests in seconds (>=0.6)")
+    p_dis.add_argument("--staging", type=Path, default=DEFAULT_H5_STAGING, help="Temporary sandbox directory")
+    p_dis.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Destination clean H5 corpus directory")
+    p_dis.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Target oracle JSON path")
+    p_dis.add_argument("--log-out", type=Path, default=DEFAULT_H5_DISCOVERY_LOG, help="Discovery audit JSON output path")
+    p_dis.add_argument("--keep-staging", action="store_true", help="Do not delete temporary staging directory at exit")
+
+    p_spl = sub.add_parser("assign-splits", help="Stratify newly added static towers 1:1 into calibration and holdout")
+    p_spl.add_argument("--catalog", type=Path, default=DEFAULT_H5_CATALOG, help="H5 screening catalog JSON")
+    p_spl.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Leaderboard oracle JSON")
+
     p_rep = sub.add_parser("report", help="Generate offline zero-leakage H5 oracle gap report")
     p_rep.add_argument("--catalog", type=Path, default=DEFAULT_H5_CATALOG, help="H5 screening catalog JSON")
     p_rep.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Leaderboard oracle JSON")
@@ -1881,6 +2563,40 @@ def main(argv=None):
             corpus_root=args.corpus,
         )
         print(f"Parsed {len(parsed)} leaderboard record(s) for {entry['corpus_key']} -> {args.oracle}")
+    elif args.cmd == "discover":
+        def _print_prog(item, acc_cnt, tgt_cnt):
+            print(
+                f"[{item['index']:03d}] {item['corpus_key']} ({item.get('list_floors')}F): "
+                f"decision={item['decision']} tier={item.get('tier')} "
+                f"accepted={acc_cnt}/{tgt_cnt} blocker={item.get('blocker') or '-'}",
+                flush=True,
+            )
+
+        res = discover_and_ingest_h5_corpus(
+            target_new=args.target_new,
+            max_candidates=args.max_candidates,
+            max_list_floors=args.max_list_floors,
+            max_floors=args.max_floors,
+            delay=args.delay,
+            staging_root=args.staging,
+            corpus_root=args.corpus,
+            oracle_path=args.oracle,
+            log_out=args.log_out,
+            cleanup_staging=not args.keep_staging,
+            progress_cb=_print_prog,
+        )
+        s = res["summary"]
+        print(
+            f"Discovery done: accepted={s['accepted_count']} ({s['accepted_tier_counts']}), "
+            f"probed={s['candidates_probed']}/{s['candidates_enumerated']} -> {args.log_out}"
+        )
+    elif args.cmd == "assign-splits":
+        oracle_data = load_oracle_file(args.oracle)
+        raw_cat = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
+        assigns = assign_stratified_splits(oracle_data, raw_cat.get("towers") or ())
+        save_oracle_file(oracle_data, args.oracle)
+        counts = Counter(assigns.values())
+        print(f"Assigned stratified splits for {len(assigns)} new static tower(s): {dict(counts)} -> {args.oracle}")
     elif args.cmd == "report":
         evals, _ = generate_oracle_gap_report(
             catalog_path=args.catalog,

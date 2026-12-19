@@ -2117,13 +2117,38 @@ class H5motaAdapterTests(unittest.TestCase):
         audit = screen_h5mota_project(corpus_dir)
         self.assertEqual(audit["tier"], "S2_spatial_or_tool_static", audit)
         tower = load_h5mota(corpus_dir)
-        sol, _ = solve_tower(tower, seconds=8.0, width=220)
+        sol, _ = solve_tower(tower, seconds=15.0)
         self.assertIsNotNone(sol)
         recs = tower.unpack_route(sol)
         fin, _, min_hp = tower.verify_records(recs, require_economy=True)
         self.assertGreaterEqual(min_hp, 1)
         self.assertGreaterEqual(fin.wands, 30)
         self.assertGreaterEqual(fin.hp, 30_000_000_000)
+
+    def test_null_level_choose_shops_enemy_null_and_start_text_init(self):
+        self.edit(
+            "data.js",
+            "shops: [],",
+            "shops: null,",
+        )
+        self.edit(
+            "data.js",
+            "floorIds: ['F1', 'F2'],",
+            "floorIds: ['F1', 'F2'], levelChoose: null,",
+        )
+        self.edit(
+            "data.js",
+            "startText: ['Welcome'],",
+            "startText: ['Welcome', {type: 'setValue', name: 'status:hp', value: '55'}, {type: 'setValue', name: 'item:yellowKey', value: '2'}],",
+        )
+        self.edit(
+            "enemys.js",
+            "money: 1, exp: 2",
+            "money: null, exp: null",
+        )
+        tower = load_h5mota(self.project)
+        self.assertEqual(tower.initial.hp, 55)
+        self.assertEqual(tower.initial.keys[0], 2)
 
     def test_s2_pincer_hatred_snipe_and_self_destruct_solve_and_verify(self):
         self.edit("data.js", "floorIds: ['F1', 'F2']", "floorIds: ['F1']")

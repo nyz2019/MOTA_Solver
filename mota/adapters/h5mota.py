@@ -56,12 +56,16 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
     # v2.8.1-release (verified identical combat/event semantics).
     "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
+    # v2.8.2-release 4-space editor format (verified identical v2.8 combat/specials with zoneSquare snipe).
+    "633d08ea7748d878d3ad8bd8aee195dbe6efecaf38f76ec3c6bce61c2f770f7a",
     # v2.9-release (verified identical combat/event semantics).
     "7ea52bf6b0c8eb5735e72b31ca23d2adec6b8d65db3ed921ab58b9d3be338c3a",
     # v2.10-release with deterministic combat option (verified identical static rules).
     "20c6edbf18fdd6a80b67399d83c1d80adb7eba6b21b1a3ebcbb6597aa459c1c5",
     # v2.10.3-release reformatted with 4-space indent (0 non-comment/ws diff vs 88121031).
     "b71b87e404e5c975595576fc109867b52c449dfbb6ac5b2bb1c7719188fef1a3",
+    # v2.10.3-release with only UI drawAbout title/author text updated.
+    "5dc4faf6cb4922c7cde5be17fbe88be7cc425c97c78b463a9399f54c986221ab",
     # v2.7.2-release (verified identical combat/event semantics to v2.8).
     "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
     # v2.6.6-release (verified identical specials 1-11 & 20 combat/event semantics).
@@ -72,7 +76,11 @@ _STANDARD_FUNCTIONS_SHA256 = frozenset({
 _V28_FUNCTIONS_SHA256 = frozenset({
     "39db1e691274723cfbb76cb5af313451b5a93ca613be96395e57fa8ffdde3c75",
     "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
+    "633d08ea7748d878d3ad8bd8aee195dbe6efecaf38f76ec3c6bce61c2f770f7a",
     "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
+})
+_V28_SNIPE_SQUARE_SHA256 = frozenset({
+    "633d08ea7748d878d3ad8bd8aee195dbe6efecaf38f76ec3c6bce61c2f770f7a",
 })
 _V26_FUNCTIONS_SHA256 = frozenset({
     "a40fa2678d7f4799a722a797b12f3fc3c666cea49aef118b6929dee89bcfed2c",
@@ -83,38 +91,49 @@ _V26_FUNCTIONS_SHA256 = frozenset({
 _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "init": (
         (93, "99a6b795aaf952beb05ace927828ec014a4bc37cee7a537bb5f8bcbf3b666226"),
+        (117, "c663790f1fbdc609f4efddd000cead3f5d09d8db4e265132a1fba5bff08f4306"),
         (567, "6053bf77b94c124ffa217748ed7eb859834db7032884cb64a1ff7517c9b853b1"),
         (412, "81feb56e044a8d759b8ab82fd3c7c58c3c7b708eecd8f77425340136755ab4d5"),
+        (400, "65ef5a7dfb1b2fab8a76309de128d23f4531e649e8e4b0cdd25935501d27f43a"),
     ),
     "drawLight": (
         (2346, "d2778d0d64309e914efff7f19ca213ff64a81950a85bb497f2ad0c9498825920"),
+        (2838, "ef44b6158b2d046033e4a963cffdb08df5d8813721f3e8a95b1d930855a62b3a"),
         (2267, "e3076ef3d9685e5e97b9ec244e1dd5d5d2b7574d4c73f57db659cee0c94323a1"),
         (2266, "b4133250478f8987477dad2b4ff00462148439ef4927e3cfda4e14c2475f56b5"),
         (2320, "2f21fc0528b0b7487e5ea33537075791b4e8664ca2ec1ab4d3083415b29dad67"),
     ),
     "shop": (
         (6304, "eab62c1ff27acd16b2c8c466364290d7a1b80be52baea0a874f3fa422d576011"),
+        (8389, "238a1e1655966a85ad0f3b411264c7f6cf07dee75963482938b84c8f476d7049"),
         (4456, "4a6291c1809cc393f81cfe1b9aea280d7c7f9a8eaceafe5e59a7fd68df1842e2"),
         (6267, "2ec36f1e0a9f3d1d023bff934a9eea9faefc57a6b0904c0de66d441e5c89373e"),
+        (6053, "336bf86f35b6b32afd19c94371e6fb7e11fdf4ae9a90afd6c69065588965c234"),
     ),
     "removeMap": (
         (3248, "c60c9e446cbc32b1623a0274d7b3792c60aca472eb707f1dbba8f0a9e950d73f"),
+        (4058, "7a6f0c99ba5b80071ca2e60246447c7635e9370bfd9081f9eb6c8ebd246edb13"),
         (3167, "bf7858dc241b6936334e292602f776a45820906a0338e5b816f2592bbd1ac11f"),
         (2796, "923b7eea60e3f12ed6a40d77338824284dfd452f477cd7156e6d0fe09962a9b2"),
     ),
     "fiveLayers": (
         (5466, "21a69929bc7e5f7b6ca808038c92570b55e6e544e09be5c0c312a05d4ef5d2a0"),
+        (6885, "d1402ed64de6e0199d08470b37b3a7182b1ba2d2d8c2c15a607aa24655df7f36"),
         (5370, "073904f2a7e64d925b762550e65da0b0fb8a18740cd8c1d9fda0970c2db9ccf4"),
         (5426, "603529e7fae97405cbe7081ab67a7d054dba2f65ac3d5f64fbea77590256845a"),
         (5215, "258a0019212f1fc6fe930f79ab9923c5a9d5b47411eaee6a3039bf9eec873cd8"),
+        (5278, "57a232c7da959ae48f4bfafaed31598388e668416efc36bd5daacc19d144d273"),
     ),
     "itemShop": (
         (9948, "9e439d6eccceb88bb99b57a1d37c2ffa7912e71a79b88fec7cea7b30076a2ef5"),
+        (13275, "1081b88261ee67d64f088eb3729b4321f1f35aa37026aa7ea6d82f66683e2dc2"),
         (9554, "37dcc5a33022fcc932bbcfa26107ec5c5dd5aa2f2eb4eb64d76bf74c528c60d0"),
         (10578, "498aa019bdb7bbcb4d28a2f57f807b85df2e3e8e2500d5439127b8956f039b09"),
+        (9625, "116a91337cd9e464c261aa9b1eba7b25acdd9de32de0603e9c99573777e8bd05"),
     ),
     "enemyLevel": (
         (3445, "d889fdb1ce1c6ab5c4eb84bd3220f24ae66b6c1c2b28178401a6fd42f60e5dd1"),
+        (4360, "cc73a06e0848469cb8dd0fbcd6588e140be0efcc9364bb3adbdc405f1f701da2"),
         (3340, "247f8140239da0ef4a32ad3bd40cbcc6f31447201a45736ff448f0e5b10b9f89"),
         (3447, "5360759712dd615ae6c565828299d6b142570f1e2f5305f34bc1abf54c6c08af"),
     ),
@@ -124,7 +143,9 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     ),
     "multiHeros": (
         (4543, "add13f9494585e0d28b38c728acdecf1a554334d415dc50ad75a0ebe3ecc61e5"),
+        (5809, "68954be395a0069d1b8c429674a74b4344a5c4d5ad71406093357e61efcfb3f4"),
         (4377, "aa0fa97c3d363bb1a4d19ebde55cca394d963cfbe1e09abcb8abccdc5df16aa3"),
+        (4410, "a3d1f9b4e34d5cece4b5709850977a96f55dfee6e5f4074d64a7b7ba857e53ac"),
     ),
     "flyHideFloors": (
         (2699, "30695cdf1bc93a837a4abd4b94302c698fd26c45bdf375d629e56ca26317ee7a"),
@@ -132,19 +153,36 @@ _STANDARD_PLUGIN_BODIES: dict[str, tuple[tuple[int, str], ...]] = {
     "itemCategory": (
         (3883, "84a7abbb0df16fc27c9dfd1fe497284d1904a036f8b0c89433ab1fdf29e92612"),
         (3963, "6da81b8a9ba9f9c11890702281efeab8fca6c140e32ecfd100416b906a01b9df"),
+        (3839, "60286e2e7de915c4ce70856b256af890a92f6f2b0d05ace05c37d122aff0ab73"),
     ),
     "heroFourFrames": (
         (2019, "c9fbd1f677cc9a6393534423d194bd545491ec47064aa35de224acade738eeb7"),
+        (2448, "60c92a7ece4726a95bea7215e5aae623431d19ab35f27e02d08b3758e6a8714d"),
         (1701, "515d4272cdb2f829ea98b0155688ed468cc192ce4899fead183eb18f81b7c1c9"),
         (2020, "d59a4fa74cf8c30ab15c98ec9629e366a325740a4c53cc4b7f692a548cf3b61b"),
+        (1972, "bd9fc8257ebe892ddc3cbdcb0fad7f419192e2e7a487e1a23dbbab69dee02b7b"),
     ),
     "startCanvas": (
         (2985, "4fa70441a782d4279a1bc92156435ddec1cd54318f42f76906e8bf4afd4a84aa"),
+        (2904, "3a90de02b84b0b1729b1a5fe37ad4b09ef4f7755c411d7b250bd7d34ffc50624"),
     ),
-    "routeFixing": ((3768, "5a1e0d64340b426430b646bf97e7dad70a888cb0e16e7879f626024bf67224e5"),),
-    "numpad": ((6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),),
-    "sprites": ((5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),),
-    "hotReload": ((7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),),
+    "routeFixing": (
+        (3768, "5a1e0d64340b426430b646bf97e7dad70a888cb0e16e7879f626024bf67224e5"),
+        (4761, "37a2d7900e7c657d772aba16e9c5c85239601e5401c2f608c4ced5330d1a6720"),
+    ),
+    "numpad": (
+        (6463, "d764925df930db71beb1c06b888e413d8258340b8a4e307fafbd0555c006e684"),
+        (10585, "dafe0af8ea3015cdb775754367193d00a16bcd9b2aa09b9c171b3489b26dd94d"),
+    ),
+    "sprites": (
+        (5751, "93cc3360015144b63da9dca78e5cfc68c2541acc24f4de8fc65fb04823c6cc59"),
+        (7650, "2f6aaa323b7e54c5faab8a656545066eed6b613600ff67ac472f8a9a8f316979"),
+    ),
+    "hotReload": (
+        (7533, "7bbf4a3e034d8708bca768a991dec76fd206c6b7aae3c6b9e617b947566f5884"),
+        (2337, "b2b160d3589161ff3b58564cada7828b9841bcc5a9d37b0a6ac595e0c729d69b"),
+        (1776, "bd375df98bf4e727c35e4a6a3d967d3de395c3fdd3f45bfef1ef42936aba2c78"),
+    ),
     "smoothCamera": (
         (4387, "47c8097804d657b284ab58935a95d0f4a157ebe0c12a9a78bb4e517a240a70e2"),
         (4383, "a97d9ae8c36ee2d81e30aa7d8611fbb8c9fa70a784e6ad6922f5df6291a38f54"),
@@ -1161,13 +1199,16 @@ def _enemy(
     exp_raw = enemy.get("exp")
     if exp_raw is None:
         exp_raw = enemy.get("experience", 0) if legacy_v26 else 0
+    atk_raw = enemy.get("atk")
+    def_raw = enemy.get("def")
+    money_raw = enemy.get("money")
     base = (
         _number(enemy.get("hp"), where, 1),
-        _number(enemy.get("atk"), where),
-        _number(enemy.get("def"), where),
+        _number(0 if atk_raw is None else atk_raw, where),
+        _number(0 if def_raw is None else def_raw, where),
         _number(exp_raw, where),
         int(1 in special), 2 in special, hits, int(3 in special),
-        _number(enemy.get("money", 0), where),
+        _number(0 if money_raw is None else money_raw, where),
     )
     has_hatred = 17 in special
     self_destruct = 19 in special
@@ -1499,7 +1540,8 @@ class _Project:
         self._validate_configuration(main, first)
         self.quick_shop_availability = {floor.get("canUseQuickShop") is not False for floor in self.floors.values()}
         visited = _object(self.hero_flags.get("__shops__", {}), "hero.flags.__shops__")
-        for shop in _array(first.get("shops", []), "data.js firstData.shops"):
+        raw_shops = first.get("shops")
+        for shop in ([] if raw_shops is None else _array(raw_shops, "data.js firstData.shops")):
             shop = _object(shop, "data.js firstData.shops")
             shop_id = shop.get("id")
             if not isinstance(shop_id, str) or shop_id in self.shop_defs:
@@ -1562,7 +1604,8 @@ class _Project:
     def _validate_configuration(self, main, first):
         if main.get("floorPartitions") or self.flags.get("startUsingCanvas"):
             _reject("dynamic_event", "data.js", "floor partitions or executable start canvas")
-        difficulty = _array(main.get("levelChoose", []), "data.js main.levelChoose")
+        raw_lc = main.get("levelChoose")
+        difficulty = [] if raw_lc is None else _array(raw_lc, "data.js main.levelChoose")
         empty_choices = 0
         has_static_bonus = False
         static_stats = {"status:hp", "status:atk", "status:def", "status:mdef", "status:money", "status:exp"}
@@ -1633,7 +1676,8 @@ class _Project:
                     self.enemies[enemy_id] = {**self.enemies[enemy_id], field: val}
             if value_ovs:
                 self.values = {**self.values, **{k: v for k, v in value_ovs}}
-        status_bar = _array(self.flags.get("statusBarItems", []), "data.js flags.statusBarItems")
+        raw_sb = self.flags.get("statusBarItems")
+        status_bar = [] if raw_sb is None else _array(raw_sb, "data.js flags.statusBarItems")
         for flag in ("enableNegativeDamage", "enableHPMax"):
             if self.flags.get(flag) or flag in status_bar:
                 _reject("nonstandard_gimmick", "data.js flags", flag)
@@ -1642,6 +1686,8 @@ class _Project:
         for flag in ("poison", "weak", "curse", "skill", "enemyOnPoint", "__extraTurn__"):
             if self.hero_flags.get(flag):
                 _reject("nonstandard_gimmick", "data.js hero.flags", flag)
+        self.start_text_stats = []
+        self.start_text_items = []
         self._scan_start_text(first.get("startText"), "data.js firstData.startText")
 
     def _scan_start_text(self, raw, where):
@@ -1770,7 +1816,9 @@ class _Project:
                 return False
             return ev_hides_self and skip_items == ev_items and sorted(skip_sets) == sorted(ev_sets)
 
-        def _walk(acts):
+        static_start_stats = {"status:hp", "status:atk", "status:def", "status:mdef", "status:money", "status:exp"}
+
+        def _walk(acts, top_level=True):
             for act in acts:
                 k = act.get("type")
                 if k in ui_only_types:
@@ -1787,6 +1835,17 @@ class _Project:
                                 self._validate_fly_item(where)
                                 self.has_fly = True
                         continue
+                    if top_level and name in static_start_stats and op in (None, "=", "+="):
+                        val = _number(act.get("value"), where, -10**12)
+                        self.start_text_stats.append((name.removeprefix("status:"), op, val))
+                        continue
+                    if top_level and isinstance(name, str) and name.startswith("item:") and op in (None, "=", "+="):
+                        item_id = name[5:]
+                        if not item_id:
+                            _reject("unsupported_item", where, name)
+                        val = _number(act.get("value"), where, -10**9)
+                        self.start_text_items.append((item_id, op, val))
+                        continue
                     if isinstance(name, str) and name.startswith("flag:") and op in (None, "=", "+="):
                         flag_key = name[5:]
                         v_str = str(act.get("value")).strip().lower()
@@ -1801,7 +1860,7 @@ class _Project:
                                 continue
                 elif k == "confirm":
                     yes_acts = _actions(act.get("yes"), where, self.common)
-                    _walk(yes_acts)
+                    _walk(yes_acts, top_level=False)
                     yes_is_pure_ui = all(ya.get("type") in ui_only_types for ya in yes_acts)
                     no_acts = _actions(act.get("no"), where, self.common)
                     for na in no_acts:
@@ -1809,18 +1868,18 @@ class _Project:
                             body = re.sub(r"^\s*function\s*\(\s*\)\s*\{([\s\S]*)\}\s*$", r"\1", _code(na["function"])).strip()
                             if body and _is_equivalent_intro_skip(body):
                                 continue
-                        _walk([na])
+                        _walk([na], top_level=False)
                     continue
                 elif k == "choices":
                     for opt in _array(act.get("choices"), where):
                         opt = _object(opt, where)
                         if opt.get("_disabled") or str(opt.get("condition", "")).strip() in ("false", "False"):
                             continue
-                        _walk(_actions(opt.get("action"), where, self.common))
+                        _walk(_actions(opt.get("action"), where, self.common), top_level=False)
                     continue
                 _reject("dynamic_event", where, f"unsupported actions {[a.get('type') for a in acts]!r}")
 
-        _walk(actions)
+        _walk(actions, top_level=True)
 
     def _position(self, floor_id, coord, where):
         if not isinstance(floor_id, str) or floor_id not in self.floor_numbers:
@@ -1842,6 +1901,14 @@ class _Project:
             _reject("unsupported_item", "data.js hero.equipment", "equipped items")
         inventory = _hero_inventory(hero, allow_unknown=True)
         known_init = {*_ALL_KEYS, "book", "fly", "cross", "bomb", "amulet", "shoes", "lifeWand"}
+        for item_id, op, val in getattr(self, "start_text_items", ()):
+            if item_id not in known_init and item_id not in self.items:
+                _reject("unsupported_item", "data.js firstData.startText", item_id)
+            cur = inventory.get(item_id, 0)
+            new_v = (cur + val) if op == "+=" else val
+            if new_v < 0:
+                _reject("unsupported_value", "data.js firstData.startText", f"negative initial count for {item_id}")
+            inventory[item_id] = new_v
         for inv_name, inv_count in inventory.items():
             if not inv_count or inv_name in known_init:
                 continue
@@ -1904,6 +1971,10 @@ class _Project:
                 stats[key] = stats[key] + value if op == "+=" else value
             if stats["hp"] < 1:
                 _reject("unsupported_value", "data.js main.levelChoose", "hero hp must be >= 1")
+        for skey, op, val in getattr(self, "start_text_stats", ()):
+            stats[skey] = (stats[skey] + val) if op == "+=" else val
+        if stats["hp"] < 1 or any(stats[k] < 0 for k in ("atk", "def", "mdef", "exp", "money")):
+            _reject("unsupported_value", "data.js firstData.startText", "invalid initial hero stats from startText")
         active_keys = _ALL_KEYS if self.uses_steel_key else _KEYS
         total_tools = len(self.tool_defs) + len(self.spatial_tool_defs)
         init_tool_vec = ()
@@ -2673,7 +2744,11 @@ class _Project:
                     if not no_snipe:
                         if legacy_v28 or legacy_v26:
                             raw_snipe = enemy.get("value")
-                            snipe_sq = False
+                            snipe_sq = (
+                                bool(enemy.get("zoneSquare"))
+                                if self.functions_sha256 in _V28_SNIPE_SQUARE_SHA256
+                                else False
+                            )
                         else:
                             raw_snipe = (
                                 enemy.get("repulse")
