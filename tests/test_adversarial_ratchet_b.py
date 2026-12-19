@@ -1280,6 +1280,256 @@ class AdversarialRatchetBTests(unittest.TestCase):
         polished_recs = relay_node_to_records(tower, polished, require_complete=True)
         self.assertGreaterEqual(len(polished_recs), 3)
 
+    def test_50f_wave1_shared_counter_inflation_brake_and_dominated_shop_mask_real_ir(self):
+        """50F Wave 1: shared-counter inflation analysis, dominated shop masking, and frugal brake on real StaticTowerIR."""
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.staged_relay import (
+            StageMilestone,
+            _analyze_shared_counter_inflation,
+            _make_stage_profiles,
+            _scope_stage_view,
+        )
+        from mota.static_solver import TowerAnalysis
+
+        cells = {(f, x, 1) for f in (1, 2, 3) for x in (1, 2, 3)}
+        portals = {
+            (1, 3, 1): (2, 1, 1),
+            (2, 1, 1): (1, 3, 1),
+            (2, 3, 1): (3, 1, 1),
+            (3, 1, 1): (2, 3, 1),
+        }
+        events = [
+            EventIR(id=0, at=(1, 2, 1), kind="hp", value=200, name="1F血瓶"),
+            EventIR(id=1, at=(2, 2, 1), kind="hp", value=400, name="2F血瓶"),
+            EventIR(id=2, at=(3, 2, 1), kind="monster", value=(100, 30, 10, 0, 0, False, 1, 0, 0), name="3F守卫"),
+            EventIR(id=3, at=(3, 3, 1), kind="goal", value=None, name="终点"),
+        ]
+        # Escalating counter_id=0 shops: 1F (1x), 2F (2x), 3F (4x)
+        shop_1f = ShopIR(
+            id=0,
+            at=(1, 1, 1),
+            name="1F商店",
+            currency="gold",
+            pricing=("quadratic", 20, 20),
+            counter_id=0,
+            options=(
+                ShopOption(label="hp", cost=None, hp=100),
+                ShopOption(label="atk", cost=None, attack=2),
+                ShopOption(label="def", cost=None, defense=4),
+            ),
+        )
+        shop_2f = ShopIR(
+            id=1,
+            at=(2, 1, 1),
+            name="2F商店",
+            currency="gold",
+            pricing=("quadratic", 20, 20),
+            counter_id=0,
+            options=(
+                ShopOption(label="hp", cost=None, hp=100),
+                ShopOption(label="atk", cost=None, attack=4),
+                ShopOption(label="def", cost=None, defense=8),
+            ),
+        )
+        shop_3f = ShopIR(
+            id=2,
+            at=(3, 1, 1),
+            name="3F商店",
+            currency="gold",
+            pricing=("quadratic", 20, 20),
+            counter_id=0,
+            options=(
+                ShopOption(label="hp", cost=None, hp=100),
+                ShopOption(label="atk", cost=None, attack=8),
+                ShopOption(label="def", cost=None, defense=16),
+            ),
+        )
+        init = IRState(
+            at=(1, 1, 1),
+            hp=500,
+            attack=10,
+            defense=10,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+            gold=500,
+            shop_counts=(0,),
+        )
+        tower = StaticTowerIR(
+            name="wave1_shared_counter_inflation_real_ir",
+            cells=cells,
+            portals=portals,
+            events=events,
+            initial=init,
+            boss_at=(3, 3, 1),
+            exit_at=(3, 3, 1),
+            objective="reach_goal",
+            shops=(shop_1f, shop_2f, shop_3f),
+        )
+        analysis = TowerAnalysis(tower)
+
+        # 1) Inflation pre-scan detects 4.0x future ratio at max_floor=1 and 2.0x at max_floor=2.
+        infl_1 = _analyze_shared_counter_inflation(tower, max_floor=1)
+        self.assertIn(0, infl_1)
+        self.assertAlmostEqual(infl_1[0][0], 4.0, places=3)
+        infl_2 = _analyze_shared_counter_inflation(tower, max_floor=2)
+        self.assertIn(0, infl_2)
+        self.assertAlmostEqual(infl_2[0][0], 2.0, places=3)
+        self.assertEqual(_analyze_shared_counter_inflation(tower, max_floor=3), {})
+
+        # 2) Stage-scoped view at max_floor=2 masks strictly dominated 1F shop while keeping 2F shop visible.
+        stage_2 = StageMilestone(
+            index=0,
+            max_floor=2,
+            next_floor=3,
+            target_comp=None,
+            allowed_event_mask=(1 << 0) | (1 << 1),
+            reasons=("shop_unlock",),
+            is_final=False,
+        )
+        _, a_st = _scope_stage_view(tower, analysis, stage_2)
+        self.assertEqual(len(a_st.shops), 2)
+        self.assertEqual(a_st.shop_vis_mask[0], 0, "Dominated 1F 1x shop must be masked once 2F 2x shop is active")
+        self.assertNotEqual(a_st.shop_vis_mask[1], 0, "Higher-yield 2F 2x shop must remain visible")
+
+        # 3) Non-final inflation-aware profiles disable HP buys by default on frugal profiles.
+        profiles = _make_stage_profiles(tower, analysis, stage_2, base_shop_counts=(0,))
+        self.assertGreaterEqual(len(profiles), 4)
+        self.assertEqual(profiles[0][0], "local_frugal_strict")
+        self.assertFalse(profiles[0][2], "Primary non-final frugal profile must disable HP shop buys")
+
+    def test_50f_wave1_pareto_seeds_preserve_low_shop_count_and_crucial_items_real_ir(self):
+        """50F Wave 1: extract_pareto_seeds preserves low-buy & crucial-item seeds over high-buy local-HP nodes."""
+        from dataclasses import replace as dc_replace
+        from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
+        from mota.staged_relay import extract_pareto_seeds
+        from mota.static_solver import Node
+
+        cells = {(1, 1, 1), (1, 2, 1), (1, 3, 1)}
+        events = [
+            EventIR(id=0, at=(1, 2, 1), kind="item", value="cross", name="十字架"),
+            EventIR(id=1, at=(1, 3, 1), kind="goal", value=None, name="终点"),
+        ]
+        shop = ShopIR(
+            id=0,
+            at=(1, 1, 1),
+            name="1F商店",
+            currency="gold",
+            pricing=("quadratic", 20, 20),
+            counter_id=0,
+            options=(ShopOption(label="atk", cost=None, attack=2),),
+        )
+        init = IRState(
+            at=(1, 1, 1),
+            hp=1000,
+            attack=20,
+            defense=20,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(1, 0, 0, 0),
+            done=0,
+            gold=200,
+            shop_counts=(0,),
+        )
+        tower = StaticTowerIR(
+            name="wave1_pareto_frugal_crucial_real_ir",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=init,
+            boss_at=(1, 3, 1),
+            exit_at=(1, 3, 1),
+            objective="reach_goal",
+            shops=(shop,),
+            cross_events=frozenset({0}),
+        )
+        # High-HP overspender (shop_counts=(8,), no cross) vs frugal low-buy seed & crucial cross seed.
+        n_overspend = Node(dc_replace(init, hp=2500, attack=36, defense=20, shop_counts=(8,), keys=(0, 0, 0, 0)))
+        n_frugal = Node(dc_replace(init, hp=800, attack=24, defense=20, shop_counts=(1,), keys=(1, 0, 0, 0)))
+        n_cross = Node(dc_replace(init, hp=700, attack=22, defense=20, shop_counts=(2,), done=(1 << 0), keys=(0, 0, 0, 0)))
+        n_rare_key = Node(dc_replace(init, hp=650, attack=22, defense=20, shop_counts=(2,), keys=(0, 1, 1, 0)))
+
+        seeds = extract_pareto_seeds(
+            [n_overspend, n_frugal, n_cross, n_rare_key],
+            max_seeds=3,
+            tower=tower,
+        )
+        self.assertEqual(len(seeds), 3)
+        self.assertIn(n_cross, seeds, "Crucial-item (cross) seed must be preserved in Pareto frontier")
+        self.assertIn(n_frugal, seeds, "Low-escalating-shop-count frugal seed must be preserved")
+        self.assertIs(seeds[0], n_cross, "Crucial-item anchor should lead Pareto seed ordering")
+
+    def test_50f_wave1_temp_cell_locks_init_reach_and_seed_cluster_real_ir(self):
+        """50F Wave 1: TowerAnalysis.init_reach must respect temp_cell_locks and _select_profile_seed_cluster must prefer key-positive anchors."""
+        from dataclasses import replace as dc_replace
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.staged_relay import _select_profile_seed_cluster
+        from mota.static_solver import Node, TowerAnalysis
+
+        # Corridor: (1,1,1) start -> (1,2,1) boss -> (1,3,1) deferred spawn + temp lock -> (1,4,1) goal
+        cells = {(1, 1, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1)}
+        events = [
+            EventIR(id=0, at=(1, 2, 1), kind="monster", value=(20, 10, 0, 0, 0, False, 1, 0, 0), name="守门Boss"),
+            EventIR(id=1, at=(1, 3, 1), kind="key", value=(0, 1), name="掉落黄钥匙"),
+            EventIR(id=2, at=(1, 4, 1), kind="goal", value=None, name="终点"),
+        ]
+        init = IRState(
+            at=(1, 1, 1),
+            hp=100,
+            attack=20,
+            defense=10,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+        )
+        tower = StaticTowerIR(
+            name="wave1_temp_cell_locks_real_ir",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=init,
+            boss_at=(1, 4, 1),
+            exit_at=(1, 4, 1),
+            objective="reach_goal",
+            temp_cell_locks={(1, 3, 1): ((1, 2, 1), (1, 3, 1))},
+        )
+        analysis = TowerAnalysis(tower)
+        g_lock = 1 << analysis._parts[(1, 3, 1)]
+        g_goal = 1 << analysis._parts[(1, 4, 1)]
+
+        # After defeating boss (id=0), cell (1,3,1) is temp-locked until key (id=1) is collected:
+        # init_reach MUST block traversal through (1,3,1) into (1,4,1), yet keep ev=1 in raw_contacts.
+        done_boss = 1 << 0
+        vis1, rc1, blk1 = analysis.init_reach(done_boss, (1, 2, 1))
+        self.assertTrue(bool(blk1 & g_lock), "Temp-locked cell must be set in blocked mask")
+        self.assertFalse(bool(vis1 & g_lock), "init_reach must not traverse through temp-locked cell")
+        self.assertFalse(bool(vis1 & g_goal), "Goal behind temp-locked cell must not be reachable yet")
+        self.assertTrue(bool(rc1 & (1 << 1)), "Spawned item on adjacent temp-locked cell must remain contactable")
+
+        # Once key (id=1) is collected, temp lock releases and (1,3,1) becomes visited while goal (id=2) becomes contactable.
+        done_both = done_boss | (1 << 1)
+        vis2, rc2, blk2 = analysis.step_reach(done_both, (1, 3, 1), vis1, rc1, blk1, 1)
+        self.assertFalse(bool(blk2 & g_lock), "Temp lock must release once release event is done")
+        self.assertTrue(bool(vis2 & g_lock), "Previously temp-locked cell must be traversable after release")
+        self.assertFalse(bool(rc1 & (1 << 2)), "Goal behind temp-locked cell must not be contactable before release")
+        self.assertTrue(bool(rc2 & (1 << 2)), "Goal event must be contactable after temp lock releases")
+
+        # _select_profile_seed_cluster prefers key-positive anchor over 0-key dead-end seed across wide done gap.
+        n_dead_0key = Node(dc_replace(init, hp=2000, keys=(0, 0, 0, 0), done=0))
+        n_key_pos = Node(dc_replace(init, hp=800, keys=(1, 0, 0, 0), done=0b11111))
+        chosen = _select_profile_seed_cluster(
+            [n_dead_0key, n_key_pos],
+            prio_fn=lambda nd, _a: nd.state.hp,
+            max_done_gap=2,
+        )
+        self.assertEqual(len(chosen), 1)
+        self.assertIs(chosen[0], n_key_pos, "Key-positive seed must anchor cluster ahead of 0-key dead-end")
+
 
 if __name__ == "__main__":
     unittest.main()

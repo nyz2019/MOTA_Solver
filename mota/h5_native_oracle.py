@@ -758,7 +758,25 @@ function loadEngine(payload) {
     patchBoth("maps", "drawEvents", noop);
     patchBoth("maps", "drawBlock", noop);
     patchBoth("maps", "drawAnimate", (name, x, y, cb) => { if (typeof cb === "function") cb(); });
-    patchBoth("maps", "animateBlock", (loc, type, time, cb) => { if (typeof cb === "function") cb(); });
+    patchBoth("maps", "animateBlock", (loc, type, time, cb) => {
+        if (Array.isArray(loc)) {
+            const locs = (typeof loc[0] === "number" && typeof loc[1] === "number") ? [loc] : loc;
+            for (const t of locs) {
+                if (!Array.isArray(t) || t.length < 2) continue;
+                if (type === "show") coreInst.showBlock(t[0], t[1]);
+                else if (type === "hide") coreInst.hideBlock(t[0], t[1]);
+                else if (type === "remove") coreInst.removeBlock(t[0], t[1]);
+                else if (typeof type === "number" && typeof coreInst.setBlockOpacity === "function") {
+                    coreInst.setBlockOpacity(type, t[0], t[1]);
+                }
+            }
+        }
+        if (typeof cb === "function") cb();
+    });
+    patchBoth("maps", "animateSetBlock", (number, x, y, floorId, time, cb) => {
+        coreInst.setBlock(number, x, y, floorId || coreInst.status.floorId);
+        if (typeof cb === "function") cb();
+    });
     coreInst.maps._drawBlockInfo = noop;
     patchBoth("ui", "drawTip", noop);
     patchBoth("ui", "drawStatusBar", noop);
@@ -979,6 +997,24 @@ function loadEngine(payload) {
                 continue;
             }
             if (!hasPendingTimers()) break;
+        }
+        // Release stale headless UI lockControl once no event stream or timer is active,
+        // so authentic mota-js checkAutoEvents() (e.g. clear-cell autoEvent gates) can fire.
+        if (
+            coreInst.status &&
+            coreInst.status.lockControl &&
+            (!coreInst.status.event || coreInst.status.event.id == null) &&
+            !hasPendingTimers()
+        ) {
+            if (typeof coreInst.unlockControl === "function") {
+                coreInst.unlockControl();
+            } else {
+                coreInst.status.lockControl = false;
+            }
+            if (typeof coreInst.checkAutoEvents === "function") {
+                coreInst.checkAutoEvents();
+                flushTimers();
+            }
         }
     }
 

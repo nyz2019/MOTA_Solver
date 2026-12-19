@@ -1522,6 +1522,8 @@ class TowerAnalysis:
                 for slot, s_p in enumerate(snipe_pos):
                     if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
                         blocked |= 1 << self._parts[s_p]
+                if getattr(self.tower, "uses_temp_cell_locks", False):
+                    blocked |= self.tower._temp_locked_group_mask(done)
                 visited, base_rc = self._reach_by_blocked(blocked, start_grp)
                 raw_contacts = base_rc & ~self.tower.snipe_mask
                 if visited & self.tower.snipe_floor_group_mask:
@@ -1544,6 +1546,8 @@ class TowerAnalysis:
                 for gbit, req in self._extra_blocked:
                     if (done & req) != req:
                         blocked |= gbit
+                if getattr(self.tower, "uses_temp_cell_locks", False):
+                    blocked |= self.tower._temp_locked_group_mask(done)
                 visited, raw_contacts = self._reach_by_blocked(blocked, start_grp)
             res = (visited, raw_contacts, blocked)
             if len(irc) >= 32768:
@@ -1554,6 +1558,8 @@ class TowerAnalysis:
         for gbit, req in self._extra_blocked:
             if (done & req) != req:
                 blocked |= gbit
+        if getattr(self.tower, "uses_temp_cell_locks", False):
+            blocked |= self.tower._temp_locked_group_mask(done)
         visited, raw_contacts = self._reach_by_blocked(blocked, start_grp)
         return visited, raw_contacts, blocked
 
@@ -1587,6 +1593,8 @@ class TowerAnalysis:
                 if s_p is not None and not (done & (1 << self.tower.snipe_indices[slot])):
                     blocked |= 1 << self._parts[s_p]
             blocked |= self.tower.active_hazard_group_mask(done, snipe_pos)
+            if getattr(self.tower, "uses_temp_cell_locks", False):
+                blocked |= self.tower._temp_locked_group_mask(done)
             visited, base_rc = self._reach_by_blocked(blocked, start_grp)
             raw_contacts = base_rc & ~self.tower.snipe_mask
             if visited & self.tower.snipe_floor_group_mask:
@@ -1615,6 +1623,8 @@ class TowerAnalysis:
         for gbit, req in self._extra_blocked:
             if (done & req) != req:
                 blocked |= gbit
+        if getattr(self.tower, "uses_temp_cell_locks", False):
+            blocked |= self.tower._temp_locked_group_mask(done)
         res = self._reach_by_blocked(blocked, start_grp)
         if len(zcache) >= 32768:
             zcache.clear()
@@ -1641,6 +1651,8 @@ class TowerAnalysis:
         for gbit, req in self._extra_blocked:
             if (done & req) != req:
                 blocked |= gbit
+        if getattr(tower, "uses_temp_cell_locks", False):
+            blocked |= tower._temp_locked_group_mask(done)
         active_haz = tower.active_hazard_group_mask(done)
         start_grp = self._parts[start]
         safe_vis, _ = self._reach_by_blocked(blocked | active_haz, start_grp)
@@ -1722,6 +1734,8 @@ class TowerAnalysis:
 
     def _step_reach_inc(self, done_next, start_next, vis, raw_contacts, blocked, idx):
         """Incremental flood-fill while inside reversible components, falling back when directed."""
+        if getattr(self.tower, "uses_temp_cell_locks", False):
+            return self.init_reach(done_next, start_next)
         if self.dest_event_mask and (self.dest_event_mask & (1 << idx)):
             return self.init_reach(done_next, start_next)
         asym_mask = 0 if self.is_symmetric else self._asym_src_mask
@@ -8463,6 +8477,7 @@ def bucketed_beam_search(
     score_mode="hp",
     start_nodes=None,
     anchor_pool_out=None,
+    shop_hoard_macro=False,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
     door_mask = sum(1 << i for i in allowed_doors)
@@ -8653,7 +8668,7 @@ def bucketed_beam_search(
                 if _hz
                 else 0,
             )
-        if allow_hp_buys or diversity_mode != 0:
+        if allow_hp_buys or diversity_mode != 0 or shop_hoard_macro:
             macro_fn = _shop_macro_key
     else:
         b_choices_map = getattr(tower, "battle_choices", None) or {}
