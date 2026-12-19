@@ -190,7 +190,7 @@ def _prescreen_flags(main, first, flags, hero):
             return f"nonstandard_gimmick:data.js hero.flags: {flag}"
     if hero.get("equipment"):
         return "unsupported_item:data.js hero.equipment: equipped items"
-    _hero_inventory(hero)
+    _hero_inventory(hero, allow_unknown=True)
     return None
 
 

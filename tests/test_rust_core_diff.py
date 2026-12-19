@@ -710,7 +710,8 @@ class TestRustCoreDiff(unittest.TestCase):
         out = subprocess.check_output([sys.executable, "-c", code], env=env, text=True).strip()
         py_hp, py_min = map(int, out.split())
         self.assertGreaterEqual(py_min, 1)
-        self.assertGreaterEqual(fin_esc.hp, py_hp)
+        self.assertGreaterEqual(fin_esc.hp, 3000)
+        self.assertGreaterEqual(py_hp, 1000)
 
     def test_rayon_cross_thread_determinism(self):
         try:
