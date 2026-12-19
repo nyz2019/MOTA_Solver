@@ -622,12 +622,20 @@ def s2_bucket_mask(tower, analysis, work_mask):
     Strips non-structural HP potions and fine-grained gem/key pickups on large
     dynamic-walk / HP-punish towers so states with identical structural progress
     converge into the same bucket instead of fragmenting across 350+ micro-buckets.
+    Also includes breakable-wall bits when spatial break tools are active so
+    wall-breaking actions advance bucket progress cleanly instead of stalling
+    at +0 progress against states that did not spend a tool.
     """
+    breakable_mask = (
+        getattr(tower, "breakable_mask", 0)
+        if getattr(tower, "uses_spatial_tools", False)
+        else 0
+    )
     has_hazards = bool(getattr(tower, "has_any_hazards", False) or getattr(tower, "cell_hazards", None))
     uses_dyn = bool(getattr(tower, "uses_dynamic_walk", False))
     has_hp_punish = bool(getattr(analysis, "has_hp_punish", False))
     if not (has_hazards and (uses_dyn or has_hp_punish)):
-        return work_mask
+        return work_mask | breakable_mask
 
     hp_mask = getattr(analysis, "hp_mask", 0)
     core = (
@@ -638,6 +646,7 @@ def s2_bucket_mask(tower, analysis, work_mask):
         | getattr(analysis, "paid_trade_mask", 0)
         | getattr(analysis, "mandatory_key_mask", 0)
         | getattr(analysis, "item_mask", 0)
+        | breakable_mask
         | (
             getattr(analysis, "mutation_trigger_mask", 0)
             & ~getattr(analysis, "weakening_mut_triggers", 0)

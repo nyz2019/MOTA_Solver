@@ -846,6 +846,473 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, sol.state.hp)
         self.assertGreater(low, 0)
 
+    def test_wave1_bomb_scarcity_opportunity_cost(self):
+        from mota.h5_spatial_tools import BombSpec
+        from mota.static_solver import _smooth_stat_priority, solve_tower
+
+        # Corridor: @ -> Bomb(+1) -> TinySlime (low loss) -> HugeGuard (high loss) -> Boss
+        cells = {(1, x, 0) for x in range(6)}
+        events = [
+            EventIR(1, (1, 1, 0), "bomb", 1, "Bomb"),
+            EventIR(2, (1, 2, 0), "monster", (20, 15, 5, 0, 0, False, 1), "TinySlime"),
+            EventIR(3, (1, 3, 0), "monster", (300, 60, 5, 0, 0, False, 1), "HugeGuard"),
+            EventIR(4, (1, 5, 0), "monster", (100, 30, 5, 0, 0, False, 1), "Boss"),
+        ]
+        # Init HP=300, ATK=15, DEF=10:
+        # TinySlime loss = 1 hit * 5 = 5; HugeGuard loss = 29 hits * 50 = 1450 (fatal without bomb);
+        # Boss loss = 9 hits * 20 = 180. Must save bomb for HugeGuard!
+        init = IRState((1, 0, 0), 300, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        bspec = BombSpec(item_id="bomb", name="炸弹", scope="FACING_1", pred="not_not_bomb")
+        tower = StaticTowerIR(
+            "ratchet_wave1_bomb_scarcity",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            objective="reach_goal",
+            bombable_events=(1, 2),
+            bomb_spec=bspec,
+        )
+        an = TowerAnalysis(tower)
+        pfn = _smooth_stat_priority(an, atk_mult=1.0, def_mult=1.0, key_weight=0.5)
+        n_bomb = _step_resolve(tower, Node(tower.initial), 0)
+        # Fight TinySlime (keep bomb) vs bomb TinySlime (lose bomb)
+        n_fight_tiny = _step_resolve(tower, n_bomb, 1)
+        st_bombed_tiny = tower.resolve_bomb(n_bomb.state, 1, (1, 1, 0))
+        self.assertIsNotNone(st_bombed_tiny)
+        n_bomb_tiny = Node(st_bombed_tiny, n_bomb, ("bomb", 1))
+        self.assertGreater(
+            pfn(n_fight_tiny, ()),
+            pfn(n_bomb_tiny, ()),
+            "Bomb scarcity valuation must prefer keeping the bomb for HugeGuard over bombing TinySlime",
+        )
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 115)
+        self.assertGreater(low, 0)
+
+    def test_wave1_breakable_bucket_and_equiv_dedup(self):
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.s2_accel import s2_bucket_mask
+        from mota.static_solver import _expand_node_s2, solve_tower
+
+        # Room A: (0,0), (0,1), (0,2), (1,0), (1,1), (1,2)
+        # Parallel breakable walls at (2,0) and (2,1) both bridge Room A <-> Room B {(3,0),(3,1)}
+        # Dead-end breakable wall at (0,3) leads nowhere.
+        cells = {
+            (1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (1, 1, 1), (1, 1, 2),
+            (1, 2, 0), (1, 2, 1), (1, 0, 3),
+            (1, 3, 0), (1, 3, 1), (1, 4, 0),
+        }
+        bspec = BreakSpec(item_id="pickaxe", name="破墙镐", scope="FACING_1", target_filter="canBreak")
+        events = [
+            EventIR(1, (1, 1, 0), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, 2, 0), "breakable", "canBreak", "WallA"),
+            EventIR(3, (1, 2, 1), "breakable", "canBreak", "WallB"),
+            EventIR(4, (1, 0, 3), "breakable", "canBreak", "DeadWall"),
+            EventIR(5, (1, 4, 0), "monster", (20, 15, 5, 0, 0, False, 1), "Boss"),
+        ]
+        init = IRState((1, 0, 0), 100, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0,))
+        tower = StaticTowerIR(
+            "ratchet_wave1_break_dedup",
+            cells,
+            {},
+            events,
+            init,
+            (1, 4, 0),
+            (1, 4, 0),
+            objective="reach_goal",
+            spatial_tool_defs=(bspec,),
+        )
+        an = TowerAnalysis(tower)
+        bmask = s2_bucket_mask(tower, an, an.work_mask)
+        self.assertEqual(bmask & tower.breakable_mask, tower.breakable_mask)
+
+        # After picking up Pickaxe, _expand_node_s2 should prune DeadWall and dedup WallA/WallB into 1 break
+        n0 = _step_resolve(tower, Node(tower.initial), 0)
+        vis0, rc0, blk0 = an.init_reach(n0.state.done, n0.state.at)
+        kids = list(_expand_node_s2(tower, an, n0, vis0, rc0, blk0, 0, 0))
+        break_kids = [k[0].event for k in kids if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertEqual(len(break_kids), 1, f"Expected 1 deduplicated break branch, got {break_kids}")
+        self.assertIn(break_kids[0][3], (1, 2))
+
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 95)
+        self.assertGreater(low, 0)
+
+    def test_wave1_locked_scale_vault_unlock_and_deferral(self):
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.static_solver import solve_tower
+
+        # Start (0,2) with 1 Pickaxe at (1,2) & 400 HP.
+        # DecoyWall (1,1) -> DecoyPot(+200) at (1,0); VaultWall (1,3) -> VaultScale(2x) at (1,4).
+        # Open corridor (1,2)->(2,2)->(3,2)->(4,2) has MainPot(+300) at (2,2) and Boss (1100 dmg) at (4,2).
+        cells = {
+            (1, 0, 2), (1, 1, 2), (1, 2, 2), (1, 3, 2), (1, 4, 2),
+            (1, 1, 1), (1, 1, 0),
+            (1, 1, 3), (1, 1, 4),
+        }
+        bspec = BreakSpec(item_id="pickaxe", name="破墙镐", scope="FACING_1", target_filter="canBreak")
+        events = [
+            EventIR(1, (1, 1, 2), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, 1, 1), "breakable", "canBreak", "DecoyWall"),
+            EventIR(3, (1, 1, 0), "hp", 200, "DecoyPot"),
+            EventIR(4, (1, 1, 3), "breakable", "canBreak", "VaultWall"),
+            EventIR(5, (1, 1, 4), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "VaultScale"),
+            EventIR(6, (1, 2, 2), "hp", 300, "MainPot"),
+            EventIR(7, (1, 4, 2), "monster", (120, 110, 0, 0, 0, False, 1), "Boss"),
+        ]
+        init = IRState((1, 0, 2), 400, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0,))
+        tower = StaticTowerIR(
+            "ratchet_wave1_locked_scale_vault",
+            cells,
+            {},
+            events,
+            init,
+            (1, 4, 2),
+            (1, 4, 2),
+            objective="reach_goal",
+            spatial_tool_defs=(bspec,),
+        )
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 300, f"recs={recs}")
+        self.assertGreater(low, 0)
+
+    def test_wave1_adj4_bomb_preserves_dead_wall_stand_cell(self):
+        """Wave 1 Critic Fix ratchet (Axis 2 advisory): when ADJ_4 BombSpec or
+        ADJ_4 BreakSpec exists, FACING_1 break dedup must NOT prune a wall cell
+        that opens 0 new events/contacts directly, because standing on it lets
+        an ADJ_4 tool hit multiple adjacent targets simultaneously."""
+        from mota.h5_spatial_tools import BombSpec, BreakSpec
+        from mota.static_solver import _expand_node_s2, solve_tower
+
+        # Hero starts at (0,1); Pickaxe(FACING_1) at (-1,0), Bomb(ADJ_4) at (-1,2).
+        # Outer corridors reach (1,-1) (adjacent to GuardA at (1,0)) and (1,3) (adjacent to GuardB at (1,2)),
+        # so GuardA and GuardB are ALREADY in raw_contacts before breaking StandWall at (1,1).
+        # Breaking StandWall at (1,1) opens 0 new visible/contact events, yet standing on (1,1)
+        # lets 1 ADJ_4 bomb eliminate BOTH GuardA and GuardB to grab Key at (2,0) and Exit at (3,2).
+        cells = {
+            (1, 0, 1),
+            (1, -1, 1), (1, -1, 0), (1, -1, -1), (1, 0, -1), (1, 1, -1),
+            (1, -1, 2), (1, -1, 3), (1, 0, 3), (1, 1, 3),
+            (1, 1, 0), (1, 1, 1), (1, 1, 2),
+            (1, 2, 0), (1, 2, 2), (1, 3, 2),
+        }
+        bspec_f1 = BreakSpec(item_id="pickaxe", name="破墙镐", scope="FACING_1", target_filter="canBreak")
+        bomb_adj4 = BombSpec(item_id="bomb", name="四向炸弹", scope="ADJ_4", pred="not_not_bomb")
+        events = [
+            EventIR(1, (1, -1, 0), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, -1, 2), "bomb", 1, "Adj4Bomb"),
+            EventIR(3, (1, 1, 1), "breakable", "canBreak", "StandWall"),
+            EventIR(4, (1, 1, 0), "monster", (500, 200, 0, 0, 0, False, 1), "GuardA"),
+            EventIR(5, (1, 1, 2), "monster", (500, 200, 0, 0, 0, False, 1), "GuardB"),
+            EventIR(6, (1, 2, 0), "key", 0, "YellowKey"),
+            EventIR(7, (1, 2, 2), "door", 0, "YellowDoor"),
+            EventIR(8, (1, 3, 2), "goal", 1, "Exit"),
+        ]
+        init = IRState((1, 0, 1), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0,))
+        tower = StaticTowerIR(
+            "ratchet_wave1_adj4_bomb_stand_wall",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 2),
+            (1, 3, 2),
+            objective="reach_goal",
+            bombable_events=(3, 4),
+            bomb_spec=bomb_adj4,
+            spatial_tool_defs=(bspec_f1,),
+        )
+        an = TowerAnalysis(tower)
+        n1 = _step_resolve(tower, _step_resolve(tower, Node(tower.initial), 0), 1)
+        vis1, rc1, blk1 = an.init_reach(n1.state.done, n1.state.at)
+        kids = list(_expand_node_s2(tower, an, n1, vis1, rc1, blk1, 0, 0))
+        break_kids = [k[0].event for k in kids if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertTrue(
+            any(ev[3] == 2 for ev in break_kids),
+            f"StandWall (idx=2) must NOT be pruned when ADJ_4 BombSpec is active; got {break_kids}",
+        )
+
+        # Contrast control: on the exact same map with FACING_1 BombSpec, StandWall opens 0
+        # new visible/contact events and IS pruned by can_dedup_break.
+        bomb_f1 = BombSpec(item_id="bomb", name="单向炸弹", scope="FACING_1", pred="not_not_bomb")
+        tower_f1 = StaticTowerIR(
+            "ratchet_wave1_f1_bomb_prunes_dead_wall",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 2),
+            (1, 3, 2),
+            objective="reach_goal",
+            bombable_events=(3, 4),
+            bomb_spec=bomb_f1,
+            spatial_tool_defs=(bspec_f1,),
+        )
+        an_f1 = TowerAnalysis(tower_f1)
+        nf1 = _step_resolve(tower_f1, _step_resolve(tower_f1, Node(tower_f1.initial), 0), 1)
+        vf1, rcf1, blkf1 = an_f1.init_reach(nf1.state.done, nf1.state.at)
+        kids_f1 = list(_expand_node_s2(tower_f1, an_f1, nf1, vf1, rcf1, blkf1, 0, 0))
+        break_kids_f1 = [k[0].event for k in kids_f1 if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertFalse(
+            any(ev[3] == 2 for ev in break_kids_f1),
+            f"Control check: StandWall (idx=2) should be pruned when only FACING_1 tools exist; got {break_kids_f1}",
+        )
+
+        # Also verify ADJ_4 BreakSpec disables FACING_1 dead-wall pruning
+        bspec_adj4 = BreakSpec(item_id="quake", name="四向震墙", scope="ADJ_4", target_filter="canBreak")
+        events_br = [
+            EventIR(1, (1, -1, 0), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, -1, 2), "tool", (1, 1), "QuakeHammer"),
+            EventIR(3, (1, 1, 1), "breakable", "canBreak", "StandWall"),
+            EventIR(4, (1, 1, 0), "breakable", "canBreak", "WallA"),
+            EventIR(5, (1, 1, 2), "breakable", "canBreak", "WallB"),
+            EventIR(6, (1, 2, 0), "key", 0, "YellowKey"),
+            EventIR(7, (1, 2, 2), "door", 0, "YellowDoor"),
+            EventIR(8, (1, 3, 2), "goal", 1, "Exit"),
+        ]
+        init_br = IRState((1, 0, 1), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0, 0))
+        tower_br = StaticTowerIR(
+            "ratchet_wave1_adj4_break_stand_wall",
+            cells,
+            {},
+            events_br,
+            init_br,
+            (1, 3, 2),
+            (1, 3, 2),
+            objective="reach_goal",
+            spatial_tool_defs=(bspec_f1, bspec_adj4),
+        )
+        an_br = TowerAnalysis(tower_br)
+        nb1 = _step_resolve(tower_br, _step_resolve(tower_br, Node(tower_br.initial), 0), 1)
+        vb1, rcb1, blkb1 = an_br.init_reach(nb1.state.done, nb1.state.at)
+        kids_br = list(_expand_node_s2(tower_br, an_br, nb1, vb1, rcb1, blkb1, 0, 0))
+        break_kids_br = [k[0].event for k in kids_br if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertTrue(
+            any(ev[1] == 0 and ev[3] == 2 for ev in break_kids_br),
+            f"StandWall (idx=2) must NOT be pruned when ADJ_4 BreakSpec is active; got {break_kids_br}",
+        )
+
+    def test_wave1_bomb_only_key_scarce_s2_portfolio_no_regression(self):
+        """Wave 1 Critic Fix ratchet (Axis 5): bomb-only key-scarce S2 towers
+        without spatial tools must retain fast DynamicHeuristic convergence and
+        key-scarcity macro stratification."""
+        from mota.h5_spatial_tools import BombSpec
+        from mota.static_solver import solve_tower
+
+        # 1 YellowKey total, 2 YellowDoors: DecoyDoor -> +50 HP, RealDoor -> Bomb + Boss -> Exit.
+        cells = {
+            (1, 0, 0), (1, 1, 0),
+            (1, 0, -1), (1, 0, -2),
+            (1, 0, 1), (1, 0, 2), (1, 0, 3), (1, 0, 4),
+        }
+        bspec = BombSpec(item_id="bomb", name="炸弹", scope="FACING_1", pred="not_not_bomb")
+        events = [
+            EventIR(1, (1, 1, 0), "key", 0, "OnlyYellowKey"),
+            EventIR(2, (1, 0, -1), "door", 0, "DecoyDoor"),
+            EventIR(3, (1, 0, -2), "hp", 50, "DecoyPot"),
+            EventIR(4, (1, 0, 1), "door", 0, "RealDoor"),
+            EventIR(5, (1, 0, 2), "bomb", 1, "Bomb"),
+            EventIR(6, (1, 0, 3), "monster", (500, 120, 0, 0, 0, False, 1), "Guard"),
+            EventIR(7, (1, 0, 4), "goal", 1, "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 10, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_wave1_bomb_only_key_scarce",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 4),
+            (1, 0, 4),
+            objective="reach_goal",
+            bombable_events=(5,),
+            bomb_spec=bspec,
+        )
+        an = TowerAnalysis(tower)
+        self.assertTrue(an.uses_s2_spatial)
+        self.assertTrue(tower.uses_bomb_state)
+        self.assertFalse(tower.uses_spatial_tools)
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 100)
+        self.assertGreater(low, 0)
+
+    def test_wave2_nonshop_2d_pareto_ad_preserves_stat_pivot(self):
+        """Wave 2 ratchet: non-shop 2D (ATK, DEF) Pareto-frontier seed preservation
+        and 5-bin tilt stratification preserve extreme ATK/DEF trajectories under
+        a narrow beam so late-game armor-break guards remain solvable."""
+        from mota.static_solver import Node, _smooth_stat_priority, select_diverse_beam
+
+        # Real non-shop StaticTowerIR: 3 parallel branches behind 1-key yellow doors
+        # (hero has 1 yellow key):
+        # - Branch A (ATK-heavy): +12 ATK gem -> breaks FinalGuard (DEF=20)
+        # - Branch B (DEF-heavy): +12 DEF gem -> high defense, cannot break FinalGuard
+        # - Branch C (HP-heavy):  +400 HP potion -> highest naive HP score, cannot break FinalGuard
+        cells = {
+            (1, 0, 0), (1, 1, 0),  # start + key
+            (1, -1, 0), (1, -2, 0),  # Branch A door + ATK+12
+            (1, 0, -1), (1, 0, -2),  # Branch B door + DEF+12
+            (1, 0, 1), (1, 0, 2),    # Branch C door + HP+400
+            (1, 2, 0), (1, 3, 0),    # FinalGuard + Exit
+        }
+        events = [
+            EventIR(1, (1, 1, 0), "key", 0, "YKey"),
+            EventIR(2, (1, -1, 0), "door", 0, "DoorA"),
+            EventIR(3, (1, -2, 0), "stat", (2, 12), "AtkGem"),
+            EventIR(4, (1, 0, -1), "door", 0, "DoorB"),
+            EventIR(5, (1, 0, -2), "stat", (3, 12), "DefGem"),
+            EventIR(6, (1, 0, 1), "door", 0, "DoorC"),
+            EventIR(7, (1, 0, 2), "hp", 400, "BigPot"),
+            EventIR(8, (1, 2, 0), "monster", (40, 15, 20, 0, 0, False, 1), "FinalGuard"),
+            EventIR(9, (1, 3, 0), "goal", 1, "Exit"),
+        ]
+        init = IRState((1, 0, 0), 100, 12, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_wave2_nonshop_pareto_ad",
+            cells,
+            {},
+            events,
+            init,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertFalse(an.has_shops)
+
+        # Direct select_diverse_beam(pareto_ad=True) check with 6 states of same sig
+        # where 4 HP-heavy balanced states outscore the ATK-heavy and DEF-heavy Pareto extremes.
+        st_bal = [
+            IRState((1, 0, 0), 500 - i * 10, 12, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+            for i in range(4)
+        ]
+        st_atk = IRState((1, 0, 0), 120, 24, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        st_def = IRState((1, 0, 0), 120, 12, 22, 0, 0, 0, (0, 0, 0, 0), 0)
+        entries = [(Node(s), 0, 0, 0, ()) for s in (st_bal + [st_atk, st_def])]
+        # Width=3: without pareto_ad, top-3 by pure HP are all st_bal[0..2];
+        # with pareto_ad=True, both (24,10) and (12,22) lie on the 2D Pareto front
+        # and at least one extreme Pareto seed is guaranteed to survive.
+        picked_no_p = select_diverse_beam(
+            entries, 3, 0, lambda n, _sp: float(n.state.hp), pareto_ad=False
+        )
+        picked_with_p = select_diverse_beam(
+            entries, 3, 0, lambda n, _sp: float(n.state.hp), pareto_ad=True
+        )
+        ad_no_p = {(it[0].state.attack, it[0].state.defense) for it in picked_no_p}
+        ad_with_p = {(it[0].state.attack, it[0].state.defense) for it in picked_with_p}
+        self.assertEqual(ad_no_p, {(12, 10)})
+        self.assertTrue((24, 10) in ad_with_p or (12, 22) in ad_with_p, f"Expected Pareto seed in {ad_with_p}")
+
+        # End-to-end bucketed_beam_search with diversity_mode=2 solves the tower cleanly.
+        h = _smooth_stat_priority(an, 1.0, 1.0, key_weight=0.0)
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 16, an.door_indices, h, lazy_hp=False, diversity_mode=2
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_wave2_shop_exchange_marginal_brake_and_armor_break_floor(self):
+        """Wave 2 ratchet: _shop_exchange_priority(..., marginal_brake=True) brakes
+        stat valuation when remaining monster marginal damage reduction falls below
+        shop HP exchange rate, while preserving the armor-break ATK floor when
+        unbreakable guards remain."""
+        from mota.static_solver import Node
+
+        cells = {(1, x, 0) for x in range(6)} | {(1, 0, 1), (1, 0, -1)}
+        events = [
+            EventIR(1, (1, 1, 0), "gold", 60, "GoldPile"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HolyWater2x"),
+            EventIR(3, (1, 3, 0), "monster", (20, 12, 5, 0, 0, False, 1), "WeakSlime"),
+            EventIR(4, (1, 4, 0), "monster", (80, 20, 22, 0, 0, False, 1), "ArmorGuard"),
+            EventIR(5, (1, 5, 0), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "StatShop",
+                "gold",
+                ("linear", 30, 0),
+                0,
+                (
+                    ShopOption("+1000 HP", None, hp=1000),
+                    ShopOption("+2 ATK", None, attack=2),
+                    ShopOption("+4 DEF", None, defense=4),
+                ),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 0, -1),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        tower = StaticTowerIR(
+            "ratchet_wave2_marginal_brake",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        h_base = _shop_exchange_priority(an, 1.6, 1.4, 0.33, horizon_decay=False, marginal_brake=False)
+        h_mb = _shop_exchange_priority(an, 1.6, 1.4, 0.33, horizon_decay=False, marginal_brake=True)
+
+        # Case 1: Both monsters already dead -> marginal_brake zeros stat weight (prefers HP over stats).
+        done_all_m = (1 << 2) | (1 << 3)
+        st_hp_buy = IRState((1, 0, 0), 1200, 18, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))
+        st_atk_buy = IRState((1, 0, 0), 200, 20, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))
+        self.assertGreater(h_mb(Node(st_hp_buy), None), h_mb(Node(st_atk_buy), None))
+        # Marginal value of +2 ATK when no monsters remain is 0 under marginal_brake, >0 under base.
+        delta_mb_clear = h_mb(Node(st_atk_buy), None) - h_mb(Node(IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))), None)
+        delta_base_clear = h_base(Node(st_atk_buy), None) - h_base(Node(IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), done_all_m, gold=30, shop_counts=(1, 0))), None)
+        self.assertAlmostEqual(delta_mb_clear, 0.0, places=6)
+        self.assertGreater(delta_base_clear, 100.0)
+
+        # Case 2: ArmorGuard (DEF=22) still alive and unbreakable at ATK=18 -> armor-break floor keeps ATK weight >= base.
+        st_unbreak = IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        st_unbreak_p1 = IRState((1, 0, 0), 200, 19, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        delta_mb_unbreak = h_mb(Node(st_unbreak_p1), None) - h_mb(Node(st_unbreak), None)
+        delta_base_unbreak = h_base(Node(st_unbreak_p1), None) - h_base(Node(st_unbreak), None)
+        self.assertGreaterEqual(delta_mb_unbreak, delta_base_unbreak - 1e-6)
+
+        # Case 3: End-to-end solve with marginal_brake=True verifies cleanly.
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 64, an.door_indices, h_mb, allow_hp_buys=True, diversity_mode=2
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
         for rel in ("mota/lns_polish.py", "mota/s2_accel.py", "mota/macro_skeleton.py"):

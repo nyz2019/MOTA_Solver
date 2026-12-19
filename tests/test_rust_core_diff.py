@@ -2632,6 +2632,129 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         if near_4_rs is not None and near_4_py is not None:
             self.assertStateBitExact(near_4_py.state, near_4_rs.state, "W1 neg-gold shop near")
 
+    def test_wave2_nonshop_pareto_ad_and_marginal_brake_rust_python_parity(self):
+        """Wave 2 differential parity: Rust vs Python 1:1 exactness for
+        shop_exchange_marginal (kind_id=7) and non-shop diversity_mode=2
+        (5-bin ATK/DEF tilt + 2D Pareto-frontier seed preservation)."""
+        # Part A: shop_exchange_marginal heuristic + beam search parity
+        cells_a = {(1, x, 0) for x in range(6)} | {(1, 0, 1), (1, 0, -1)}
+        events_a = [
+            EventIR(1, (1, 1, 0), "gold", 60, "GoldPile"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "HolyWater2x"),
+            EventIR(3, (1, 3, 0), "monster", (20, 12, 5, 0, 0, False, 1), "WeakSlime"),
+            EventIR(4, (1, 4, 0), "monster", (80, 20, 22, 0, 0, False, 1), "ArmorGuard"),
+            EventIR(5, (1, 5, 0), "goal", 1, "Exit"),
+        ]
+        shops_a = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "StatShop",
+                "gold",
+                ("linear", 30, 0),
+                0,
+                (
+                    ShopOption("+1000 HP", None, hp=1000),
+                    ShopOption("+2 ATK", None, attack=2),
+                    ShopOption("+4 DEF", None, defense=4),
+                ),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 0, -1),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init_a = IRState((1, 0, 0), 200, 18, 15, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0))
+        ir_a = StaticTowerIR(
+            "w2_diff_marginal_brake",
+            cells_a,
+            {},
+            events_a,
+            init_a,
+            (1, 5, 0),
+            (1, 5, 0),
+            shops=shops_a,
+            objective="reach_goal",
+        )
+        an_a = TowerAnalysis(ir_a)
+        br_a = RustTowerBridge.from_analysis(ir_a, an_a)
+        h_mb = _shop_exchange_priority(
+            an_a, 1.6, 1.4, 0.33, horizon_decay=True, marginal_brake=True
+        )
+        test_states = [
+            init_a,
+            IRState((1, 0, 0), 200, 24, 15, 0, 0, 0, (0, 0, 0, 0), 1 << 1, gold=30, shop_counts=(1, 0)),
+            IRState((1, 0, 0), 500, 24, 22, 0, 0, 0, (0, 0, 0, 0), (1 << 1) | (1 << 2), gold=30, shop_counts=(1, 0)),
+            IRState((1, 0, 0), 1200, 26, 22, 0, 0, 0, (0, 0, 0, 0), (1 << 2) | (1 << 3), gold=30, shop_counts=(2, 0)),
+        ]
+        for idx_s, st in enumerate(test_states):
+            py_v = h_mb(Node(st), None)
+            rs_v = br_a.eval_heuristic(st, None, h_mb._rust_heur_spec)
+            self.assertAlmostEqual(
+                rs_v, py_v, delta=1e-6 * max(1.0, abs(py_v)),
+                msg=f"shop_exchange_marginal diff at state #{idx_s}: py={py_v} rs={rs_v}",
+            )
+        sol_a_rs, _, exp_a_rs = bucketed_beam_search(
+            ir_a, an_a, 48, an_a.door_indices, h_mb, allow_hp_buys=True, diversity_mode=2
+        )
+        sol_a_py, _, exp_a_py = bucketed_beam_search(
+            ir_a, an_a, 48, an_a.door_indices, lambda n, sp: h_mb(n, sp), allow_hp_buys=True, diversity_mode=2
+        )
+        self.assertIsNotNone(sol_a_rs)
+        self.assertIsNotNone(sol_a_py)
+        self.assertStateBitExact(sol_a_py.state, sol_a_rs.state, "W2 shop_exchange_marginal search")
+        self.assertEqual(exp_a_rs, exp_a_py)
+
+        # Part B: non-shop diversity_mode=2 (5-bin tilt + 2D Pareto-frontier) Rust vs Python parity
+        cells_b = {
+            (1, 0, 0), (1, 1, 0),
+            (1, -1, 0), (1, -2, 0),
+            (1, 0, -1), (1, 0, -2),
+            (1, 0, 1), (1, 0, 2),
+            (1, 2, 0), (1, 3, 0),
+        }
+        events_b = [
+            EventIR(1, (1, 1, 0), "key", 0, "YKey"),
+            EventIR(2, (1, -1, 0), "door", 0, "DoorA"),
+            EventIR(3, (1, -2, 0), "stat", (2, 12), "AtkGem"),
+            EventIR(4, (1, 0, -1), "door", 0, "DoorB"),
+            EventIR(5, (1, 0, -2), "stat", (3, 12), "DefGem"),
+            EventIR(6, (1, 0, 1), "door", 0, "DoorC"),
+            EventIR(7, (1, 0, 2), "hp", 400, "BigPot"),
+            EventIR(8, (1, 2, 0), "monster", (40, 15, 20, 0, 0, False, 1), "FinalGuard"),
+            EventIR(9, (1, 3, 0), "goal", 1, "Exit"),
+        ]
+        init_b = IRState((1, 0, 0), 100, 12, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir_b = StaticTowerIR(
+            "w2_diff_nonshop_pareto",
+            cells_b,
+            {},
+            events_b,
+            init_b,
+            (1, 3, 0),
+            (1, 3, 0),
+            objective="reach_goal",
+        )
+        an_b = TowerAnalysis(ir_b)
+        h_b = _smooth_stat_priority(an_b, 1.0, 1.0, key_weight=0.0)
+        sol_b_rs, _, exp_b_rs = bucketed_beam_search(
+            ir_b, an_b, 16, an_b.door_indices, h_b, lazy_hp=False, diversity_mode=2
+        )
+        sol_b_py, _, exp_b_py = bucketed_beam_search(
+            ir_b, an_b, 16, an_b.door_indices, lambda n, sp: h_b(n, sp), lazy_hp=False, diversity_mode=2
+        )
+        self.assertIsNotNone(sol_b_rs)
+        self.assertIsNotNone(sol_b_py)
+        self.assertStateBitExact(sol_b_py.state, sol_b_rs.state, "W2 non-shop Pareto d2 search")
+        self.assertEqual(exp_b_rs, exp_b_py)
+
 
 if __name__ == "__main__":
     unittest.main()
