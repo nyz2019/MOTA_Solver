@@ -470,6 +470,145 @@ mod py_bridge {
 
         let hp_sum = ChunkSumTable::from_values(&r2_cuts.7);
         let xp_sum = ChunkSumTable::from_values(&r2_cuts.8);
+        let mut gold_vals = vec![0i64; num_events];
+        for (i, ev) in events.iter().enumerate() {
+            let mut g: i64 = match ev {
+                EventKindData::Gold(v) if *v > 0 => *v,
+                EventKindData::Monster(en) if en.gold > 0 => en.gold,
+                EventKindData::Trade {
+                    currency: ShopCurrency::Gold,
+                    cost,
+                    ..
+                } if *cost < 0 => -(*cost),
+                _ => 0,
+            };
+            if i < enemy_mutations.len() {
+                for &(_, ref mut_en) in enemy_mutations[i].iter() {
+                    if mut_en.gold > g {
+                        g = mut_en.gold;
+                    }
+                }
+            }
+            gold_vals[i] = g;
+        }
+        let gold_sum = ChunkSumTable::from_values(&gold_vals);
+        let mut min_gold_key_price = vec![0i64; num_keys];
+        let mut buyable_gold_key_colors: Vec<usize> = Vec::new();
+        let init_sc = ShopCountArray::from_slice(&r2_arrays.1, num_counters);
+        let mut has_gold_gen_shop = false;
+        for sh in shops.iter() {
+            if sh.currency != ShopCurrency::Gold {
+                continue;
+            }
+            for (oi, opt) in sh.options.iter().enumerate() {
+                if let Some(c) = opt.cost {
+                    if c < 0 {
+                        has_gold_gen_shop = true;
+                        break;
+                    }
+                } else {
+                    match sh.pricing {
+                        ShopPricing::Linear(b, s) | ShopPricing::Quadratic(b, s) => {
+                            if b < 0 || s < 0 {
+                                has_gold_gen_shop = true;
+                                break;
+                            }
+                        }
+                        ShopPricing::Square(b) => {
+                            if b < 0 {
+                                has_gold_gen_shop = true;
+                                break;
+                            }
+                        }
+                        ShopPricing::Fixed => {}
+                    }
+                }
+                if sh.price(oi, &init_sc) < 0 {
+                    has_gold_gen_shop = true;
+                    break;
+                }
+            }
+            if has_gold_gen_shop {
+                break;
+            }
+        }
+        if !has_key_sell_shops && !has_gold_gen_shop && num_keys > 0 {
+            let mut nongold_src = vec![false; num_keys];
+            let mut free_gold_src = vec![false; num_keys];
+            for ev in events.iter() {
+                if let EventKindData::Trade { keys, .. } = ev {
+                    for &(kc, kq) in keys.iter() {
+                        let ci = kc as usize;
+                        if ci < num_keys && kq > 0 {
+                            nongold_src[ci] = true;
+                        }
+                    }
+                }
+            }
+            for sh in shops.iter() {
+                for (oi, opt) in sh.options.iter().enumerate() {
+                    if opt.keys.is_empty() {
+                        continue;
+                    }
+                    if sh.currency != ShopCurrency::Gold {
+                        for &(kc, kq) in opt.keys.iter() {
+                            let ci = kc as usize;
+                            if ci < num_keys && kq > 0 {
+                                nongold_src[ci] = true;
+                            }
+                        }
+                        continue;
+                    }
+                    let mut pos_by_color = vec![0i64; num_keys];
+                    let mut distinct_pos = 0usize;
+                    let mut single_ci = 0usize;
+                    for &(kc, kq) in opt.keys.iter() {
+                        let ci = kc as usize;
+                        if ci < num_keys && kq > 0 {
+                            if pos_by_color[ci] == 0 {
+                                distinct_pos += 1;
+                                single_ci = ci;
+                            }
+                            pos_by_color[ci] = pos_by_color[ci].saturating_add(kq as i64);
+                        }
+                    }
+                    if distinct_pos == 0 {
+                        continue;
+                    }
+                    if distinct_pos > 1 {
+                        for ci in 0..num_keys {
+                            if pos_by_color[ci] > 0 {
+                                free_gold_src[ci] = true;
+                            }
+                        }
+                        continue;
+                    }
+                    let price = sh.price(oi, &init_sc);
+                    let kq = pos_by_color[single_ci];
+                    if price <= 0 {
+                        free_gold_src[single_ci] = true;
+                    } else {
+                        let unit = price / kq;
+                        if unit <= 0 {
+                            free_gold_src[single_ci] = true;
+                        } else if min_gold_key_price[single_ci] == 0
+                            || unit < min_gold_key_price[single_ci]
+                        {
+                            min_gold_key_price[single_ci] = unit;
+                        }
+                    }
+                }
+            }
+            for c in 0..num_keys {
+                let is_buyable = c < r2_cuts.4.len() && r2_cuts.4[c];
+                let has_cut = !mandatory_by_color[c].is_zero() || !disjoint_cuts[c].is_empty();
+                if !is_buyable || !has_cut || nongold_src[c] || free_gold_src[c] {
+                    min_gold_key_price[c] = 0;
+                } else if min_gold_key_price[c] > 0 {
+                    buyable_gold_key_colors.push(c);
+                }
+            }
+        }
         let loss_sum = ChunkSumTable::from_values(&r2_cuts.9);
         let key_sums = r2_cuts
             .10
@@ -725,8 +864,11 @@ mod py_bridge {
             hp_sum,
             leaf_hp_sum,
             xp_sum,
+            gold_sum,
             loss_sum,
             key_sums,
+            min_gold_key_price: min_gold_key_price.into_boxed_slice(),
+            buyable_gold_key_colors: buyable_gold_key_colors.into_boxed_slice(),
             monster_groups,
             monster_types,
             req_monster_total: r2_mg.1,

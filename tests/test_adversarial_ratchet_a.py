@@ -8,7 +8,7 @@ from pathlib import Path
 from time import perf_counter
 import unittest
 
-from mota.ir import EventIR, IRState, StaticTowerIR
+from mota.ir import EventIR, IRState, ShopIR, ShopOption, StaticTowerIR
 from mota.lns_polish import (
     battle_choice_polish,
     cross_milestone_polish,
@@ -16,7 +16,14 @@ from mota.lns_polish import (
     scarce_tool_polish,
     windowed_exact_polish,
 )
-from mota.static_solver import DynamicHeuristic, Node, TowerAnalysis, solve_tower
+from mota.static_solver import (
+    DynamicHeuristic,
+    Node,
+    TowerAnalysis,
+    _shop_exchange_priority,
+    bucketed_beam_search,
+    solve_tower,
+)
 
 
 def _step_resolve(tower, cur, ev_idx, *, choice_idx=None, bomb=False):
@@ -479,9 +486,369 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertGreater(fin.hp, 400)
         self.assertGreater(low, 0)
 
+    def test_boss_blocked_releases_hp_pocket_and_solves(self):
+        """Wave 1 ratchet: when Boss is reachable & breakable but unaffordable,
+        deferred hp_pocket potions must be released so the hero can heal and win."""
+        # Start at (1,0,0), HP=100, ATK=20, DEF=0.
+        # Side pocket behind door (ev=0) holds a +120 HP potion (ev=1); key (ev=2) is free.
+        # Boss at (1,0,2) has (HP=60, ATK=150, DEF=0) -> 2 hits (loss=150 > 100), so hero MUST
+        # open the hp_pocket door to heal to 220 HP before fighting Boss.
+        cells = {
+            (1, 0, 0),
+            (1, 1, 0),  # key
+            (1, 0, 1),  # corridor to boss
+            (1, 0, 2),  # boss
+            (1, -1, 0),  # door guarding hp pocket
+            (1, -2, 0),  # +120 hp potion
+        }
+        events = [
+            EventIR(1, (1, -1, 0), "door", 0, "YellowDoor"),
+            EventIR(2, (1, -2, 0), "hp", 250, "BigPotion"),
+            EventIR(3, (1, 1, 0), "key", 0, "YellowKey"),
+            EventIR(4, (1, 0, 2), "monster", (60, 150, 0, 0, 0, False, 1), "Boss"),
+        ]
+        init = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_boss_blocked_hp_pocket",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        h = DynamicHeuristic(an, 1.0, 1.0, 0.5)
+        sol, _, _ = bucketed_beam_search(tower, an, 64, an.door_indices, h, lazy_hp=True)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertEqual(fin.hp, 50)
+        self.assertGreater(low, 0)
+
+    def test_buyable_key_gold_floor_prevents_shop_deadlock(self):
+        """Wave 1 ratchet: when a mandatory door color has no remaining map keys
+        and must be bought at a gold key shop, stat/HP buys must not spend below
+        the required key gold floor."""
+        cells = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandatoryYellowDoor"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "StatShop",
+                "gold",
+                ("linear", 20, 0),
+                0,
+                (
+                    ShopOption("+5 ATK", None, attack=5),
+                    ShopOption("+500 HP", None, hp=500),
+                ),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 0),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YellowKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        # Hero has 30G: buying +5 ATK (20G) would leave 10G < 30G and deadlock on the mandatory door.
+        init = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=30, shop_counts=(0, 0)
+        )
+        tower = StaticTowerIR(
+            "ratchet_buyable_key_gold_floor",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertEqual(an.min_gold_key_price[0], 30)
+        self.assertIn(0, an.buyable_gold_key_colors)
+        h = _shop_exchange_priority(an, 2.0, 2.0, 0.5)
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 16, an.door_indices, h, enable_macros=False, lazy_hp=True
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_gold_floor_excludes_multicolor_key_bundle_no_overprune(self):
+        """Wave 1 Critic Fix ratchet (Blocker 3.1): multi-color key bundle shop option
+        must not double-count gold cost across colors and prune solvable routes."""
+        cells = {(1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3)}
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandY"),
+            EventIR(2, (1, 0, 2), "door", 1, "MandB"),
+            EventIR(3, (1, 0, 3), "goal", 1, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 1, 0),
+                "BundleKeyShop",
+                "gold",
+                ("linear", 0, 0),
+                0,
+                (ShopOption("KeyBundle", 30, keys=((0, 1), (1, 1))),),
+                remote=True,
+            ),
+        )
+        init = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=30, shop_counts=(0,)
+        )
+        tower = StaticTowerIR(
+            "ratchet_bundle_key_gold_floor",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 3),
+            (1, 0, 3),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        self.assertEqual(an.buyable_gold_key_colors, ())
+        self.assertEqual(an.min_buyable_key_gold(init), 0)
+        self.assertTrue(an.gold_feasible_for_keys(init))
+        h = _shop_exchange_priority(an, 1.8, 2.0, 0.5)
+        sol, _, _ = bucketed_beam_search(
+            tower, an, 32, an.door_indices, h, enable_macros=False, lazy_hp=True
+        )
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 100)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_gold_floor_excludes_negative_gold_shop_and_negative_slope(self):
+        """Wave 1 Critic Fix ratchet (Blocker 3.2): gold-generating shops (price < 0)
+        and decreasing-price gold shops must disable buyable_gold_key_colors."""
+        cells = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2)}
+        events = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandY"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        # Case A: fixed negative-price gold-generating shop (BloodBank)
+        shops_neg = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "BloodBank",
+                "gold",
+                ("linear", 0, 0),
+                0,
+                (ShopOption("SellHP", -30, hp=-40),),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 0),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=(0, 0)
+        )
+        tower_neg = StaticTowerIR(
+            "ratchet_neg_gold_shop",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops_neg,
+            objective="reach_goal",
+        )
+        an_neg = TowerAnalysis(tower_neg)
+        self.assertEqual(an_neg.buyable_gold_key_colors, ())
+        self.assertEqual(an_neg.min_buyable_key_gold(init), 0)
+        self.assertTrue(an_neg.gold_feasible_for_keys(init))
+
+        # Case B: decreasing-price linear gold shop (step < 0)
+        shops_dec = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "DiscountShop",
+                "gold",
+                ("linear", 50, -10),
+                0,
+                (ShopOption("ATK", None, attack=1),),
+                remote=True,
+            ),
+            shops_neg[1],
+        )
+        tower_dec = StaticTowerIR(
+            "ratchet_dec_gold_shop",
+            cells,
+            {},
+            events,
+            init,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops_dec,
+            objective="reach_goal",
+        )
+        an_dec = TowerAnalysis(tower_dec)
+        self.assertEqual(an_dec.buyable_gold_key_colors, ())
+        self.assertEqual(an_dec.min_buyable_key_gold(init), 0)
+        self.assertTrue(an_dec.gold_feasible_for_keys(init))
+
+    def test_macro_skeleton_bottleneck_analysis_and_armor_break_pivot(self):
+        from mota.macro_skeleton import (
+            analyze_frontier_bottleneck,
+            extract_macro_milestones,
+            macro_skeleton_rescue,
+        )
+
+        # Two-regime shop tower:
+        # Early monsters drop 40G each (ATK=15, DEF=20 -> 0 dmg once ATK=120).
+        # Late mandatory Guard has HP=2400, ATK=70, DEF=0:
+        # - At ATK=120, DEF=10: 20 hits (19 taken) * 60 = 1140 dmg (lethal with 300 HP).
+        # - +1 DEF saves 19 HP while +1 ATK saves ~7.5 HP -> clear DEF-deficit regime!
+        # - Pivoting 120G into +60 DEF (DEF=70) reduces Guard damage to 0!
+        cells = {(1, x, 0) for x in range(10)} | {(1, 0, 1)}
+        events = [
+            EventIR(1, (1, 1, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early1"),
+            EventIR(2, (1, 2, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early2"),
+            EventIR(3, (1, 3, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early3"),
+            EventIR(4, (1, 4, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early4"),
+            EventIR(5, (1, 5, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early5"),
+            EventIR(6, (1, 6, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early6"),
+            EventIR(7, (1, 7, 0), "monster", (20, 15, 20, 0, 0, False, 1, 0, 40), "Early7"),
+            EventIR(8, (1, 8, 0), "monster", (2400, 70, 0, 0, 0, False, 1), "EndGuard"),
+            EventIR(9, (1, 9, 0), "goal", 0, "Exit"),
+        ]
+        shops = (
+            ShopIR(
+                1,
+                (1, 0, 1),
+                "StatShop",
+                "gold",
+                ("linear", 20, 0),
+                0,
+                (
+                    ShopOption("HP", None, hp=60),
+                    ShopOption("ATK", None, attack=5),
+                    ShopOption("DEF", None, defense=10),
+                ),
+                remote=True,
+            ),
+        )
+        init = IRState((1, 0, 0), 300, 120, 10, 0, 0, 0, (0, 0, 0, 0), 0, shop_counts=(0,))
+        tower = StaticTowerIR(
+            "ratchet_macro_armor_break",
+            cells,
+            {},
+            events,
+            init,
+            (1, 9, 0),
+            (1, 9, 0),
+            shops=shops,
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+
+        # Simulate a pure-ATK trajectory that cleared Early1..Early7 and stalled before EndGuard
+        cur = Node(tower.initial)
+        for ev_i in range(7):
+            cur = _step_resolve(tower, cur, ev_i)
+        bn = analyze_frontier_bottleneck(tower, an, cur)
+        self.assertIn(7, bn.guard_indices)
+        self.assertEqual(bn.unbreakable_count, 0)
+        self.assertGreater(bn.def_marginal_saving, bn.atk_marginal_saving)
+        self.assertEqual(bn.regime, "armor_break_def")
+
+        milestones = extract_macro_milestones(tower, an, cur)
+        self.assertGreaterEqual(len(milestones), 1)
+
+        all_doors = {i for i in range(len(tower.events)) if (an.door_mask >> i) & 1}
+        sol, _, _, logs = macro_skeleton_rescue(
+            tower, an, all_doors, cur, deadline=perf_counter() + 4.0, width=80
+        )
+        self.assertIsNotNone(sol, f"macro_skeleton_rescue failed to solve; logs={logs}")
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
+    def test_macro_skeleton_sequential_scale_tiers(self):
+        from mota.macro_skeleton import compute_scale_tiers, macro_skeleton_rescue
+
+        # Floor 1: Pot(+300 HP) -> Scale1 (x2 HP) -> Portal to Floor 2
+        # Floor 2: MidGuard (deals 600 dmg) -> Scale2 (x2 HP) -> Boss (deals 1000 dmg)
+        cells = {
+            (1, 0, 0), (1, 1, 0), (1, 2, 0), (1, 3, 0),
+            (2, 0, 0), (2, 1, 0), (2, 2, 0), (2, 3, 0),
+        }
+        portals = {(1, 3, 0): (2, 0, 0)}
+        events = [
+            EventIR(1, (1, 1, 0), "hp", 300, "Pot1"),
+            EventIR(2, (1, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "Scale1"),
+            EventIR(3, (2, 1, 0), "monster", (100, 70, 0, 0, 0, False, 1), "MidGuard"),
+            EventIR(4, (2, 2, 0), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "Scale2"),
+            EventIR(5, (2, 3, 0), "monster", (100, 120, 0, 0, 0, False, 1), "Boss"),
+        ]
+        # Init HP=200, ATK=10, DEF=10:
+        # Take Pot1 -> 500 -> Scale1 -> 1000 -> MidGuard (9 hits * 60 = 540 dmg) -> 460
+        # -> Scale2 -> 920 -> wait: Boss (9 hits * 110 = 990 dmg), so make init HP=300:
+        # 300+300=600 -> x2=1200 -> -540=660 -> x2=1320 -> -990=330 HP!
+        init = IRState((1, 0, 0), 300, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        tower = StaticTowerIR(
+            "ratchet_seq_scales",
+            cells,
+            portals,
+            events,
+            init,
+            (2, 3, 0),
+            (2, 3, 0),
+            objective="reach_goal",
+        )
+        an = TowerAnalysis(tower)
+        tiers = compute_scale_tiers(tower, an)
+        self.assertEqual(tiers, [(1,), (3,)])
+
+        # Start from pre-scale near node (only Pot1 taken)
+        cur = _step_resolve(tower, Node(tower.initial), 0)
+        all_doors = {i for i in range(len(tower.events)) if (an.door_mask >> i) & 1}
+        sol, _, _, logs = macro_skeleton_rescue(
+            tower, an, all_doors, cur, deadline=perf_counter() + 4.0, width=60
+        )
+        self.assertIsNotNone(sol, f"sequential scale macro skeleton failed; logs={logs}")
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, sol.state.hp)
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
-        for rel in ("mota/lns_polish.py", "mota/s2_accel.py"):
+        for rel in ("mota/lns_polish.py", "mota/s2_accel.py", "mota/macro_skeleton.py"):
             src = (root / rel).read_text(encoding="utf-8")
             for forbidden in (
                 "h5_oracle",

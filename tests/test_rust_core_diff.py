@@ -2433,6 +2433,204 @@ print(json.dumps({"hp": st.hp, "atk": st.attack, "def": st.defense, "gold": st.g
         self.assertGreaterEqual(low_3, 1)
         self.assertEqual(fin_3.hp, sol_3_rs.state.hp)
 
+    def test_wave1_boss_pocket_gold_floor_and_ward_parity(self):
+        """Wave 1 differential parity: boss_blocked hp_pocket release, buyable-key gold floor,
+        and ward-shop priority must match bit-exact between Rust and Python."""
+        if not HAS_RUST_CORE:
+            self.skipTest("Rust core not compiled")
+
+        # Case 1: boss_blocked releases hp_pocket door
+        cells_1 = {(1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2), (1, -1, 0), (1, -2, 0)}
+        events_1 = [
+            EventIR(1, (1, -1, 0), "door", 0, "YellowDoor"),
+            EventIR(2, (1, -2, 0), "hp", 250, "BigPotion"),
+            EventIR(3, (1, 1, 0), "key", 0, "YellowKey"),
+            EventIR(4, (1, 0, 2), "monster", (60, 150, 0, 0, 0, False, 1), "Boss"),
+        ]
+        init_1 = IRState((1, 0, 0), 100, 20, 0, 0, 0, 0, (0, 0, 0, 0), 0)
+        ir_1 = StaticTowerIR(
+            "w1_diff_boss_pocket", cells_1, {}, events_1, init_1, (1, 0, 2), (1, 0, 2), objective="reach_goal"
+        )
+        an_1 = TowerAnalysis(ir_1)
+        h_1 = DynamicHeuristic(an_1, 1.0, 1.0, 0.5)
+        sol_1_rs, _, exp_1_rs = bucketed_beam_search(ir_1, an_1, 64, an_1.door_indices, h_1, lazy_hp=True)
+        sol_1_py, _, exp_1_py = bucketed_beam_search(
+            ir_1, an_1, 64, an_1.door_indices, lambda n, sp: h_1(n, sp), lazy_hp=True
+        )
+        self.assertIsNotNone(sol_1_rs)
+        self.assertIsNotNone(sol_1_py)
+        self.assertStateBitExact(sol_1_py.state, sol_1_rs.state, "W1 boss_blocked hp_pocket")
+        self.assertEqual(exp_1_rs, exp_1_py)
+
+        # Case 2: buyable-key gold floor + ward-shop valuation parity
+        cells_2 = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3)}
+        events_2 = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandatoryYellowDoor"),
+            EventIR(2, (1, 0, 2), "monster", (80, 35, 5, 0, 0, False, 1), "Guard"),
+            EventIR(3, (1, 0, 3), "goal", 1, "Exit"),
+        ]
+        shops_2 = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "WardStatShop",
+                "gold",
+                ("linear", 30, 0),
+                0,
+                (
+                    ShopOption("+1000 HP", None, hp=1000),
+                    ShopOption("+2 ATK", None, attack=2),
+                    ShopOption("+4 DEF", None, defense=4),
+                    ShopOption("+24 WARD", None, ward=24),
+                ),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 0),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YellowKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init_2 = IRState(
+            (1, 0, 0), 200, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=60, shop_counts=(0, 0)
+        )
+        ir_2 = StaticTowerIR(
+            "w1_diff_gold_floor_ward",
+            cells_2,
+            {},
+            events_2,
+            init_2,
+            (1, 0, 3),
+            (1, 0, 3),
+            shops=shops_2,
+            use_ward=True,
+            objective="reach_goal",
+        )
+        an_2 = TowerAnalysis(ir_2)
+        h_2 = _shop_exchange_priority(an_2, 1.8, 2.0, 0.5)
+        sol_2_rs, _, exp_2_rs = bucketed_beam_search(
+            ir_2, an_2, 32, an_2.door_indices, h_2, enable_macros=False, lazy_hp=True
+        )
+        sol_2_py, _, exp_2_py = bucketed_beam_search(
+            ir_2, an_2, 32, an_2.door_indices, lambda n, sp: h_2(n, sp), enable_macros=False, lazy_hp=True
+        )
+        self.assertIsNotNone(sol_2_rs)
+        self.assertIsNotNone(sol_2_py)
+        self.assertStateBitExact(sol_2_py.state, sol_2_rs.state, "W1 gold_floor + ward_shop")
+        self.assertEqual(exp_2_rs, exp_2_py)
+        fin_2, _, low_2 = ir_2.verify_records(ir_2.unpack_route(sol_2_rs), require_economy=True)
+        self.assertGreaterEqual(low_2, 1)
+        self.assertEqual(fin_2.hp, sol_2_rs.state.hp)
+
+        # Case 3 (Critic Fix Blocker 3.1): multi-color key bundle shop must not double-count gold
+        cells_3 = {(1, 0, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2), (1, 0, 3)}
+        events_3 = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandY"),
+            EventIR(2, (1, 0, 2), "door", 1, "MandB"),
+            EventIR(3, (1, 0, 3), "goal", 1, "Exit"),
+        ]
+        shops_3 = (
+            ShopIR(
+                1,
+                (1, 1, 0),
+                "BundleKeyShop",
+                "gold",
+                ("linear", 0, 0),
+                0,
+                (ShopOption("KeyBundle", 30, keys=((0, 1), (1, 1))),),
+                remote=True,
+            ),
+        )
+        init_3 = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=30, shop_counts=(0,)
+        )
+        ir_3 = StaticTowerIR(
+            "w1_diff_key_bundle",
+            cells_3,
+            {},
+            events_3,
+            init_3,
+            (1, 0, 3),
+            (1, 0, 3),
+            shops=shops_3,
+            objective="reach_goal",
+        )
+        an_3 = TowerAnalysis(ir_3)
+        h_3 = _shop_exchange_priority(an_3, 1.8, 2.0, 0.5)
+        sol_3_rs, _, exp_3_rs = bucketed_beam_search(
+            ir_3, an_3, 32, an_3.door_indices, h_3, enable_macros=False, lazy_hp=True
+        )
+        sol_3_py, _, exp_3_py = bucketed_beam_search(
+            ir_3, an_3, 32, an_3.door_indices, lambda n, sp: h_3(n, sp), enable_macros=False, lazy_hp=True
+        )
+        self.assertIsNotNone(sol_3_rs)
+        self.assertIsNotNone(sol_3_py)
+        self.assertStateBitExact(sol_3_py.state, sol_3_rs.state, "W1 multi-color key bundle")
+        self.assertEqual(exp_3_rs, exp_3_py)
+        self.assertEqual(sol_3_rs.state.hp, 100)
+
+        # Case 4 (Critic Fix Blocker 3.2): negative-price gold shop must disable buyable_gold_key_colors in Rust & Python
+        cells_4 = {(1, 0, 0), (1, -1, 0), (1, 1, 0), (1, 0, 1), (1, 0, 2)}
+        events_4 = [
+            EventIR(1, (1, 0, 1), "door", 0, "MandY"),
+            EventIR(2, (1, 0, 2), "goal", 1, "Exit"),
+        ]
+        shops_4 = (
+            ShopIR(
+                1,
+                (1, -1, 0),
+                "BloodBank",
+                "gold",
+                ("linear", 0, 0),
+                0,
+                (ShopOption("SellHP", -30, hp=-40),),
+                remote=True,
+            ),
+            ShopIR(
+                2,
+                (1, 1, 0),
+                "KeyShop",
+                "gold",
+                ("linear", 0, 0),
+                1,
+                (ShopOption("YKey", 30, keys=((0, 1),)),),
+                remote=True,
+            ),
+        )
+        init_4 = IRState(
+            (1, 0, 0), 100, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, gold=0, shop_counts=(0, 0)
+        )
+        ir_4 = StaticTowerIR(
+            "w1_diff_neg_gold_shop",
+            cells_4,
+            {},
+            events_4,
+            init_4,
+            (1, 0, 2),
+            (1, 0, 2),
+            shops=shops_4,
+            objective="reach_goal",
+        )
+        an_4 = TowerAnalysis(ir_4)
+        self.assertEqual(an_4.buyable_gold_key_colors, ())
+        self.assertTrue(an_4.gold_feasible_for_keys(init_4))
+        h_4 = _shop_exchange_priority(an_4, 1.8, 2.0, 0.5)
+        sol_4_rs, near_4_rs, exp_4_rs = bucketed_beam_search(
+            ir_4, an_4, 32, an_4.door_indices, h_4, enable_macros=False, lazy_hp=True
+        )
+        sol_4_py, near_4_py, exp_4_py = bucketed_beam_search(
+            ir_4, an_4, 32, an_4.door_indices, lambda n, sp: h_4(n, sp), enable_macros=False, lazy_hp=True
+        )
+        self.assertEqual(sol_4_rs is None, sol_4_py is None)
+        self.assertEqual(exp_4_rs, exp_4_py)
+        if near_4_rs is not None and near_4_py is not None:
+            self.assertStateBitExact(near_4_py.state, near_4_rs.state, "W1 neg-gold shop near")
+
 
 if __name__ == "__main__":
     unittest.main()
