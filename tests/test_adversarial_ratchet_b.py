@@ -1055,6 +1055,231 @@ class AdversarialRatchetBTests(unittest.TestCase):
         analysis = TowerAnalysis(tower)
         self.assertIsNotNone(analysis.final_stats)
 
+    def test_wave2_staged_relay_discover_and_pareto_seeds(self):
+        """Wave 2: discover_stage_milestones & extract_pareto_seeds on real 51F h5mota_51 (zero stubs)."""
+        from dataclasses import replace as dc_replace
+        from mota.ir import Node
+        from mota.staged_relay import discover_stage_milestones, extract_pareto_seeds
+
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(src51)
+        milestones = discover_stage_milestones(tower)
+        self.assertGreaterEqual(len(milestones), 4, "51F tower must auto-discover >=4 topological stages")
+        self.assertTrue(milestones[-1].is_final)
+        self.assertIsNone(milestones[-1].target_comp)
+        for st in milestones[:-1]:
+            self.assertFalse(st.is_final)
+            self.assertIsNotNone(st.target_comp)
+            self.assertIsNotNone(st.allowed_event_mask)
+            self.assertGreater(st.allowed_event_mask.bit_count(), 0)
+
+        # Build real Node instances from tower.initial to test multi-axis Pareto retention.
+        base = tower.initial
+        n_hp = Node(dc_replace(base, hp=5000, attack=20, defense=20, gold=10))
+        n_atk = Node(dc_replace(base, hp=500, attack=120, defense=15, gold=10))
+        n_def = Node(dc_replace(base, hp=500, attack=15, defense=120, gold=10))
+        n_tools = Node(dc_replace(base, hp=400, attack=15, defense=15, tools=(1, 1, 0, 0, 0, 0, 0, 0)))
+        n_dom = Node(dc_replace(base, hp=300, attack=10, defense=10, gold=0))
+        seeds = extract_pareto_seeds([n_hp, n_atk, n_def, n_tools, n_dom], max_seeds=4)
+        self.assertEqual(len(seeds), 4)
+        self.assertIn(n_hp, seeds)
+        self.assertIn(n_atk, seeds)
+        self.assertIn(n_def, seeds)
+        self.assertIn(n_tools, seeds)
+        self.assertNotIn(n_dom, seeds)
+
+    def test_wave2_staged_relay_h5mota_51_mt10_and_native_js(self):
+        """Wave 2: solve_staged_relay on real h5mota_51 MT10 passes verify_records + authentic Node.js mota-js."""
+        from mota.h5_native_oracle import verify_route_with_native_js
+        from mota.staged_relay import relay_node_to_records, solve_staged_relay
+
+        root51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51"
+        proj51 = root51 / "project"
+        if not proj51.is_dir():
+            self.skipTest("Local h5mota 51 corpus not present")
+        tower = load_h5mota(root51, max_floor_id="MT10")
+        res = solve_staged_relay(tower, total_seconds=60.0, width=60, min_floor_span=4, max_stages=3)
+        self.assertTrue(res.full_solved, f"h5mota_51 MT10 staged relay must solve (deepest_floor={res.deepest_floor})")
+        self.assertIsNotNone(res.best_node)
+        # Verify unbroken parent chain back to tower.initial.
+        cur = res.best_node
+        while cur.parent is not None:
+            cur = cur.parent
+        self.assertEqual(cur.state, tower.initial)
+        recs = relay_node_to_records(tower, res.best_node, require_complete=True)
+        self.assertGreater(len(recs), 50)
+        js = verify_route_with_native_js(tower, recs, proj51, timeout=45)
+        self.assertTrue(
+            js.get("ok"),
+            f"h5mota_51 MT10 staged relay native JS mismatch: {js.get('firstMismatch') or js.get('error')}",
+        )
+
+    def test_wave2_critic_reject_32873b3_breakable_sword_completeness(self):
+        """CRITIC_REJECT @ 32873b3 (Blocker 4.1): staged_relay must never permanently strip brk_mask."""
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.staged_relay import (
+            discover_stage_milestones,
+            relay_node_to_records,
+            solve_staged_relay,
+        )
+        from mota.static_solver import TowerAnalysis
+
+        for label, one_way_drop in (("two_way_stairs", False), ("one_way_3f_to_4f_drop", True)):
+            with self.subTest(case=label):
+                cells = {(f, x, 1) for f in range(1, 7) for x in range(1, 4)}
+                cells.add((1, 2, 2))
+                cells.add((1, 2, 3))
+                portals = {}
+                for f in range(1, 6):
+                    portals[(f, 3, 1)] = (f + 1, 1, 1)
+                    if not (one_way_drop and f == 3):
+                        portals[(f + 1, 1, 1)] = (f, 3, 1)
+
+                brk = BreakSpec(
+                    item_id="pickaxe",
+                    name="破墙镐",
+                    scope="FACING_1",
+                    target_filter="canBreak",
+                    reusable=False,
+                )
+                events = [
+                    EventIR(id=0, at=(1, 2, 1), kind="tool", value=(0, 1), name="破墙镐"),
+                    EventIR(id=1, at=(1, 2, 2), kind="breakable", value="canBreak", name="藏剑暗墙"),
+                    EventIR(id=2, at=(1, 2, 3), kind="stat", value=((2, 550),), name="神剑"),
+                    EventIR(id=3, at=(3, 2, 1), kind="monster", value=(10, 10, 0, 0, False, False, 0), name="3F小怪"),
+                    EventIR(id=4, at=(4, 2, 1), kind="monster", value=(10, 10, 0, 0, False, False, 0), name="4F小怪"),
+                    EventIR(id=5, at=(6, 2, 1), kind="monster", value=(500, 100, 50, 0, False, False, 1), name="致命守门Boss"),
+                    EventIR(id=6, at=(6, 3, 1), kind="goal", value=None, name="终点"),
+                ]
+                init = IRState(
+                    at=(1, 1, 1),
+                    hp=100,
+                    attack=10,
+                    defense=10,
+                    ward=0,
+                    xp=0,
+                    rank=0,
+                    keys=(0, 0, 0, 0),
+                    done=0,
+                    tools=(0,),
+                )
+                tower = StaticTowerIR(
+                    name=f"ratchet_32873b3_brk_{label}",
+                    cells=cells,
+                    portals=portals,
+                    events=events,
+                    initial=init,
+                    boss_at=(6, 3, 1),
+                    exit_at=(6, 3, 1),
+                    objective="reach_goal",
+                    spatial_tool_defs=(brk,),
+                )
+                analysis = TowerAnalysis(tower)
+                milestones = discover_stage_milestones(tower, analysis, min_floor_span=2, max_stages=3)
+                self.assertGreaterEqual(len(milestones), 2)
+                res = solve_staged_relay(
+                    tower,
+                    total_seconds=10.0,
+                    width=40,
+                    milestones=milestones,
+                )
+                self.assertTrue(
+                    res.full_solved,
+                    f"{label}: staged_relay must solve via breakable-wall fallback (deepest={res.deepest_floor})",
+                )
+                self.assertIsNotNone(res.best_node)
+                self.assertEqual(res.best_node.state.hp, 100)
+                self.assertEqual(res.best_node.state.attack, 560)
+                # Verify unbroken parent chain back to tower.initial.
+                cur = res.best_node
+                while cur.parent is not None:
+                    cur = cur.parent
+                self.assertEqual(cur.state, tower.initial)
+                recs = relay_node_to_records(tower, res.best_node, require_complete=True)
+                self.assertGreaterEqual(len(recs), 5)
+
+    def test_wave3_polish_relay_boundaries_real_ir(self):
+        """Wave 3: polish_relay_boundaries strictly improves cross-stage ordering on real StaticTowerIR."""
+        from mota.ir import EventIR, IRState, Node, StaticTowerIR
+        from mota.staged_relay import polish_relay_boundaries, relay_node_to_records
+        from mota.static_solver import TowerAnalysis
+
+        # 2-floor tower where Floor 2 has a free +20 ATK gem right by the stairs,
+        # while Floor 1 has an optional monster guarding a +150 HP potion.
+        # Naive stage-1-first ordering fights the Floor 1 monster with ATK=10 (takes heavy damage),
+        # whereas cross-stage boundary polish climbs to Floor 2 for +20 ATK first, then returns!
+        cells = {
+            (1, 1, 1), (1, 2, 1), (1, 3, 1), (1, 2, 2), (1, 2, 3),
+            (2, 1, 1), (2, 2, 1), (2, 3, 1),
+        }
+        portals = {
+            (1, 3, 1): (2, 1, 1),
+            (2, 1, 1): (1, 3, 1),
+        }
+        events = [
+            EventIR(id=0, at=(1, 2, 2), kind="monster", value=(60, 20, 5, 0, 0, False, 1, 0, 0), name="1F守卫"),
+            EventIR(id=1, at=(1, 2, 3), kind="hp", value=120, name="1F血瓶"),
+            EventIR(id=2, at=(2, 2, 1), kind="stat", value=((2, 20),), name="2F红宝石"),
+            EventIR(id=3, at=(2, 3, 1), kind="goal", value=None, name="终点"),
+        ]
+        init = IRState(
+            at=(1, 1, 1),
+            hp=300,
+            attack=10,
+            defense=10,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+        )
+        tower = StaticTowerIR(
+            name="wave3_boundary_polish_real_ir",
+            cells=cells,
+            portals=portals,
+            events=events,
+            initial=init,
+            boss_at=(2, 3, 1),
+            exit_at=(2, 3, 1),
+            objective="reach_goal",
+        )
+        # Build a valid but suboptimal route: fight 1F guard (id=0) with ATK=10,
+        # grab 1F potion (id=1), climb to 2F gem (id=2), finish at goal (id=3).
+        cur = Node(init)
+        for ev_idx in (0, 1, 2, 3):
+            avail = {idx: orig for idx, orig in tower.available(cur.state.done, cur.state.at)}
+            self.assertIn(ev_idx, avail)
+            nxt = tower.resolve(cur.state, ev_idx, avail[ev_idx])
+            self.assertIsNotNone(nxt)
+            cur = Node(nxt, parent=cur, event=ev_idx)
+        suboptimal_recs = relay_node_to_records(tower, cur, require_complete=True)
+        self.assertGreaterEqual(len(suboptimal_recs), 4)
+        suboptimal_hp = int(cur.state.hp)
+
+        polished = polish_relay_boundaries(
+            tower,
+            cur,
+            analysis=TowerAnalysis(tower),
+            seconds=4.0,
+            width=64,
+            require_complete=True,
+        )
+        self.assertGreater(
+            int(polished.state.hp),
+            suboptimal_hp,
+            f"polish_relay_boundaries must improve cross-stage HP ({polished.state.hp} <= {suboptimal_hp})",
+        )
+        # Verify unbroken parent chain and full economy verification.
+        walk = polished
+        while walk.parent is not None:
+            walk = walk.parent
+        self.assertEqual(walk.state, tower.initial)
+        polished_recs = relay_node_to_records(tower, polished, require_complete=True)
+        self.assertGreaterEqual(len(polished_recs), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

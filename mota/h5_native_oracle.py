@@ -804,6 +804,42 @@ function loadEngine(payload) {
         if (typeof callback === "function") callback();
     };
 
+    // Instant moveBlock / generateAndMoveBlock completion (skip visual setInterval frames)
+    if (coreInst.maps && typeof coreInst.maps._moveBlock_doMove === "function") {
+        coreInst.maps._moveBlock_doMove = function (blockInfo, canvases, moveInfo, callback) {
+            let guard = 0;
+            while (moveInfo && Array.isArray(moveInfo.moveSteps) && moveInfo.moveSteps.length !== 0 && guard < 100000) {
+                guard++;
+                if (typeof coreInst.maps._moveBlock_updateSpeed === "function"
+                    && coreInst.maps._moveBlock_updateSpeed(moveInfo)) {
+                    continue;
+                }
+                if (typeof coreInst.maps._moveBlock_moving === "function") {
+                    coreInst.maps._moveBlock_moving(blockInfo, canvases, moveInfo);
+                } else {
+                    break;
+                }
+            }
+            if (typeof coreInst.maps._deleteDetachedBlock === "function") {
+                coreInst.maps._deleteDetachedBlock(canvases);
+            }
+            if (moveInfo && moveInfo.keep && blockInfo) {
+                coreInst.setBlock(blockInfo.number, moveInfo.x, moveInfo.y);
+                coreInst.showBlock(moveInfo.x, moveInfo.y);
+                if (typeof coreInst.moveEnemyOnPoint === "function") {
+                    coreInst.moveEnemyOnPoint(moveInfo.sx, moveInfo.sy, moveInfo.x, moveInfo.y);
+                }
+            }
+            if (typeof callback === "function") callback();
+        };
+    }
+    if (coreInst.maps && typeof coreInst.maps.generateAndMoveBlock === "function") {
+        const origGenMove = coreInst.maps.generateAndMoveBlock.bind(coreInst.maps);
+        coreInst.maps.generateAndMoveBlock = function (x, y, id, steps, time, keep, fadeInTime, zIndex, callback) {
+            return origGenMove(x, y, id, steps, time, keep, 0, zIndex, callback);
+        };
+    }
+
     // Force changeFloor transition time to 0 (instant, no fade timer)
     const origChangeFloor = coreInst.events.changeFloor.bind(coreInst.events);
     const fastChangeFloor = function (floorId, stair, heroLoc, time, callback, fromLoad) {

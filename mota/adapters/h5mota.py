@@ -5499,6 +5499,7 @@ def _scan(project_dir, difficulty=None, *, keep_post_win=False, max_floor_id=Non
         tier, reasons, gimmicks = "S2_gimmick_or_unsupported", [reason], [reason]
     else:
         tier, reasons, gimmicks = "S0_pure_static", [], []
+        report["shops_count"] = len(project.shops)
         if project.shops:
             tier = "S1_classic_static"
             reasons.append(f"shops={len(project.shops)}")
@@ -5531,6 +5532,8 @@ def _scan(project_dir, difficulty=None, *, keep_post_win=False, max_floor_id=Non
             s2_tags.append(f"selfDestruct={project.self_destruct_count}")
         if project.tool_defs:
             s2_tags.append(f"tools={len(project.tool_defs)}")
+        if project.spatial_tool_defs:
+            s2_tags.append(f"spatialTools={len(project.spatial_tool_defs)}")
         if s2_tags:
             tier = "S2_spatial_or_tool_static"
             reasons.extend(s2_tags)

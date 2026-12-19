@@ -75,6 +75,8 @@ HISTORICAL_CALIBRATION_KEYS = frozenset({
 })
 DEFAULT_H5_STAGING = PROJECT_ROOT / "outputs" / "_h5_probe_staging"
 DEFAULT_H5_DISCOVERY_LOG = PROJECT_ROOT / "outputs" / "H5_DISCOVERY_LOG_20261218.json"
+DEFAULT_HALL_OF_FAME_DIR = PROJECT_ROOT / "outputs" / "hall_of_fame_routes"
+DEFAULT_HOF_MILESTONE_KEYS = frozenset({"h5mota_24", "h5mota_51"})
 _DISCOVERY_SKIP_TAGS = frozenset({"技能塔", "随机塔", "多角色", "境界塔"})
 DEFAULT_DISCOVERY_QUERIES = (
     {"label": "title_rescue_new", "sections": (0, 1), "sortmode": "new", "tags": (), "title": "拯救", "pages": (1, 2, 3)},
@@ -2355,6 +2357,347 @@ def render_oracle_gap_report(screen_records, evaluations, oracle_data):
     return "\n".join(lines)
 
 
+def _sanitize_hof_token(text, default="default"):
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(text or "").strip()).strip("_")
+    return cleaned or default
+
+
+def _milestone_stage_rank(milestone):
+    if not milestone:
+        return 1_000_000  # Full-tower completion outranks partial floor slices
+    s = str(milestone).strip().upper()
+    if s in ("FULL", "FULL_51F", "WIN", "COMPLETE"):
+        return 1_000_000
+    m = re.search(r"(\d+)", s)
+    return int(m.group(1)) if m else 0
+
+
+def _refresh_hof_index(out_dir):
+    out_path = Path(out_dir)
+    if not out_path.is_dir():
+        return []
+    entries = []
+    for jp in sorted(out_path.glob("*.json")):
+        if jp.name == "INDEX.json":
+            continue
+        try:
+            meta = json.loads(jp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(meta, dict) or not meta.get("html_file"):
+            continue
+        entries.append(
+            {
+                "corpus_key": meta.get("corpus_key"),
+                "title": meta.get("title"),
+                "difficulty": meta.get("difficulty"),
+                "ending": meta.get("ending"),
+                "milestone": meta.get("milestone"),
+                "exit_hp": meta.get("exit_hp"),
+                "lowest_hp": meta.get("lowest_hp"),
+                "steps": meta.get("steps"),
+                "oracle_status": meta.get("oracle_status"),
+                "top1_score": meta.get("top1_score"),
+                "optimality_ratio": meta.get("optimality_ratio"),
+                "native_js_verified": meta.get("native_js_verified"),
+                "has_native_sprites": meta.get("has_native_sprites"),
+                "html_file": meta.get("html_file"),
+                "archived_at": meta.get("archived_at"),
+            }
+        )
+    idx_payload = {
+        "schema_version": 1,
+        "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "count": len(entries),
+        "entries": entries,
+    }
+    _write_atomic_bytes(
+        out_path / "INDEX.json",
+        (json.dumps(idx_payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+    return entries
+
+
+def archive_hall_of_fame_html(
+    tower,
+    records,
+    *,
+    corpus_key,
+    project_dir=None,
+    difficulty="default",
+    ending="default",
+    milestone=None,
+    oracle_info=None,
+    oracle_data=None,
+    native_js_result=None,
+    verify_native_js=True,
+    out_dir=DEFAULT_HALL_OF_FAME_DIR,
+    asset_dir="auto",
+    min_ratio=0.95,
+    milestone_keys=DEFAULT_HOF_MILESTONE_KEYS,
+    force=False,
+):
+    """Archive a native-JS-verified Hall-of-Fame or milestone route into standalone HTML + JSON.
+
+    Only overwrites an existing archive for the same (corpus_key, difficulty, milestone) when
+    the new route achieves a deeper stage or strictly higher exit_hp (or equal exit_hp with
+    fewer steps), unless ``force=True``.
+    """
+    from .staged_relay import _verify_records_with_deferred_spawns
+    from .visualizer import build_route_payload, render_route_html
+
+    rec_list = list(records or ())
+    if not rec_list:
+        return {"archived": False, "status": "empty_records", "corpus_key": corpus_key}
+
+    diff_norm = str(difficulty or "default")
+    end_norm = str(ending or "default")
+    mile_norm = str(milestone).strip() if milestone else None
+
+    # 1. Strict IR economy verification (supporting deferred-spawn walk cells & partial milestones)
+    verify_view = tower
+    if mile_norm:
+        last_rec = rec_list[-1]
+        last_pos = last_rec.get("终点") or last_rec.get("位置") or last_rec.get("事件格")
+        if last_pos is None and last_rec.get("步行"):
+            last_pos = last_rec["步行"][-1].get("踏入")
+        if last_pos is not None and tuple(last_pos) != tuple(tower.exit_at):
+            import copy as _copy
+
+            verify_view = _copy.copy(tower)
+            verify_view.exit_at = tuple(last_pos)
+            verify_view.required = 0
+    final_state, _, lowest_hp = _verify_records_with_deferred_spawns(verify_view, rec_list)
+    exit_hp = int(final_state.hp)
+    steps_count = len(rec_list)
+
+    # 2. Evaluate against leaderboard oracle if not supplied
+    if oracle_info is None and oracle_data is not None:
+        trial_stub = {
+            "status": "verified",
+            "exit_hp": exit_hp,
+            "lowest_hp": int(lowest_hp),
+            "steps": steps_count,
+            "difficulty": diff_norm,
+            "ending": end_norm,
+        }
+        ev_rows = evaluate_against_oracle(
+            [{"rel_path": corpus_key, "name": corpus_key, "tier": "S2_spatial_or_tool_static", "trial": trial_stub}],
+            oracle_data,
+            corpus_root=None,
+            fallback_roots=(),
+        )
+        oracle_info = ev_rows[0] if ev_rows else {}
+    oracle_info = dict(oracle_info or {})
+    oracle_status = oracle_info.get("oracle_status") or ("MILESTONE" if mile_norm else "NO_ORACLE_SCORE")
+    top1_score = oracle_info.get("top1_score")
+    opt_ratio = oracle_info.get("optimality_ratio")
+
+    # 3. Native Node.js mota-js verification gate
+    js_res = dict(native_js_result) if isinstance(native_js_result, dict) else None
+    if js_res is None and verify_native_js:
+        if project_dir is None:
+            src_meta = tower.metadata.get("source") if isinstance(getattr(tower, "metadata", None), dict) else None
+            project_dir = Path(src_meta) if src_meta else None
+        if project_dir is None or not Path(project_dir).exists():
+            return {
+                "archived": False,
+                "status": "missing_project_dir_for_native_js",
+                "corpus_key": corpus_key,
+            }
+        from .h5_native_oracle import verify_route_with_native_js
+
+        js_diff = None if diff_norm.lower() == "default" else diff_norm
+        js_pdir = Path(project_dir)
+        if (js_pdir / "project" / "data.js").exists():
+            js_pdir = js_pdir / "project"
+        js_res = verify_route_with_native_js(
+            tower,
+            rec_list,
+            js_pdir,
+            difficulty=js_diff,
+        )
+
+    js_ok = bool(js_res and js_res.get("ok"))
+    js_win = bool(js_res and js_res.get("winTriggered"))
+    if verify_native_js:
+        if not js_ok:
+            return {
+                "archived": False,
+                "status": "native_js_failed",
+                "corpus_key": corpus_key,
+                "native_js": js_res,
+            }
+        if not mile_norm and not js_win:
+            return {
+                "archived": False,
+                "status": "native_js_no_win_trigger",
+                "corpus_key": corpus_key,
+                "native_js": js_res,
+            }
+
+    # 4. Eligibility check: OPTIMAL_MATCH, >= min_ratio, milestone tower/slice, or force
+    is_milestone = bool(mile_norm) or (corpus_key in (milestone_keys or ()))
+    is_optimal = oracle_status == "OPTIMAL_MATCH"
+    is_high_ratio = (opt_ratio is not None and float(opt_ratio) >= float(min_ratio))
+    if not force and not (is_optimal or is_high_ratio or is_milestone):
+        return {
+            "archived": False,
+            "status": "below_hof_threshold",
+            "corpus_key": corpus_key,
+            "oracle_status": oracle_status,
+            "optimality_ratio": opt_ratio,
+            "exit_hp": exit_hp,
+        }
+
+    # 5. Monotonic record-improvement gate
+    out_path = Path(out_dir)
+    out_path.mkdir(parents=True, exist_ok=True)
+    stem_parts = [_sanitize_hof_token(corpus_key, "tower"), _sanitize_hof_token(diff_norm, "default")]
+    if mile_norm:
+        stem_parts.append(_sanitize_hof_token(mile_norm, "stage"))
+    stem = "__".join(stem_parts)
+    html_path = out_path / f"{stem}.html"
+    meta_path = out_path / f"{stem}.json"
+
+    new_key = (_milestone_stage_rank(mile_norm), exit_hp, -steps_count)
+    if meta_path.is_file() and html_path.is_file() and not force:
+        try:
+            old_meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            old_key = (
+                _milestone_stage_rank(old_meta.get("milestone")),
+                int(old_meta.get("exit_hp", -1)),
+                -int(old_meta.get("steps", 10**9)),
+            )
+            if new_key <= old_key:
+                return {
+                    "archived": False,
+                    "status": "kept_existing",
+                    "corpus_key": corpus_key,
+                    "difficulty": diff_norm,
+                    "milestone": mile_norm,
+                    "exit_hp": exit_hp,
+                    "existing_hp": int(old_meta.get("exit_hp", -1)),
+                    "html_path": str(html_path),
+                    "meta_path": str(meta_path),
+                }
+        except Exception:
+            pass
+
+    # 6. Render offline interactive HTML & write metadata JSON atomically
+    ratio_tag = f" · {opt_ratio * 100:.1f}% 榜首" if opt_ratio is not None else ""
+    mile_tag = f" [{mile_norm}]" if mile_norm else ""
+    diff_tag = f" ({diff_norm})" if diff_norm.lower() != "default" else ""
+    display_title = f"{tower.name}{diff_tag}{mile_tag} · HP {exit_hp}{ratio_tag}"
+
+    eff_asset_dir = asset_dir
+    if str(eff_asset_dir).lower() == "auto" and project_dir is not None:
+        eff_asset_dir = Path(project_dir)
+    payload = build_route_payload(tower, rec_list, title=display_title, asset_dir=eff_asset_dir)
+    html_text = render_route_html(tower, rec_list, title=display_title, asset_dir=eff_asset_dir)
+    _write_atomic_bytes(html_path, html_text.encode("utf-8"))
+
+    meta_obj = {
+        "schema_version": 1,
+        "corpus_key": corpus_key,
+        "title": tower.name,
+        "display_title": display_title,
+        "difficulty": diff_norm,
+        "ending": end_norm,
+        "milestone": mile_norm,
+        "exit_hp": exit_hp,
+        "lowest_hp": int(lowest_hp),
+        "steps": steps_count,
+        "oracle_status": oracle_status,
+        "top1_score": top1_score,
+        "optimality_ratio": round(float(opt_ratio), 6) if opt_ratio is not None else None,
+        "native_js_verified": js_ok,
+        "native_js_win_triggered": js_win,
+        "native_js_steps": int(js_res.get("stepsExecuted", steps_count)) if js_res else None,
+        "has_native_sprites": bool(payload["summary"].get("has_native_sprites")),
+        "html_file": html_path.name,
+        "html_bytes": len(html_text.encode("utf-8")),
+        "archived_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+    }
+    _write_atomic_bytes(
+        meta_path,
+        (json.dumps(meta_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+    )
+    _refresh_hof_index(out_path)
+    return {
+        "archived": True,
+        "status": "archived",
+        "corpus_key": corpus_key,
+        "difficulty": diff_norm,
+        "milestone": mile_norm,
+        "exit_hp": exit_hp,
+        "lowest_hp": int(lowest_hp),
+        "steps": steps_count,
+        "oracle_status": oracle_status,
+        "optimality_ratio": meta_obj["optimality_ratio"],
+        "has_native_sprites": meta_obj["has_native_sprites"],
+        "html_path": str(html_path),
+        "meta_path": str(meta_path),
+    }
+
+
+def archive_hall_of_fame_from_project(
+    corpus_key,
+    *,
+    project_dir=None,
+    difficulty="default",
+    max_floor_id=None,
+    seconds=15.0,
+    width=None,
+    oracle_path=DEFAULT_H5_ORACLE,
+    corpus_root=DEFAULT_H5_CORPUS,
+    fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
+    out_dir=DEFAULT_HALL_OF_FAME_DIR,
+    asset_dir="auto",
+    min_ratio=0.95,
+    force=False,
+):
+    """Solve a single H5 project, verify with native Node.js, and archive to Hall of Fame HTML."""
+    pdir = (
+        Path(project_dir)
+        if project_dir is not None
+        else resolve_h5_project_dir(corpus_key, corpus_root=corpus_root, fallback_roots=fallback_roots)
+    )
+    if pdir is None or not pdir.exists():
+        return {"archived": False, "status": "project_not_found", "corpus_key": corpus_key}
+
+    load_diff = None if str(difficulty or "default").lower() == "default" else str(difficulty)
+    tower = load_h5mota(pdir, difficulty=load_diff, max_floor_id=max_floor_id)
+    solve_kwargs = {"seconds": float(seconds)}
+    if width is not None:
+        solve_kwargs["width"] = int(width)
+    sol, _ = solve_tower(tower, **solve_kwargs)
+    if sol is None:
+        return {
+            "archived": False,
+            "status": "unsolved",
+            "corpus_key": corpus_key,
+            "difficulty": difficulty,
+            "milestone": max_floor_id,
+        }
+    records = tower.unpack_route(sol)
+    oracle_data = load_oracle_file(oracle_path) if oracle_path and Path(oracle_path).is_file() else None
+    return archive_hall_of_fame_html(
+        tower,
+        records,
+        corpus_key=corpus_key,
+        project_dir=pdir,
+        difficulty=difficulty or "default",
+        milestone=max_floor_id,
+        oracle_data=oracle_data,
+        verify_native_js=True,
+        out_dir=out_dir,
+        asset_dir=asset_dir,
+        min_ratio=min_ratio,
+        force=force,
+    )
+
+
 def generate_oracle_gap_report(
     *,
     catalog_path=DEFAULT_H5_CATALOG,
@@ -2363,6 +2706,9 @@ def generate_oracle_gap_report(
     corpus_root=DEFAULT_H5_CORPUS,
     fallback_roots=(DEFAULT_LOCAL_H5_ROOT,),
     probe_seconds=15.0,
+    archive_html=False,
+    hof_dir=DEFAULT_HALL_OF_FAME_DIR,
+    archive_seconds=15.0,
 ):
     """Load screening catalog + oracle JSON, probe unsolved frontiers if needed, and write gap report."""
     oracle_data = load_oracle_file(oracle_path)
@@ -2409,6 +2755,30 @@ def generate_oracle_gap_report(
     if report_path is not None:
         out_path = Path(report_path)
         _write_atomic_bytes(out_path, md.encode("utf-8"))
+    if archive_html:
+        for rec, ev in zip(screen_records, evaluations):
+            trial = rec.get("trial") or {}
+            if trial.get("status") != "verified":
+                continue
+            ckey = rec.get("rel_path") or rec.get("name")
+            if not ckey:
+                continue
+            status_e = ev.get("oracle_status")
+            ratio_e = ev.get("optimality_ratio")
+            if (
+                status_e == "OPTIMAL_MATCH"
+                or (ratio_e is not None and float(ratio_e) >= 0.95)
+                or ckey in DEFAULT_HOF_MILESTONE_KEYS
+            ):
+                archive_hall_of_fame_from_project(
+                    ckey,
+                    difficulty=str(trial.get("difficulty") or "default"),
+                    seconds=archive_seconds,
+                    oracle_path=oracle_path,
+                    corpus_root=corpus_root,
+                    fallback_roots=fallback_roots,
+                    out_dir=hof_dir,
+                )
     return evaluations, md
 
 
@@ -2490,6 +2860,22 @@ def main(argv=None):
     p_rep.add_argument("--report", type=Path, default=DEFAULT_H5_ORACLE_REPORT, help="Output Markdown path")
     p_rep.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
     p_rep.add_argument("--probe-seconds", type=float, default=15.0, help="Frontier probe budget for unsolved towers")
+    p_rep.add_argument("--archive-html", action="store_true", help="Also archive qualifying routes as offline HTML")
+    p_rep.add_argument("--hof-dir", type=Path, default=DEFAULT_HALL_OF_FAME_DIR, help="Hall of Fame HTML output directory")
+
+    p_arc = sub.add_parser("archive-html", help="Solve, native-JS verify, and archive Hall-of-Fame route HTML")
+    p_arc.add_argument("--corpus-key", help="Explicit corpus key (e.g. h5mota_24, h5mota_51)")
+    p_arc.add_argument("--id", dest="tower_id", help="Tower ID shorthand (maps to h5mota_<id>)")
+    p_arc.add_argument("--project-dir", type=Path, help="Optional direct path to H5 project directory")
+    p_arc.add_argument("--difficulty", default="default", help="Difficulty name (default: default)")
+    p_arc.add_argument("--max-floor-id", default=None, help="Optional milestone floor slice (e.g. MT10)")
+    p_arc.add_argument("--seconds", type=float, default=15.0, help="Solver time budget in seconds")
+    p_arc.add_argument("--width", type=int, default=None, help="Optional solver beam width override")
+    p_arc.add_argument("--out-dir", type=Path, default=DEFAULT_HALL_OF_FAME_DIR, help="Output directory for HTML + JSON")
+    p_arc.add_argument("--oracle", type=Path, default=DEFAULT_H5_ORACLE, help="Leaderboard oracle JSON")
+    p_arc.add_argument("--corpus", type=Path, default=DEFAULT_H5_CORPUS, help="Local H5 corpus root")
+    p_arc.add_argument("--min-ratio", type=float, default=0.95, help="Minimum optimality ratio for auto-archiving")
+    p_arc.add_argument("--force", action="store_true", help="Force archive even below threshold or non-improving")
 
     args = parser.parse_args(argv)
 
@@ -2604,9 +2990,35 @@ def main(argv=None):
             report_path=args.report,
             corpus_root=args.corpus,
             probe_seconds=args.probe_seconds,
+            archive_html=args.archive_html,
+            hof_dir=args.hof_dir,
         )
         counts = Counter(e["oracle_status"] for e in evals)
         print(f"Wrote H5 oracle gap report ({len(evals)} towers): {dict(counts)} -> {args.report}")
+    elif args.cmd == "archive-html":
+        ckey, _ = _normalize_corpus_and_tower_id(
+            tower_id=args.tower_id,
+            corpus_key=args.corpus_key,
+            source_path=args.project_dir,
+        )
+        res = archive_hall_of_fame_from_project(
+            ckey,
+            project_dir=args.project_dir,
+            difficulty=args.difficulty,
+            max_floor_id=args.max_floor_id,
+            seconds=args.seconds,
+            width=args.width,
+            oracle_path=args.oracle,
+            corpus_root=args.corpus,
+            out_dir=args.out_dir,
+            min_ratio=args.min_ratio,
+            force=args.force,
+        )
+        print(
+            f"{ckey} ({args.difficulty}{f'/{args.max_floor_id}' if args.max_floor_id else ''}): "
+            f"status={res.get('status')} hp={res.get('exit_hp')} steps={res.get('steps')} "
+            f"out={res.get('html_path') or '-'}"
+        )
 
 
 if __name__ == "__main__":
