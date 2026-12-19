@@ -846,6 +846,148 @@ class TestAdversarialRatchetA(unittest.TestCase):
         self.assertEqual(fin.hp, sol.state.hp)
         self.assertGreater(low, 0)
 
+    def test_wave1_bomb_scarcity_opportunity_cost(self):
+        from mota.h5_spatial_tools import BombSpec
+        from mota.static_solver import _smooth_stat_priority, solve_tower
+
+        # Corridor: @ -> Bomb(+1) -> TinySlime (low loss) -> HugeGuard (high loss) -> Boss
+        cells = {(1, x, 0) for x in range(6)}
+        events = [
+            EventIR(1, (1, 1, 0), "bomb", 1, "Bomb"),
+            EventIR(2, (1, 2, 0), "monster", (20, 15, 5, 0, 0, False, 1), "TinySlime"),
+            EventIR(3, (1, 3, 0), "monster", (300, 60, 5, 0, 0, False, 1), "HugeGuard"),
+            EventIR(4, (1, 5, 0), "monster", (100, 30, 5, 0, 0, False, 1), "Boss"),
+        ]
+        # Init HP=300, ATK=15, DEF=10:
+        # TinySlime loss = 1 hit * 5 = 5; HugeGuard loss = 29 hits * 50 = 1450 (fatal without bomb);
+        # Boss loss = 9 hits * 20 = 180. Must save bomb for HugeGuard!
+        init = IRState((1, 0, 0), 300, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0)
+        bspec = BombSpec(item_id="bomb", name="炸弹", scope="FACING_1", pred="not_not_bomb")
+        tower = StaticTowerIR(
+            "ratchet_wave1_bomb_scarcity",
+            cells,
+            {},
+            events,
+            init,
+            (1, 5, 0),
+            (1, 5, 0),
+            objective="reach_goal",
+            bombable_events=(1, 2),
+            bomb_spec=bspec,
+        )
+        an = TowerAnalysis(tower)
+        pfn = _smooth_stat_priority(an, atk_mult=1.0, def_mult=1.0, key_weight=0.5)
+        n_bomb = _step_resolve(tower, Node(tower.initial), 0)
+        # Fight TinySlime (keep bomb) vs bomb TinySlime (lose bomb)
+        n_fight_tiny = _step_resolve(tower, n_bomb, 1)
+        st_bombed_tiny = tower.resolve_bomb(n_bomb.state, 1, (1, 1, 0))
+        self.assertIsNotNone(st_bombed_tiny)
+        n_bomb_tiny = Node(st_bombed_tiny, n_bomb, ("bomb", 1))
+        self.assertGreater(
+            pfn(n_fight_tiny, ()),
+            pfn(n_bomb_tiny, ()),
+            "Bomb scarcity valuation must prefer keeping the bomb for HugeGuard over bombing TinySlime",
+        )
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 115)
+        self.assertGreater(low, 0)
+
+    def test_wave1_breakable_bucket_and_equiv_dedup(self):
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.s2_accel import s2_bucket_mask
+        from mota.static_solver import _expand_node_s2, solve_tower
+
+        # Room A: (0,0), (0,1), (0,2), (1,0), (1,1), (1,2)
+        # Parallel breakable walls at (2,0) and (2,1) both bridge Room A <-> Room B {(3,0),(3,1)}
+        # Dead-end breakable wall at (0,3) leads nowhere.
+        cells = {
+            (1, 0, 0), (1, 0, 1), (1, 0, 2), (1, 1, 0), (1, 1, 1), (1, 1, 2),
+            (1, 2, 0), (1, 2, 1), (1, 0, 3),
+            (1, 3, 0), (1, 3, 1), (1, 4, 0),
+        }
+        bspec = BreakSpec(item_id="pickaxe", name="破墙镐", scope="FACING_1", target_filter="canBreak")
+        events = [
+            EventIR(1, (1, 1, 0), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, 2, 0), "breakable", "canBreak", "WallA"),
+            EventIR(3, (1, 2, 1), "breakable", "canBreak", "WallB"),
+            EventIR(4, (1, 0, 3), "breakable", "canBreak", "DeadWall"),
+            EventIR(5, (1, 4, 0), "monster", (20, 15, 5, 0, 0, False, 1), "Boss"),
+        ]
+        init = IRState((1, 0, 0), 100, 15, 10, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0,))
+        tower = StaticTowerIR(
+            "ratchet_wave1_break_dedup",
+            cells,
+            {},
+            events,
+            init,
+            (1, 4, 0),
+            (1, 4, 0),
+            objective="reach_goal",
+            spatial_tool_defs=(bspec,),
+        )
+        an = TowerAnalysis(tower)
+        bmask = s2_bucket_mask(tower, an, an.work_mask)
+        self.assertEqual(bmask & tower.breakable_mask, tower.breakable_mask)
+
+        # After picking up Pickaxe, _expand_node_s2 should prune DeadWall and dedup WallA/WallB into 1 break
+        n0 = _step_resolve(tower, Node(tower.initial), 0)
+        vis0, rc0, blk0 = an.init_reach(n0.state.done, n0.state.at)
+        kids = list(_expand_node_s2(tower, an, n0, vis0, rc0, blk0, 0, 0))
+        break_kids = [k[0].event for k in kids if isinstance(k[0].event, tuple) and k[0].event[0] == "break"]
+        self.assertEqual(len(break_kids), 1, f"Expected 1 deduplicated break branch, got {break_kids}")
+        self.assertIn(break_kids[0][3], (1, 2))
+
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 95)
+        self.assertGreater(low, 0)
+
+    def test_wave1_locked_scale_vault_unlock_and_deferral(self):
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.static_solver import solve_tower
+
+        # Start (0,2) with 1 Pickaxe at (1,2) & 400 HP.
+        # DecoyWall (1,1) -> DecoyPot(+200) at (1,0); VaultWall (1,3) -> VaultScale(2x) at (1,4).
+        # Open corridor (1,2)->(2,2)->(3,2)->(4,2) has MainPot(+300) at (2,2) and Boss (1100 dmg) at (4,2).
+        cells = {
+            (1, 0, 2), (1, 1, 2), (1, 2, 2), (1, 3, 2), (1, 4, 2),
+            (1, 1, 1), (1, 1, 0),
+            (1, 1, 3), (1, 1, 4),
+        }
+        bspec = BreakSpec(item_id="pickaxe", name="破墙镐", scope="FACING_1", target_filter="canBreak")
+        events = [
+            EventIR(1, (1, 1, 2), "tool", (0, 1), "Pickaxe"),
+            EventIR(2, (1, 1, 1), "breakable", "canBreak", "DecoyWall"),
+            EventIR(3, (1, 1, 0), "hp", 200, "DecoyPot"),
+            EventIR(4, (1, 1, 3), "breakable", "canBreak", "VaultWall"),
+            EventIR(5, (1, 1, 4), "scale", (2, 1, 1, 1, 1, 1, 1, 1), "VaultScale"),
+            EventIR(6, (1, 2, 2), "hp", 300, "MainPot"),
+            EventIR(7, (1, 4, 2), "monster", (120, 110, 0, 0, 0, False, 1), "Boss"),
+        ]
+        init = IRState((1, 0, 2), 400, 10, 10, 0, 0, 0, (0, 0, 0, 0), 0, tools=(0,))
+        tower = StaticTowerIR(
+            "ratchet_wave1_locked_scale_vault",
+            cells,
+            {},
+            events,
+            init,
+            (1, 4, 2),
+            (1, 4, 2),
+            objective="reach_goal",
+            spatial_tool_defs=(bspec,),
+        )
+        sol, _ = solve_tower(tower, seconds=5.0, width=80)
+        self.assertIsNotNone(sol)
+        recs = tower.unpack_route(sol)
+        fin, _, low = tower.verify_records(recs, require_economy=True)
+        self.assertEqual(fin.hp, 300, f"recs={recs}")
+        self.assertGreater(low, 0)
+
     def test_lns_polish_anti_cheating_and_no_hardcoding(self):
         root = Path(__file__).resolve().parent.parent
         for rel in ("mota/lns_polish.py", "mota/s2_accel.py", "mota/macro_skeleton.py"):

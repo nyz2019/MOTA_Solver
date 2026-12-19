@@ -3111,6 +3111,56 @@ def _smooth_stat_priority(
         and key_weight > 0.0
         and hasattr(analysis, "unlocked_potions")
     )
+    # Generic scarcity opportunity-cost valuation for bombs and consumable spatial tools.
+    bomb_targets = ()
+    top_bomb_loss = 0.0
+    if getattr(tower, "uses_bomb_state", False) and getattr(tower, "bombable_mask", 0):
+        ref_hp_b = max(int(tower.initial.hp), 1000)
+        ma_b = int(ia + 0.55 * (fa - ia))
+        md_b = int(id_ + 0.55 * (fd - id_))
+        mw_b = int(iw + 0.55 * (fw - iw)) if use_ward else 0
+        bm_mask = tower.bombable_mask
+        b_list = []
+        tot_bombs_avail = int(getattr(tower.initial, "bombs", 0))
+        for i_ev, ev_b in enumerate(tower.events):
+            if ev_b.kind == "bomb":
+                tot_bombs_avail += int(ev_b.value)
+            elif ev_b.kind == "monster" and (bm_mask & (1 << i_ev)):
+                bl_b = _tower_battle_loss(tower, ev_b.value, ma_b, md_b, mw_b, ref_hp_b)
+                if bl_b is None:
+                    bl_b = max(float(ref_hp_b), avg_ad * 6.0)
+                else:
+                    bl_b = float(bl_b)
+                if bl_b > 0.0:
+                    b_list.append((bl_b, 1 << i_ev))
+        if b_list:
+            b_list.sort(key=lambda x: x[0], reverse=True)
+            cap_b = max(8, min(len(b_list), tot_bombs_avail + 12))
+            bomb_targets = tuple(b_list[:cap_b])
+            top_k = bomb_targets[: min(3, len(bomb_targets))]
+            top_bomb_loss = sum(x[0] for x in top_k) / len(top_k)
+
+    tool_val_specs = ()
+    if getattr(tower, "uses_spatial_tools", False) and getattr(tower, "spatial_tool_by_slot", None):
+        tv_list = []
+        base_tool_unit = max(0.55 * avg_ad, 0.35 * top_bomb_loss, 40.0)
+        br_by_filter = getattr(tower, "breakable_by_filter", None) or {}
+        for sp_slot, sp_spec in tower.spatial_tool_by_slot.items():
+            if getattr(sp_spec, "reusable", False):
+                continue
+            sp_scope = getattr(sp_spec, "scope", None)
+            if sp_scope is not None:
+                t_mask = br_by_filter.get(sp_spec.target_filter, 0)
+                t_unit = (1.6 * base_tool_unit) if sp_scope == "FLOOR_ALL" else base_tool_unit
+                tv_list.append((sp_slot, t_unit, t_mask))
+            elif hasattr(sp_spec, "door_color"):
+                dc = sp_spec.door_color
+                t_mask = analysis.doors_by_color[dc] if 0 <= dc < len(analysis.doors_by_color) else 0
+                t_unit = max(1.2 * avg_ad, 90.0)
+                tv_list.append((sp_slot, t_unit, t_mask))
+            elif hasattr(sp_spec, "mode") or hasattr(sp_spec, "distance"):
+                tv_list.append((sp_slot, base_tool_unit, 0))
+        tool_val_specs = tuple(tv_list)
 
     def _priority(node, spares):
         s = node.state
@@ -3186,6 +3236,37 @@ def _smooth_stat_priority(
             val += getattr(s, "wands", 0) * w_unit
         if use_ward:
             val += ww * s.ward
+        if bomb_targets or tool_val_specs:
+            bomb_hp_mult = (rem_hp_mult ** (0.50 * prescale_gamma)) if (rem_hp_mult > 1.0 and prescale_gamma > 0.0) else 1.0
+            tool_hp_mult = (rem_hp_mult ** (0.25 * prescale_gamma)) if (rem_hp_mult > 1.0 and prescale_gamma > 0.0) else 1.0
+            cur_b_inv = getattr(s, "bombs", 0)
+            if cur_b_inv > 0 and bomb_targets:
+                b_sum = 0.0
+                b_cnt = 0
+                s_done = s.done
+                for b_loss, b_bit in bomb_targets:
+                    if not (s_done & b_bit):
+                        b_sum += b_loss
+                        b_cnt += 1
+                        if b_cnt >= cur_b_inv:
+                            break
+                if b_sum > 0.0:
+                    val += 0.65 * b_sum * bomb_hp_mult
+            if tool_val_specs:
+                cur_t_inv = getattr(s, "tools", ())
+                if cur_t_inv:
+                    s_done = s.done
+                    for sp_slot, t_unit, t_mask in tool_val_specs:
+                        if sp_slot < len(cur_t_inv):
+                            qty_t = cur_t_inv[sp_slot]
+                            if qty_t > 0:
+                                if t_mask:
+                                    rem_t = (t_mask & ~s_done).bit_count()
+                                    eff_q = qty_t if qty_t < rem_t else rem_t
+                                else:
+                                    eff_q = qty_t
+                                if eff_q > 0:
+                                    val += eff_q * t_unit * tool_hp_mult
         if key_weight > 0.0 and avg_ad > 0.0:
             for c, cnt in enumerate(s.keys):
                 c_mult = (1.0 if c == 0 else (1.75 if c == 1 else 3.0)) if s2_haz else 1.0
@@ -6231,12 +6312,29 @@ def _expand_node_s2(
             sp_scope = getattr(sp_spec, "scope", None)
             if sp_scope == "FACING_1":
                 f_mask = tower.breakable_by_filter.get(sp_spec.target_filter, 0) & ~s.done
+                has_pos_tools = any(
+                    hasattr(sp2, "mode") or hasattr(sp2, "distance")
+                    for sp2 in tower.spatial_tool_by_slot.values()
+                )
+                can_dedup_break = (not has_hazards) and (not has_pos_tools) and (not step_into_mask)
+                seen_break_sigs = set() if can_dedup_break else None
                 for b_idx, (b_orig, b_wl, b_sn) in h_contacts.items():
                     if not (f_mask & (1 << b_idx)) or b_wl >= s.hp:
                         continue
                     nxt_br = tower.resolve_break(s, sp_slot, b_orig, target_idx=b_idx, walk_loss=b_wl, snipe_pos=b_sn)
                     if nxt_br is not None:
                         nv, nc, nb = step_reach_fn(nxt_br.done, nxt_br.at, vis, raw_contacts, blocked, b_idx)
+                        if can_dedup_break and b_wl == 0 and not (skip_non_free_mask & (1 << b_idx)):
+                            g_b = analysis.event_group[b_idx]
+                            self_gbit = (1 << g_b) if g_b >= 0 else 0
+                            new_vis = (nv & ~vis) & ~self_gbit
+                            new_cnt = (nc & ~nxt_br.done) & ~raw_contacts
+                            if new_vis == 0 and new_cnt == 0 and events[b_idx].at != tower.exit_at:
+                                continue
+                            br_sig = (new_vis, new_cnt)
+                            if br_sig in seen_break_sigs:
+                                continue
+                            seen_break_sigs.add(br_sig)
                         yield collect_free(
                             tower, analysis, Node(nxt_br, node, ("break", sp_slot, b_orig, b_idx)), nv, nc, nb,
                             allowed_event_mask, defer_leaf_hp=defer_opt,
@@ -8565,6 +8663,38 @@ def bucketed_beam_search(
             macro_fn = _s2_dyn_macro
             if user_macro_cap is None:
                 macro_cap_frac = 0.28
+        elif s2_spatial and (
+            getattr(tower, "uses_spatial_tools", False)
+            or (getattr(tower, "uses_bomb_state", False) and diversity_mode != 0)
+        ):
+            sc_m = getattr(analysis, "scale_mask", 0)
+            br_m = getattr(tower, "breakable_mask", 0)
+            has_sp_tools = bool(getattr(tower, "uses_spatial_tools", False))
+            has_bombs = bool(getattr(tower, "uses_bomb_state", False))
+
+            def _s2_spatial_sig(item):
+                st = item[0].state
+                rc = item[2]
+                return (
+                    st.done & sig_mask,
+                    (st.done & br_m) if br_m else 0,
+                    getattr(st, "bombs", 0) if has_bombs else 0,
+                    getattr(st, "tools", ()) if has_sp_tools else (),
+                    ((rc | st.done) & sc_m) if sc_m else 0,
+                )
+
+            def _s2_spatial_macro(item):
+                st = item[0].state
+                rc = item[2]
+                b_cnt = min(getattr(st, "bombs", 0), 2) if has_bombs else 0
+                t_cnt = min(sum(getattr(st, "tools", ())), 2) if has_sp_tools else 0
+                sc_avail = ((rc | st.done) & sc_m).bit_count() if sc_m else 0
+                return (b_cnt, t_cnt, sc_avail)
+
+            sig_fn = _s2_spatial_sig
+            macro_fn = _s2_spatial_macro
+            if user_macro_cap is None:
+                macro_cap_frac = 0.45
         elif diversity_mode != 0:
             def _free_macro_key(item):
                 key = 0
@@ -8605,6 +8735,40 @@ def bucketed_beam_search(
                 if macro_fn is not None:
                     return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap, macro_fn=macro_fn, macro_cap_frac=macro_cap_frac)
                 return select_diverse_beam(entries, cap_width, _sig_mask, p_wrap, sig_fn=s_wrap)
+
+    if s2_spatial and getattr(analysis, "scale_mask", 0) and getattr(tower, "uses_spatial_tools", False):
+        _scale_evs = tuple(
+            (1 << si, float(ev.value[0]) / float(ev.value[1]))
+            for si, ev in enumerate(tower.events)
+            if ev.kind == "scale" and isinstance(ev.value, tuple) and len(ev.value) >= 2 and ev.value[1] > 0 and ev.value[0] > ev.value[1]
+        )
+        if _scale_evs:
+            _prev_select_beam = _select_beam
+
+            def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None, macro_fn=None, macro_cap_frac=0.70):
+                rc_map = {id(it[0]): it[2] for it in entries}
+
+                def p_scale_wrap(node, spares):
+                    sc = _prio_fn(node, spares)
+                    rc_val = rc_map.get(id(node), 0)
+                    st = node.state
+                    done_v = st.done
+                    full_m = 1.0
+                    adj_m = 1.0
+                    for sbit, sm in _scale_evs:
+                        if not (done_v & sbit):
+                            full_m *= sm
+                            if rc_val & sbit:
+                                adj_m *= sm
+                            else:
+                                adj_m *= sm ** 0.70
+                    if adj_m < full_m:
+                        sc -= st.hp * (full_m - adj_m)
+                    return sc
+
+                if macro_fn is not None:
+                    return _prev_select_beam(entries, cap_width, _sig_mask, p_scale_wrap, sig_fn=sig_fn, macro_fn=macro_fn, macro_cap_frac=macro_cap_frac)
+                return _prev_select_beam(entries, cap_width, _sig_mask, p_scale_wrap, sig_fn=sig_fn)
 
     unreachable_hp = (
         (analysis.hp_mask & ~analysis.reachable_hp_mask(door_mask))
@@ -10195,6 +10359,14 @@ def solve_tower(
                 ("free_tight_k2.5", 2.5, 1.4, 0.30, 0.88, 1.0),
                 ("free_balanced_k1.6", 1.6, 1.4, 0.22, 0.88, 1.0),
             )
+        elif key_scarce and getattr(analysis, "uses_s2_spatial", False) and (
+            getattr(tower, "uses_bomb_state", False) or getattr(tower, "uses_spatial_tools", False)
+        ):
+            regimes = (
+                ("free_smooth_stat", 0.50, 1.0, 0.40, 1.00, 1.00),
+                ("free_smooth_stat", 0.45, 1.0, 0.32, 1.65, 1.00),
+                ("free_smooth_stat", 0.45, 1.0, 0.28, 1.00, 1.65),
+            )
         elif key_scarce:
             regimes = (
                 ("free_conv_k0.2", 0.2, 1.0, 0.30, 0.88, 1.0),
@@ -10347,7 +10519,18 @@ def solve_tower(
             heur = _shop_exchange_priority(analysis, ks, gm, gd)
             run_width = max(1, min(stage1_width, round(stage1_width * ap)))
         elif rlabel == "free_smooth_stat":
-            heur = _smooth_stat_priority(analysis, atk_mult=gd, def_mult=ap, key_weight=ks)
+            ps_g = (
+                1.0
+                if (
+                    getattr(analysis, "uses_s2_spatial", False)
+                    and analysis.scale_mask
+                    and not getattr(tower, "uses_dynamic_walk", False)
+                )
+                else 0.0
+            )
+            heur = _smooth_stat_priority(
+                analysis, atk_mult=gd, def_mult=ap, key_weight=ks, prescale_gamma=ps_g
+            )
             run_width = min(stage1_width, 400)
         else:
             heur = DynamicHeuristic(
