@@ -661,7 +661,9 @@ def _extract_h5_sprites(proj_dir, tower, floors, pool):
         min_x, min_y = fdata["min_x"], fdata["min_y"]
         width, height = fdata["width"], fdata["height"]
 
-        ev_lookup = {(ev["x"], ev["y"]): ev for ev in fdata["events"]}
+        ev_lookup = {}
+        for ev in fdata["events"]:
+            ev_lookup.setdefault((ev["x"], ev["y"]), ev)
         sh_lookup = {(sh["x"], sh["y"]): sh for sh in fdata["shops"]}
 
         bg_grid = []
@@ -905,7 +907,9 @@ def _extract_rmxp_sprites(game_dir, tower, floors, pool):
 
         min_x, min_y = fdata["min_x"], fdata["min_y"]
         width, height = fdata["width"], fdata["height"]
-        ev_lookup = {(ev["x"], ev["y"]): ev for ev in fdata["events"]}
+        ev_lookup = {}
+        for ev in fdata["events"]:
+            ev_lookup.setdefault((ev["x"], ev["y"]), ev)
         sh_lookup = {(sh["x"], sh["y"]): sh for sh in fdata["shops"]}
 
         bg_grid = []
@@ -1175,6 +1179,7 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
     spatial_by_id = {}
     events_by_pos_map = {}
     event_idx_by_pos_map = {}
+    event_idx_by_id_map = {}
     events_on_floor_list = {}
     if tower is not None:
         for sp in getattr(tower, "spatial_tool_defs", None) or ():
@@ -1183,11 +1188,13 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                 spatial_by_id[str(sid)] = sp
         for ev_idx, ev in enumerate(tower.events):
             p3 = _pos3(ev.at)
-            events_by_pos_map[p3] = ev
-            event_idx_by_pos_map[p3] = ev_idx
+            events_by_pos_map.setdefault(p3, ev)
+            event_idx_by_pos_map.setdefault(p3, ev_idx)
+            event_idx_by_id_map[ev.id] = ev_idx
             events_on_floor_list.setdefault(p3[0], []).append((p3, ev))
 
     cleared_step_by_pos = {}
+    cleared_step_by_idx = {}
     cleared_done_mask = 0
     broken_cells_by_floor = {}
     affected_by_step = {}
@@ -1281,10 +1288,17 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                     step_aff.append([p_nb[1], p_nb[2]])
         elif kind_r not in ("shop", "use_wand", "use_tool", "use_fly", "use_jump") and "事件位置" in rec:
             pos = _pos3(rec["事件位置"])
+            rec_eid = rec.get("事件ID")
+            matched_idx = event_idx_by_id_map.get(rec_eid) if rec_eid is not None else None
+            if matched_idx is not None and matched_idx not in cleared_step_by_idx:
+                cleared_step_by_idx[matched_idx] = step_idx
+                cleared_done_mask |= 1 << matched_idx
             if pos not in cleared_step_by_pos:
                 cleared_step_by_pos[pos] = step_idx
-                if pos in event_idx_by_pos_map:
-                    cleared_done_mask |= 1 << event_idx_by_pos_map[pos]
+                if matched_idx is None and pos in event_idx_by_pos_map:
+                    e_i = event_idx_by_pos_map[pos]
+                    cleared_step_by_idx.setdefault(e_i, step_idx)
+                    cleared_done_mask |= 1 << e_i
         if step_aff:
             affected_by_step[step_idx] = step_aff
 
@@ -1542,17 +1556,39 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
             all_coords_by_floor.setdefault(sf, set()).add((sx, sy))
             all_coords_by_floor.setdefault(df, set()).add((dx, dy))
 
-        # Map event index -> cleared step for enemy_mutations resolution
+        # Map event index -> cleared step for enemy_mutations & deferred spawn resolution
         ev_cleared_by_idx = {
-            i: cleared_step_by_pos.get(_pos3(ev.at))
+            i: cleared_step_by_idx.get(i, cleared_step_by_pos.get(_pos3(ev.at)))
             for i, ev in enumerate(tower.events)
         }
+        deferred_prereqs_raw = getattr(tower, "deferred_spawn_prereqs", None) or {}
         enemy_muts_raw = getattr(tower, "enemy_mutations", None) or {}
 
         events_by_floor = {}
         for ev_idx, ev in enumerate(tower.events):
             f, x, y = _pos3(ev.at)
             disp = ev.display_name or ev.name
+            c_step = cleared_step_by_idx.get(
+                ev_idx,
+                cleared_step_by_pos.get((f, x, y)) if ev_idx not in deferred_prereqs_raw else None,
+            )
+            spawn_step = None
+            d_mask = deferred_prereqs_raw.get(ev_idx, 0)
+            if d_mask:
+                req_steps = []
+                m_tmp = int(d_mask)
+                while m_tmp:
+                    lsb = m_tmp & -m_tmp
+                    r_i = lsb.bit_length() - 1
+                    m_tmp ^= lsb
+                    rs = ev_cleared_by_idx.get(r_i)
+                    if rs is None:
+                        req_steps = []
+                        spawn_step = 10**9
+                        break
+                    req_steps.append(rs)
+                if req_steps:
+                    spawn_step = max(req_steps)
             ev_entry = {
                 "x": x,
                 "y": y,
@@ -1561,8 +1597,10 @@ def build_route_payload(tower, records, *, title=None, asset_dir=None):
                 "raw_name": ev.name,
                 "icon": _infer_icon_hint(ev.kind, disp, ev.value),
                 "val_desc": _describe_event_value(ev, key_names),
-                "cleared_step": cleared_step_by_pos.get((f, x, y)),
+                "cleared_step": c_step,
             }
+            if spawn_step is not None:
+                ev_entry["spawn_step"] = spawn_step
             if ev.kind == "monster":
                 ev_entry["enemy"] = _serialize_enemy_tuple(ev.value)
                 mut_list = []
@@ -2637,8 +2675,11 @@ tr.active-row {{ background: rgba(56, 189, 248, 0.24); }}
 
     const evMap = new Map();
     for (const ev of fdata.events || []) {{
+      if (ev.spawn_step !== undefined && ev.spawn_step !== null && cur < ev.spawn_step) continue;
       if (ev.cleared_step === null || ev.cleared_step === undefined || ev.cleared_step > cur) {{
-        evMap.set(ev.x + "," + ev.y, ev);
+        if (!evMap.has(ev.x + "," + ev.y)) {{
+          evMap.set(ev.x + "," + ev.y, ev);
+        }}
       }}
     }}
     const shopMap = new Map((fdata.shops || []).map(sh => [sh.x + "," + sh.y, sh]));

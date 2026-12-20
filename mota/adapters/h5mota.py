@@ -91,9 +91,11 @@ _V28_FUNCTIONS_SHA256 = frozenset({
     "925eea30a4a0dd0807a90745e9a2deb3d1378170f79d16b2b43094882235eead",
     "633d08ea7748d878d3ad8bd8aee195dbe6efecaf38f76ec3c6bce61c2f770f7a",
     "0b25189b1ac8893b0a857a10e69a7a5025bb93cada5990790f8266b99c3f262e",
+    "1b50f43b86b19d8ea0a94faf9093d1e32a44d774091342d9ae865f8c3e0f0519",
 })
 _V28_SNIPE_SQUARE_SHA256 = frozenset({
     "633d08ea7748d878d3ad8bd8aee195dbe6efecaf38f76ec3c6bce61c2f770f7a",
+    "1b50f43b86b19d8ea0a94faf9093d1e32a44d774091342d9ae865f8c3e0f0519",
 })
 _V26_FUNCTIONS_SHA256 = frozenset({
     "a40fa2678d7f4799a722a797b12f3fc3c666cea49aef118b6929dee89bcfed2c",
@@ -833,6 +835,44 @@ def _is_noop_lavanet_script(script):
     )
 
 
+_FG_REPULSE_SCRIPT_RE = re.compile(
+    r"function isValidPosition\(x, y\) \{ return x >= \d+ && x <= \d+ && y >= \d+ && y <= \d+; \} "
+    r"for \(var direction in core\.utils\.scan\) \{ "
+    r"var delta = core\.utils\.scan\[direction\]; "
+    r"var nx = x \+ delta\.x, ny = y \+ delta\.y; "
+    r"if \(!isValidPosition\(nx, ny\)\) continue; "
+    r"var nnx = x \+ 2 \* delta\.x, nny = y \+ 2 \* delta\.y; "
+    r"if \(core\.getBlockId\(nx, ny\) === (['\"])([A-Za-z_]\w*)\1\) \{ "
+    r"core\.removeBlock\(x, y\); "
+    r"let id = core\.getBlockId\(nnx, nny, null, true\); "
+    r"if \(!isValidPosition\(nnx, nny\)\) continue; "
+    r"if \(id === (['\"])([A-Za-z_]\w*)\3 \|\| id === null\) \{ "
+    r"core\.removeBlock\(nx, ny\); "
+    r"core\.setBlock\((['\"])([A-Za-z_]\w*)\5, nnx, nny\); "
+    r"if \(id === (['\"])([A-Za-z_]\w*)\7\) \{ "
+    r"if \(isValidPosition\(nnx \+ delta\.x, nny \+ delta\.y\) && "
+    r"core\.getBlock\(nnx \+ delta\.x, nny \+ delta\.y, null, true\) === null\) "
+    r"core\.setBlock\((['\"])([A-Za-z_]\w*)\9, nnx \+ delta\.x, nny \+ delta\.y\); "
+    r"core\.setBlock\((['\"])([A-Za-z_]\w*)\11, nx, ny\); "
+    r"\} \} \} \}"
+)
+
+
+def _parse_fg_repulse_script(script, tile_id):
+    if not isinstance(script, str) or not tile_id:
+        return None
+    norm = re.sub(r"\s+", " ", _code(script)).strip()
+    m = _FG_REPULSE_SCRIPT_RE.fullmatch(norm)
+    if not m:
+        return None
+    eid1, mid1, eid2, mid2, mid3, mid4 = (
+        m.group(2), m.group(4), m.group(6), m.group(8), m.group(10), m.group(12)
+    )
+    if eid1 != eid2 or any(mid != tile_id for mid in (mid1, mid2, mid3, mid4)):
+        return None
+    return eid1
+
+
 def _normalize_items_catalog(raw_items, where):
     items_obj = _object(raw_items, where)
     sub_items = items_obj.get("items")
@@ -1459,6 +1499,7 @@ class _Project:
         self.pincer_cells = {}
         self.snipe_enemies = []
         self.snipe_static_blocks = set()
+        self.fg_repulse_cells = {}
         self.self_destruct_count = 0
         self.hatred_enemy_count = 0
         self.hatred_step = 0
@@ -1478,6 +1519,7 @@ class _Project:
         self.ui_flag_patterns = set()
         self.temp_cell_locks = {}
         self.cross_target_ids = set()
+        self.relic_atk_double_rules = {}
         self.fake_wall_shop_cells = set()
         self.fake_wall_item_cells = set()
         self.pct_stat_choices = {}
@@ -1505,6 +1547,8 @@ class _Project:
         self.trade_tool_deltas = {}
         self.first_arrive_show_cells = set()
         self.pending_cutscene_enemy_blockers = {}
+        self.next_event_id = 0
+        self.phased_spawn_events = []
 
     def scan(self, *, keep_post_win=False, max_floor_id=None):
         self.keep_post_win = bool(keep_post_win)
@@ -1529,12 +1573,28 @@ class _Project:
             )
             if s22_match and re.search(r"\benemy\s*\.\s*fixedDamage\b", s22_match.group(1)):
                 self.special22_field = "fixedDamage"
+            for m_rel in re.finditer(
+                r"core\.hasItem\(\s*['\"]([\w$]+)['\"]\s*\)\s*&&\s*(?:\[([^\]]+)\]\.indexOf\(\s*enemy\.id\s*\)\s*(?:>=\s*0|!=\s*-1|!==\s*-1|>-\s*1|>\s*-1)?|enemy\.id\s*===?\s*['\"]([\w$]+)['\"])\s*\)\s*\{?\s*hero_atk\s*\*=\s*2\s*;",
+                func_src,
+            ):
+                r_item = m_rel.group(1)
+                if m_rel.group(2) is not None:
+                    t_ids = set(re.findall(r"['\"]([\w$]+)['\"]", m_rel.group(2)))
+                else:
+                    t_ids = {m_rel.group(3)}
+                if t_ids:
+                    self.relic_atk_double_rules.setdefault(r_item, set()).update(t_ids)
             cr_match = re.search(
                 r"core\.hasItem\(\s*['\"]cross['\"]\s*\)\s*&&\s*\[([^\]]+)\]\.indexOf\(\s*enemy\.id\s*\)",
                 func_src,
             )
             if cr_match:
-                self.cross_target_ids = set(re.findall(r"['\"]([\w$]+)['\"]", cr_match.group(1)))
+                cr_ids = set(re.findall(r"['\"]([\w$]+)['\"]", cr_match.group(1)))
+                self.cross_target_ids = cr_ids
+                if cr_ids:
+                    self.relic_atk_double_rules.setdefault("cross", set()).update(cr_ids)
+            elif "cross" in self.relic_atk_double_rules:
+                self.cross_target_ids = set(self.relic_atk_double_rules["cross"])
             self.read("functions")
         data = self.read("data")
         main = _object(data.get("main", {}), "data.js main")
@@ -2267,6 +2327,11 @@ class _Project:
                 self.events[pos] = EventIR(
                     ev.id, ev.at, "trade", (*ev.value[:7], mapped_tools), ev.name, ev.display_name
                 )
+        if offset and self.trade_tool_deltas:
+            self.trade_tool_deltas = {
+                pos: tuple((offset + s_idx, s_qty) for s_idx, s_qty in deltas)
+                for pos, deltas in self.trade_tool_deltas.items()
+            }
         active_breaks = [s for s in self.spatial_tool_defs if isinstance(s, BreakSpec)]
         if active_breaks:
             shop_pos = {s.at for s in self.shops if not s.remote}
@@ -2741,8 +2806,14 @@ class _Project:
                     _executables(ltile, f"{where} {layer} ({lx},{ly})")
                     ltid = str(ltile.get("id") or "")
                     ltrig = ltile.get("trigger")
+                    if layer == "fgmap" and ltile.get("script"):
+                        repulse_eid = _parse_fg_repulse_script(ltile.get("script"), ltid)
+                        if repulse_eid is None:
+                            _reject("unsupported_tile", f"{where} {layer} ({lx},{ly})", f"unsupported fgmap script on {ltid!r}")
+                        self.fg_repulse_cells.setdefault(repulse_eid, set()).add((floor_num, lx, ly))
                     # In mota-js, bgmap/fgmap are purely visual layers (drawBg/drawFg)
-                    # and never execute tile-level `script`; only `map` layer blocks do.
+                    # and never execute tile-level `script`; only `map` layer blocks do
+                    # (except verified fgmap repulse triggers handled above).
                     if ltrig not in (None, "null") or ltile.get("cannotMove") or ltile.get("cannotMoveIn"):
                         _reject("unsupported_tile", f"{where} {layer} ({lx},{ly})", f"active {layer} tile {ltid!r}")
                     if ltile.get("cannotOut") or ltile.get("cannotIn"):
@@ -3427,7 +3498,8 @@ class _Project:
         counts[name] = counts.get(name, 0) + 1
 
     def _add_event(self, at, kind, value, name):
-        self.events[at] = EventIR(len(self.events) + 1, at, kind, value, str(name), str(name))
+        self.next_event_id += 1
+        self.events[at] = EventIR(self.next_event_id, at, kind, value, str(name), str(name))
 
     def _parse_open_door_action(self, act, floor_num, where, *, default_at=None):
         if act.get("type") != "openDoor" or act.get("needKey"):
@@ -3674,13 +3746,18 @@ class _Project:
                 else:
                     etup = ev.value
                 enemy_tuples.append(etup)
+            was_walkable_g = gpos in self.cells
             for epos in scr["enemy_coords"]:
                 self.events.pop(epos, None)
                 self.enemy_id_at.pop(epos, None)
                 self.enemy_overrides_at.pop(epos, None)
                 self.bombable_candidates.discard(epos)
+                if epos != gpos:
+                    self._add_cell_prereq(epos, gpos)
             self._add_event(gpos, "gauntlet", tuple(enemy_tuples), "连战事件")
             self.cells.add(gpos)
+            if was_walkable_g:
+                self.step_into_triggers.add(gpos)
             for fk, fv in scr.get("set_flags", {}).items():
                 if fv:
                     self.flag_unlock_setters[fk] = gpos
@@ -3895,10 +3972,15 @@ class _Project:
             for cpos in ab_scr.get("clear_blocks", ()):
                 if cpos not in show_set and cpos not in close_set:
                     _reject("dynamic_event", where, f"unsupported afterBattle setBlock(0) at {cpos}")
-            for hpos in ab_scr["hide_cells"]:
+            hide_set = set(ab_scr["hide_cells"])
+            for hpos in hide_set:
                 if hpos in self.events and self.events[hpos].kind == "door" and hpos in show_set:
                     continue
                 if hpos in self.events and self.events[hpos].kind == "monster":
+                    if hpos != enemy_pos:
+                        prev_fb = self.event_forbid_prereqs.get(hpos, ())
+                        if enemy_pos not in prev_fb:
+                            self.event_forbid_prereqs[hpos] = (*prev_fb, enemy_pos)
                     continue
                 self.events.pop(hpos, None)
                 self.special_doors.discard(hpos)
@@ -3929,6 +4011,31 @@ class _Project:
                         self.temp_cell_locks[spos] = (enemy_pos, None)
                     continue
                 if spos in self.events:
+                    prev_ev = self.events[spos]
+                    if (
+                        (
+                            spos in self.cells
+                            and prev_ev.kind in ("talk", "item", "hp", "stat", "key", "gold", "tool")
+                            and self._is_transitive_event_prereq(spos, enemy_pos)
+                        )
+                        or (prev_ev.kind == "monster" and spos != enemy_pos and spos in hide_set)
+                    ):
+                        saved_events = dict(self.events)
+                        self.events.pop(spos)
+                        fratio = self.floor_ratios.get(spos[0], 1)
+                        self._scan_item(spos, btid, fratio, f"{where} spawn {spos}")
+                        spawned_ev = self.events.pop(spos, None)
+                        self.events = saved_events
+                        if spawned_ev is not None:
+                            self.cells.add(spos)
+                            self.phased_spawn_events.append((spawned_ev, (enemy_pos,)))
+                            if spos in self.remote_show_targets:
+                                rem_rg = [g for g in self.remote_show_targets[spos] if g != (enemy_pos,)]
+                                if rem_rg:
+                                    self.remote_show_targets[spos] = rem_rg
+                                else:
+                                    self.remote_show_targets.pop(spos, None)
+                            continue
                     self.temp_cell_locks[spos] = (enemy_pos, None)
                     continue
                 fratio = self.floor_ratios.get(spos[0], 1)
@@ -3953,6 +4060,7 @@ class _Project:
                     for rpos in req_events:
                         self._add_cell_prereq(dpos, rpos)
             for spos, bnum in cg.get("spawn_blocks", ()):
+                was_walkable = spos in self.cells
                 if spos in self.events and self.events[spos].kind == "door" and spos in cg.get("door_positions", ()):
                     self.events.pop(spos, None)
                 btile = self.tiles.get(str(bnum))
@@ -3960,6 +4068,9 @@ class _Project:
                 fratio = self.floor_ratios.get(spos[0], 1)
                 self._scan_item(spos, btid, fratio, f"autoEvent spawn {spos}")
                 self.cells.add(spos)
+                if not was_walkable and req_events:
+                    for rpos in req_events:
+                        self._add_cell_prereq(spos, rpos)
                 if spos in self.events:
                     for rpos in req_events:
                         self._add_event_prereq(spos, rpos)
@@ -4059,6 +4170,30 @@ class _Project:
             cur.append(req_pos)
         self.event_prereqs[target_pos] = tuple(cur)
 
+    def _is_transitive_event_prereq(self, src_pos, dst_pos):
+        if src_pos == dst_pos:
+            return False
+
+        def _direct_prereqs(pos):
+            res = list(self.event_prereqs.get(pos, ()))
+            if pos in self.disabled_cells:
+                rg = self.remote_show_targets.get(pos)
+                if rg and len(rg) == 1:
+                    res.extend(rg[0])
+            return res
+
+        stack = _direct_prereqs(dst_pos)
+        seen = set(stack)
+        while stack:
+            cur = stack.pop()
+            if cur == src_pos:
+                return True
+            for nxt in _direct_prereqs(cur):
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return False
+
     def _add_cell_prereq(self, target_pos, req_pos):
         cur = list(self.cell_prereqs.get(target_pos, ()))
         if req_pos not in cur:
@@ -4075,6 +4210,54 @@ class _Project:
             self._add_event_prereq(pos, cross_pos)
 
     def _finalize_s2_mechanics(self):
+        if self.fg_repulse_cells:
+            zone_by_pos = {pos: (zr, zsq, zdmg) for pos, zr, zsq, zdmg in self.zone_enemies}
+            promoted_repulse = set()
+            existing_snipes = {pos for pos, _, _ in self.snipe_enemies}
+            for target_eid, raw_triggers in sorted(self.fg_repulse_cells.items()):
+                walkable_triggers = raw_triggers & self.cells
+                if not walkable_triggers:
+                    continue
+                matched_enemies = set()
+                covered_triggers = set()
+                for at, eid in self.enemy_id_at.items():
+                    if eid != target_eid or at in self.disabled_cells:
+                        continue
+                    fn, mx, my = at
+                    adj_t = [
+                        (fn, mx + dx, my + dy)
+                        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))
+                        if (fn, mx + dx, my + dy) in walkable_triggers
+                    ]
+                    if adj_t:
+                        matched_enemies.add(at)
+                        covered_triggers.update(adj_t)
+                uncovered = walkable_triggers - covered_triggers
+                if uncovered:
+                    _reject(
+                        "unsupported_tile",
+                        sorted(uncovered)[0],
+                        f"fgmap repulse trigger without adjacent {target_eid!r}",
+                    )
+                for at in sorted(matched_enemies):
+                    if at in existing_snipes:
+                        continue
+                    if at in zone_by_pos:
+                        zr, zsq, zdmg = zone_by_pos[at]
+                        if zr != 1 or zsq:
+                            _reject(
+                                "unsupported_enemy",
+                                at,
+                                f"fgmap repulse enemy {target_eid!r} has non-orthogonal/non-unit zone",
+                            )
+                        self.snipe_enemies.append((at, zdmg, False))
+                    else:
+                        self.snipe_enemies.append((at, 0, False))
+                    promoted_repulse.add(at)
+                    existing_snipes.add(at)
+            if promoted_repulse:
+                self.zone_enemies = [z for z in self.zone_enemies if z[0] not in promoted_repulse]
+
         lava_dmg = 0 if self.has_initial_amulet else _number(self.values.get("lavaDamage", 100), "data.js values.lavaDamage")
         if lava_dmg > 0 and self.lava_net_positions and (
             ("shoes" if self.is_legacy_v26 else "amulet") in self.item_positions
@@ -5432,7 +5615,21 @@ class _Project:
             or self.temp_cell_locks
             or any(src in self.step_into_items for src, _ in self.blocked_moves)
         )
-        step_items = (self.step_into_items & self.events.keys()) if need_step_into else None
+        all_events = list(self.events.values())
+        ev_prereqs = dict(self.event_prereqs)
+        deferred_spawns = set(self.deferred_spawn_events)
+        phased_step_items = set()
+        for spawned_ev, req_positions in self.phased_spawn_events:
+            phased_idx = len(all_events)
+            all_events.append(spawned_ev)
+            ev_prereqs[phased_idx] = tuple(req_positions)
+            deferred_spawns.add(phased_idx)
+            phased_step_items.add(phased_idx)
+        step_items = (
+            ((self.step_into_items & self.events.keys()) | phased_step_items)
+            if need_step_into
+            else None
+        )
         step_trigs = (self.step_into_triggers & self.events.keys()) if need_step_into else None
         b_choices = {pos: opts for pos, opts in self.battle_choices.items() if pos in self.events} or None
         win_w_bonus = self.win_wand_bonus_at.get(at, 0)
@@ -5440,12 +5637,24 @@ class _Project:
             pos for pos, eid in self.enemy_id_at.items()
             if eid in self.cross_target_ids and pos in self.events
         ]
+        atk_double_rules = []
+        for r_item, t_eids in self.relic_atk_double_rules.items():
+            r_ev_idxs = [
+                idx for idx, ev in enumerate(all_events)
+                if ev.kind == "item" and ev.value == r_item
+            ]
+            t_ev_idxs = [
+                idx for idx, ev in enumerate(all_events)
+                if ev.kind == "monster" and self.enemy_id_at.get(ev.at) in t_eids
+            ]
+            if r_ev_idxs and t_ev_idxs:
+                atk_double_rules.append((tuple(r_ev_idxs), tuple(t_ev_idxs)))
         return StaticTowerIR(
             str(self.first.get("title") or self.report["name"]), self.cells, self.portals,
-            self.events.values(), self.initial, at, at, objective=mode,
+            all_events, self.initial, at, at, objective=mode,
             gate_at=self.gate_at, sentry_events=self.sentry_events,
             shops=self.shops, key_names=key_names, metadata=meta,
-            event_prereqs=self.event_prereqs,
+            event_prereqs=ev_prereqs,
             cell_prereqs=self.cell_prereqs,
             enemy_mutations=self.enemy_mutations,
             cell_hazards=self.cell_hazards or None,
@@ -5475,7 +5684,8 @@ class _Project:
             temp_cell_locks=self.temp_cell_locks or None,
             cross_events=self.cross_positions or None,
             cross_targets=cross_targets or None,
-            deferred_spawn_events=self.deferred_spawn_events or None,
+            atk_double_rules=atk_double_rules or None,
+            deferred_spawn_events=deferred_spawns or None,
             conditional_enemy_mutations=self.conditional_enemy_mutations or None,
             event_forbid_prereqs=self.event_forbid_prereqs or None,
             trade_tool_deltas=self.trade_tool_deltas or None,

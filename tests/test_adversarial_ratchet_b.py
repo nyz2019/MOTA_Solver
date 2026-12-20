@@ -1530,6 +1530,343 @@ class AdversarialRatchetBTests(unittest.TestCase):
         self.assertEqual(len(chosen), 1)
         self.assertIs(chosen[0], n_key_pos, "Key-positive seed must anchor cluster ahead of 0-key dead-end")
 
+    def test_50f_wave2_afterbattle_phased_spawn_on_consumed_or_hidden_monster_tile_real_ir(self):
+        """50F Finale: afterBattle spawning items on consumed trigger or hidden residual monster cells must not seal corridor."""
+        # Grid (9x3):
+        # (1,1) start -> (2,1) talk trigger -> (3,1) boss guard -> (4,1) residual guard (hidden by boss afterBattle)
+        # -> (5,1) yellowDoor -> (6,1) exit win
+        # Boss afterBattle hides (4,1) residual guard and spawns yellowKey (21) on BOTH (2,1) and (4,1).
+        grid = [
+            [2, 2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 0, 202, 203, 81, 81, 0],
+            [2, 2, 2, 2, 2, 2, 2, 2],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "phased_spawn_corridor",
+                grid=grid,
+                start=(1, 1),
+                exit_pos=(7, 1),
+                hero_hp=500,
+                hero_atk=60,
+                hero_def=30,
+            )
+            maps_obj = {
+                "2": {"cls": "terrains", "id": "whiteWall", "canBreak": False},
+                "21": {"cls": "items", "id": "yellowKey"},
+                "81": {
+                    "cls": "animates",
+                    "id": "yellowDoor",
+                    "trigger": "openDoor",
+                    "animate": 1,
+                    "doorInfo": {"time": 160, "openSound": "door.mp3", "closeSound": "door.mp3", "keys": {"yellowKey": 1}},
+                    "name": "黄门",
+                },
+                "202": {"cls": "enemys", "id": "bossGuard"},
+                "203": {"cls": "enemys", "id": "sideSentry"},
+            }
+            (proj / "maps.js").write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            enemys_obj = {
+                "bossGuard": {"name": "头目", "hp": 100, "atk": 40, "def": 10, "money": 10, "exp": 0, "special": 0},
+                "sideSentry": {"name": "残余守卫", "hp": 9000, "atk": 900, "def": 500, "money": 0, "exp": 0, "special": 0},
+            }
+            (proj / "enemys.js").write_text(
+                "var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 =\n" + json.dumps(enemys_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            f_path = proj / "floors" / "MT0.js"
+            raw_f = f_path.read_text(encoding="utf-8")
+            fdef = json.loads(raw_f.split("=", 1)[1].strip())
+            fdef["events"]["2,1"] = [
+                "\t[剧情]必经走廊触发点",
+                {"type": "show", "loc": [[3, 1]], "time": 0},
+                {"type": "hide", "time": 0},
+            ]
+            fdef["events"]["3,1"] = {"enable": False}
+            fdef["afterBattle"]["3,1"] = [
+                {"type": "hide", "loc": [[4, 1]], "time": 0},
+                {"type": "setBlock", "number": "21", "loc": [[2, 1]]},
+                {"type": "setBlock", "number": "21", "loc": [[4, 1]]},
+                {"type": "show", "loc": [[2, 1], [4, 1]], "time": 0},
+            ]
+            f_path.write_text("main.floors.MT0 =\n" + json.dumps(fdef, ensure_ascii=False), encoding="utf-8")
+
+            tower = load_h5mota(str(proj))
+            phased_keys = [e for e in tower.events if e.kind == "key" and e.at in ((1, 2, 1), (1, 4, 1))]
+            self.assertEqual(len(phased_keys), 2, "Both consumed-trigger and hidden-monster spawns must compile as key events")
+            sol, _ = solve_tower(tower, width=64, seconds=5.0)
+            self.assertIsNotNone(sol, "Corridor must remain traversable after collecting phased spawns")
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertGreaterEqual(min_hp, 1)
+            self.assertEqual(fin.at, (1, 7, 1))
+            self._verify_native_if_available(tower, recs, proj)
+
+    def test_50f_wave2_closedoor_seals_wall_strictly_real_ir(self):
+        """50F Finale: closeDoor / arena seal must strictly lock cell (r_bit == 0) and block back-traversal."""
+        from mota.static_solver import TowerAnalysis
+
+        # Top row: (1,1) start -> (2,1) sealable doorway -> (3,1) trigger -> (4,1) yellowKey -> trapped unless detour via bottom!
+        # Middle wall row isolates top from bottom except at (4,2); bottom row: (1,3) exit <- (2,3) yellowDoor <- (3,3) <- (4,3).
+        grid = [
+            [2, 2, 2, 2, 2, 2],
+            [2, 0, 0, 0, 21, 2],
+            [2, 2, 2, 2, 0, 2],
+            [2, 0, 81, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "closedoor_strict_seal",
+                grid=grid,
+                start=(1, 1),
+                exit_pos=(1, 3),
+                hero_hp=200,
+                hero_atk=20,
+                hero_def=10,
+            )
+            f_path = proj / "floors" / "MT0.js"
+            raw_f = f_path.read_text(encoding="utf-8")
+            fdef = json.loads(raw_f.split("=", 1)[1].strip())
+            fdef["events"]["3,1"] = [
+                {"type": "closeDoor", "id": "yellowDoor", "loc": [2, 1]},
+                {"type": "hide", "time": 0},
+            ]
+            f_path.write_text("main.floors.MT0 =\n" + json.dumps(fdef, ensure_ascii=False), encoding="utf-8")
+            maps_path = proj / "maps.js"
+            raw_m = maps_path.read_text(encoding="utf-8")
+            mdef = json.loads(raw_m.split("=", 1)[1].strip())
+            mdef["81"] = {
+                "cls": "animates",
+                "id": "yellowDoor",
+                "trigger": "openDoor",
+                "animate": 1,
+                "doorInfo": {"time": 160, "openSound": "door.mp3", "closeSound": "door.mp3", "keys": {"yellowKey": 1}},
+                "name": "黄门",
+            }
+            maps_path.write_text("var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(mdef, ensure_ascii=False), encoding="utf-8")
+
+            tower = load_h5mota(str(proj))
+            trig_idx = next(i for i, e in enumerate(tower.events) if e.at == (1, 3, 1))
+            # Before trigger fires, (1, 2, 1) is open; once trigger fires, (1, 2, 1) is permanently locked (r_bit == 0).
+            self.assertFalse(tower._is_temp_locked((1, 2, 1), 0))
+            self.assertTrue(tower._is_temp_locked((1, 2, 1), 1 << trig_idx))
+            analysis = TowerAnalysis(tower)
+            g_seal = 1 << analysis._parts[(1, 2, 1)]
+            vis_after, _, blk_after = analysis.init_reach(1 << trig_idx, (1, 3, 1))
+            self.assertTrue(bool(blk_after & g_seal), "closeDoor cell must be marked blocked in init_reach")
+            self.assertFalse(bool(vis_after & g_seal), "closeDoor cell must not be reachable after trigger")
+
+            # Without the yellowKey at (4,1), bottom yellowDoor (2,2) cannot open; solver must use key detour, never back through (2,1).
+            sol, _ = solve_tower(tower, width=64, seconds=5.0)
+            self.assertIsNotNone(sol)
+            recs = tower.unpack_route(sol)
+            fin, _, _ = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(fin.at, (1, 1, 3))
+            self.assertTrue(any(r["类别"] == "door" and r["事件位置"] == (1, 2, 3) for r in recs))
+            self._verify_native_if_available(tower, recs, proj)
+
+    def test_50f_wave2_topological_escape_checker_rejects_oneway_deadend_chamber_real_ir(self):
+        """50F Finale: _make_topological_escape_checker deducts single-use break tools and rejects disconnected one-way pockets."""
+        from dataclasses import replace as dc_replace
+        from mota.h5_spatial_tools import BreakSpec
+        from mota.ir import EventIR, IRState, StaticTowerIR
+        from mota.staged_relay import _make_topological_escape_checker
+        from mota.static_solver import Node, TowerAnalysis
+
+        # Main trunk (y=1): (1,1,1) start -> (1,5,1) staircase target.
+        # One-way drop (y=2): (1,1,1) -> (1,1,2) (return move ((1,1,2), (1,1,1)) blocked!),
+        # down to pocket (y=3): (1,1,3) -> TWO consecutive canBreak walls at (1,2,3) and (1,3,3)
+        # -> (1,4,3) -> (1,4,2) -> (1,4,1) main trunk.
+        cells = {
+            (1, 1, 1), (1, 2, 1), (1, 3, 1), (1, 4, 1), (1, 5, 1),
+            (1, 1, 2), (1, 4, 2),
+            (1, 1, 3), (1, 2, 3), (1, 3, 3), (1, 4, 3),
+        }
+        events = [
+            EventIR(id=0, at=(1, 2, 3), kind="breakable", value="canBreak", name="暗墙1"),
+            EventIR(id=1, at=(1, 3, 3), kind="breakable", value="canBreak", name="暗墙2"),
+            EventIR(id=2, at=(1, 5, 1), kind="goal", value=None, name="楼梯口"),
+        ]
+        init = IRState(
+            at=(1, 1, 1),
+            hp=200,
+            attack=20,
+            defense=10,
+            ward=0,
+            xp=0,
+            rank=0,
+            keys=(0, 0, 0, 0),
+            done=0,
+            tools=(1,),
+        )
+        pickaxe_spec = BreakSpec(
+            item_id="pickaxe",
+            name="破墙镐",
+            scope="ADJ_4",
+            target_filter="canBreak",
+            reusable=False,
+        )
+        tower = StaticTowerIR(
+            name="wave2_oneway_escape_real_ir",
+            cells=cells,
+            portals={},
+            events=events,
+            initial=init,
+            boss_at=(1, 5, 1),
+            exit_at=(1, 5, 1),
+            objective="reach_goal",
+            blocked_moves=frozenset({((1, 1, 2), (1, 1, 1))}),
+            spatial_tool_defs=(pickaxe_spec,),
+        )
+        analysis = TowerAnalysis(tower)
+        target_comp = 1 << tower.parts[(1, 4, 1)]
+        checker = _make_topological_escape_checker(
+            tower,
+            analysis,
+            target_comp,
+            safe_seeds=(Node(init),),
+        )
+        self.assertIsNotNone(checker)
+        # Main trunk state can reach target_comp directly.
+        self.assertTrue(checker(init))
+        # Stepping into one-way pocket (1,1,2) with only 1 single-use pickaxe cannot breach 2 walls -> REJECTED!
+        trapped_1_pick = dc_replace(init, at=(1, 1, 2), tools=(1,))
+        self.assertFalse(checker(trapped_1_pick), "1 single-use pickaxe must not breach 2 walls out of one-way pocket")
+        # With 2 single-use pickaxes, both walls can be breached across 2 waves to reconnect to (1,4,1) -> ACCEPTED!
+        escape_2_picks = dc_replace(init, at=(1, 1, 2), tools=(2,))
+        self.assertTrue(checker(escape_2_picks), "2 single-use pickaxes must allow escaping 2-wall one-way pocket")
+
+    def test_50f_waveA_fgmap_repulse_alignment_and_fail_closed_poisons_real_ir(self):
+        """Wave A: fgmap repulse script promotes adjacent zone enemy to snipe_enemies and Fails-Closed on poisons."""
+        repulse_script = (
+            "function isValidPosition(x, y) { return x >= 0 && x <= 6 && y >= 0 && y <= 2; } "
+            "for (var direction in core.utils.scan) { "
+            "var delta = core.utils.scan[direction]; "
+            "var nx = x + delta.x, ny = y + delta.y; "
+            "if (!isValidPosition(nx, ny)) continue; "
+            "var nnx = x + 2 * delta.x, nny = y + 2 * delta.y; "
+            "if (core.getBlockId(nx, ny) === 'redWizard') { "
+            "core.removeBlock(x, y); "
+            "let id = core.getBlockId(nnx, nny, null, true); "
+            "if (!isValidPosition(nnx, nny)) continue; "
+            "if (id === 'fire' || id === null) { "
+            "core.removeBlock(nx, ny); "
+            "core.setBlock('redWizard', nnx, nny); "
+            "if (id === 'fire') { "
+            "if (isValidPosition(nnx + delta.x, nny + delta.y) && "
+            "core.getBlock(nnx + delta.x, nny + delta.y, null, true) === null) "
+            "core.setBlock('fire', nnx + delta.x, nny + delta.y); "
+            "core.setBlock('fire', nx, ny); "
+            "} } } }"
+        )
+        # Positive synthetic H5 project: (1,1) start -> (2,1) fg=103 -> (3,1) redWizard (zone=50) -> (4,1) empty -> (5,1) exit
+        grid = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 0, 202, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        fgmap = [
+            [0, 0, 0, 0, 0, 0, 0],
+            [0, 0, 103, 0, 103, 0, 0],
+            [0, 0, 0, 0, 0, 0, 0],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "fgmap_repulse_pos",
+                grid=grid,
+                start=(1, 1),
+                exit_pos=(5, 1),
+                hero_hp=500,
+                hero_atk=60,
+                hero_def=30,
+            )
+            maps_obj = {
+                "2": {"cls": "terrains", "id": "whiteWall", "canBreak": False},
+                "103": {"cls": "terrains", "id": "fire", "noPass": False, "script": repulse_script},
+                "202": {"cls": "enemys", "id": "redWizard"},
+            }
+            (proj / "maps.js").write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            enemys_obj = {
+                "redWizard": {
+                    "name": "高级巫师",
+                    "hp": 100,
+                    "atk": 40,
+                    "def": 10,
+                    "money": 20,
+                    "exp": 0,
+                    "special": 15,
+                    "zone": 50,
+                    "range": 1,
+                },
+            }
+            (proj / "enemys.js").write_text(
+                "var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 =\n" + json.dumps(enemys_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            f_path = proj / "floors" / "MT0.js"
+            fdef = json.loads(f_path.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            fdef["fgmap"] = fgmap
+            f_path.write_text("main.floors.MT0 =\n" + json.dumps(fdef, ensure_ascii=False), encoding="utf-8")
+
+            tower = load_h5mota(str(proj))
+            self.assertTrue(tower.uses_snipe_state, "fgmap repulse must activate snipe_state")
+            self.assertEqual(len(tower.snipe_indices), 1)
+            self.assertEqual(tower.init_snipe_pos, ((1, 3, 1),))
+            self.assertEqual(
+                tower.zone_source_mask & tower.snipe_mask,
+                0,
+                "Promoted fgmap repulse enemy must be stripped from zone_enemies to avoid double damage",
+            )
+            sol, _ = solve_tower(tower, width=64, seconds=5.0)
+            self.assertIsNotNone(sol, "Synthetic fgmap repulse corridor must solve cleanly")
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertGreaterEqual(min_hp, 1)
+            self.assertEqual(fin.at, (1, 5, 1))
+
+            # Poison 1 & 2: injected side-effect in fgmap repulse script MUST Fail-Closed
+            for label, poison_js in (
+                ("fgmap_repulse_hp_poison", "core.status.hero.hp += 999; " + repulse_script),
+                ("fgmap_repulse_additem_poison", repulse_script + " core.addItem('yellowKey', 1);"),
+            ):
+                with self.subTest(poison=label):
+                    pdir = Path(td) / label
+                    shutil.copytree(proj, pdir)
+                    bad_maps = dict(maps_obj)
+                    bad_maps["103"] = dict(maps_obj["103"], script=poison_js)
+                    (pdir / "maps.js").write_text(
+                        "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(bad_maps, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(UnsupportedTowerError, msg=f"{label} must Fail-Closed"):
+                        load_h5mota(str(pdir))
+
+            # Poison 3: orphan walkable fgmap repulse cell without adjacent matching enemy MUST Fail-Closed
+            with self.subTest(poison="fgmap_repulse_orphan_cell"):
+                pdir = Path(td) / "orphan_fg"
+                shutil.copytree(proj, pdir)
+                fp = pdir / "floors" / "MT0.js"
+                fd = json.loads(fp.read_text(encoding="utf-8").split("=", 1)[1].strip())
+                fd["fgmap"][1][1] = 103  # (1,1) is not adjacent to redWizard at (3,1)
+                fp.write_text("main.floors.MT0 =\n" + json.dumps(fd, ensure_ascii=False), encoding="utf-8")
+                with self.assertRaises(UnsupportedTowerError, msg="Orphan walkable fgmap repulse cell must Fail-Closed"):
+                    load_h5mota(str(pdir))
+
+        # Verify real h5mota_51 MT47 repulse wizards are promoted cleanly with zero zone overlap
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if src51.is_dir():
+            t51 = load_h5mota(src51)
+            self.assertTrue(t51.uses_snipe_state)
+            self.assertEqual(set(t51.init_snipe_pos), {(48, 8, 2), (48, 1, 9)})
+            self.assertEqual(t51.zone_source_mask & t51.snipe_mask, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

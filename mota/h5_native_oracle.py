@@ -814,6 +814,29 @@ function loadEngine(payload) {
         if (typeof callback === "function") callback();
     };
 
+    // Instant door-closing completion (skip visual setInterval frames)
+    const fastCloseDoor = function (x, y, id, callback) {
+        id = id || "";
+        if (
+            ((!coreInst.material.icons.animates || coreInst.material.icons.animates[id] == null) &&
+                (!coreInst.material.icons.npc48 || coreInst.material.icons.npc48[id] == null)) ||
+            coreInst.getBlock(x, y) != null
+        ) {
+            if (typeof callback === "function") callback();
+            return;
+        }
+        const block = coreInst.getBlockById(id);
+        const doorInfo = ((block && block.event) || {}).doorInfo;
+        if (!doorInfo) {
+            if (typeof callback === "function") callback();
+            return;
+        }
+        coreInst.setBlock(id, x, y);
+        coreInst.showBlock(x, y);
+        if (typeof callback === "function") callback();
+    };
+    patchBoth("events", "closeDoor", fastCloseDoor);
+
     // Instant jumpHero completion (skip visual setInterval frames)
     coreInst.events._jumpHero_doJump = function (jumpInfo, callback) {
         coreInst.setHeroLoc("x", jumpInfo.ex);
@@ -821,6 +844,44 @@ function loadEngine(payload) {
         if (typeof coreInst.updateFollowers === "function") coreInst.updateFollowers();
         if (typeof callback === "function") callback();
     };
+
+    // Instant eventMoveHero completion (skip visual setInterval frames, e.g. MT33/MT38 one-way trapdoors)
+    if (coreInst.events && typeof coreInst.events._eventMoveHero_moving === "function") {
+        const fastEventMoveHero = function (steps, time, callback) {
+            const moveSteps = (steps || [])
+                .map((t) =>
+                    typeof t === "string"
+                        ? [t.split(":")[0], parseInt(t.split(":")[1] || "1", 10)]
+                        : [t[0], Number(t[1] || 1)]
+                )
+                .filter((t) =>
+                    [
+                        "up",
+                        "down",
+                        "left",
+                        "right",
+                        "forward",
+                        "backward",
+                        "leftup",
+                        "leftdown",
+                        "rightup",
+                        "rightdown",
+                    ].includes(t[0])
+                );
+            coreInst.status.heroMoving = -1;
+            let step = 0;
+            let guard = 0;
+            while (moveSteps.length > 0 && guard < 100000) {
+                guard++;
+                if (coreInst.events._eventMoveHero_moving(++step, moveSteps)) {
+                    step = 0;
+                }
+            }
+            coreInst.status.heroMoving = 0;
+            if (typeof callback === "function") callback();
+        };
+        patchBoth("events", "eventMoveHero", fastEventMoveHero);
+    }
 
     // Instant moveBlock / generateAndMoveBlock completion (skip visual setInterval frames)
     if (coreInst.maps && typeof coreInst.maps._moveBlock_doMove === "function") {
@@ -1683,15 +1744,48 @@ function mainRun() {
                 stateTracker.pendingChoices.push(eventChoicesMap[evPosKey]);
             }
             if (step.contactDir && step.contactDir !== "self") {
+                const preBlk = step.eventPos
+                    ? core.getBlock(step.eventPos.x, step.eventPos.y, step.eventPos.floorId)
+                    : null;
+                const preObj = preBlk && (preBlk.block || preBlk);
+                const preCls = String((preObj && preObj.event && preObj.event.cls) || "");
+                const wasDisguisedNonEnemy = Boolean(
+                    kind === "monster" && preObj && !preObj.disable && !preCls.startsWith("enemy")
+                );
                 core.moveHero(step.contactDir, () => {});
                 settleEngine();
-                if (evPosKey && fakeWallItemSet.has(evPosKey) && step.eventPos) {
+                if (wasDisguisedNonEnemy && step.eventPos) {
+                    const postBlk = core.getBlock(step.eventPos.x, step.eventPos.y, step.eventPos.floorId);
+                    const postObj = postBlk && (postBlk.block || postBlk);
+                    const postCls = String((postObj && postObj.event && postObj.event.cls) || "");
+                    if (
+                        postObj &&
+                        !postObj.disable &&
+                        (postCls.startsWith("enemy") || (postObj.event && postObj.event.trigger === "battle"))
+                    ) {
+                        core.moveHero(step.contactDir, () => {});
+                        settleEngine();
+                    }
+                } else if (evPosKey && fakeWallItemSet.has(evPosKey) && step.eventPos) {
                     const blk2 = core.getBlock(step.eventPos.x, step.eventPos.y, step.eventPos.floorId);
                     const bobj2 = blk2 && (blk2.block || blk2);
                     if (bobj2 && !bobj2.disable) {
                         core.moveHero(step.contactDir, () => {});
                         settleEngine();
                     }
+                } else if (
+                    step.eventPos &&
+                    step.expected &&
+                    step.expected.at &&
+                    core.status.floorId === step.expected.at.floorId &&
+                    core.status.hero.loc.x === step.eventPos.x &&
+                    core.status.hero.loc.y === step.eventPos.y &&
+                    stepDirBetween(step.eventPos.x, step.eventPos.y, step.expected.at.x, step.expected.at.y) ===
+                        step.contactDir &&
+                    isSafeZeroCostWalkTile(core, core.status.floorId, step.expected.at.x, step.expected.at.y, false)
+                ) {
+                    core.moveHero(step.contactDir, () => {});
+                    settleEngine();
                 }
             }
         }
