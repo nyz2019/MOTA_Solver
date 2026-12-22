@@ -1126,6 +1126,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
         stat_sets = {}
         ui_flags = set()
         ui_flag_patterns = set()
+        flag_sets = {}
         cf_dest = None
         hides_self = False
         ok = True
@@ -1175,6 +1176,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                     vs = str(a.get("value", "")).strip().lower()
                     if vs in ("0", "1", "true", "false", "null"):
                         ui_flags.add(nm[5:])
+                        flag_sets[nm[5:]] = vs
                         continue
                 ok = False
                 break
@@ -1196,6 +1198,7 @@ def compile_script_event(raw_actions, at, floor_num, floor_id_to_num, maps_data,
                 "hide_cells": [(at[0], p[0], p[1]) for p in sorted(hidden_temp)],
                 "ui_flags": ui_flags,
                 "ui_flag_patterns": ui_flag_patterns,
+                "flag_sets": flag_sets,
             }
 
     # Pattern 5: Pure dialogue + optional self move + self hide (no gameplay mutations; requires actual dialogue/text)

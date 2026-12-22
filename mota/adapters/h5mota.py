@@ -1290,7 +1290,38 @@ def _enemy(
     return base
 
 
-def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False, ui_flags_out=None):
+def _detect_checkblock_magic_immune_flag(func_src):
+    """Detect a single custom !core.hasFlag(F) guard shared by zone(15), snipe-damage(18), and pincer(16) in updateCheckBlock."""
+    if not isinstance(func_src, str) or "updateCheckBlock" not in func_src:
+        return None
+    m_cb = re.search(
+        r'["\']?updateCheckBlock["\']?\s*:\s*function\b[\s\S]*?(?=\n\s*["\']?[A-Za-z_]\w*["\']?\s*:\s*function\b|\Z)',
+        func_src,
+    )
+    if not m_cb:
+        return None
+    cb_src = m_cb.group(0)
+    std_flags = {"no_zone", "no_repulse", "no_snipe", "no_betweenAttack", "no_laser", "no_ambush"}
+
+    def _custom_flags(pat):
+        m = re.search(pat, cb_src)
+        if not m:
+            return set()
+        return {
+            f for f in re.findall(r"!\s*core\.hasFlag\s*\(\s*['\"]([\w$\u4e00-\u9fff]+)['\"]\s*\)", m.group(0))
+            if f not in std_flags
+        }
+
+    f15 = _custom_flags(r"hasSpecial\s*\([^)]*,\s*15\s*\)[^\n{]*\{")
+    f16 = _custom_flags(r"hasSpecial\s*\([^)]*,\s*16\s*\)[^\n{]*\{")
+    f18 = _custom_flags(r"hasSpecial\s*\([^)]*,\s*18\s*\)[\s\S]{0,600}?damage\[currloc\]")
+    common = f15 & f16 & f18
+    if len(common) == 1:
+        return next(iter(common))
+    return None
+
+
+def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False, ui_flags_out=None, set_flags_out=None):
     effect = item.get("itemEffect")
     if effect is None:
         stat = _ITEMS.get(item_id)
@@ -1347,12 +1378,16 @@ def _item_effects(item_id, item, ratio, values, where, *, enable_level_up=False,
                 saw_lv = True
                 continue
             m_flag = re.fullmatch(
-                r"core\.setFlag\s*\(\s*(['\"])([\w$\u4e00-\u9fff]+)\1\s*,\s*(?:(['\"]).*?\3|-?\d+|true|false|null)\s*\)",
+                r"core\.setFlag\s*\(\s*(['\"])([\w$\u4e00-\u9fff]+)\1\s*,\s*((['\"]).*?\4|-?\d+|true|false|null)\s*\)",
                 part,
             )
             if m_flag:
+                fname = m_flag.group(2)
+                fval = m_flag.group(3).strip().lower()
+                if set_flags_out is not None:
+                    set_flags_out[fname] = fval
                 if ui_flags_out is not None:
-                    ui_flags_out.add(m_flag.group(2))
+                    ui_flags_out.add(fname)
                 continue
             _reject("unsupported_item", where, "custom itemEffect")
         if effects:
@@ -1510,8 +1545,15 @@ class _Project:
         self.is_legacy_v26 = False
         self.uses_steel_key = False
         self.has_fly = False
+        self.has_initial_fly = False
+        self.fly_positions = []
+        self.fly_item_name = None
+        self.fly_edges = []
         self.level_choices = []
         self.functions_sha256 = None
+        self.magic_immune_flag = None
+        self.magic_immune_set_cells = set()
+        self.magic_immune_clear_cells = set()
         self.special22_field = "damage"
         self.equip_names = ()
         self.start_choices = []
@@ -1567,6 +1609,7 @@ class _Project:
             except (OSError, UnicodeError) as exc:
                 _reject("parse_error", "functions.js", str(exc))
             self.functions_sha256 = functions_digest(func_src)
+            self.magic_immune_flag = _detect_checkblock_magic_immune_flag(func_src)
             s22_match = re.search(
                 r"hasSpecial\s*\([^)]*\b22\b[^)]*\)[^{]*\{([^}]*)\}",
                 func_src,
@@ -1733,6 +1776,8 @@ class _Project:
             or (self.max_floor_num is None and not self._check_fly_portal_symmetry())
         ):
             _reject("unsupported_item", "fly", "fly tool is not reachability-equivalent to symmetric stairs")
+        if self.has_fly and not self.flags.get("flyRecordPosition"):
+            self._finalize_fly_return_edges()
         self.report["has_ending"] = bool(self.goals)
         if len(self.goals) > 1:
             _reject("unsupported_ending", "floors", "multiple win coordinates")
@@ -2074,6 +2119,7 @@ class _Project:
         if inventory.get("fly", 0) > 0:
             self._validate_fly_item("data.js hero.items")
             self.has_fly = True
+            self.has_initial_fly = True
         if inventory.get("cross", 0) > 0:
             self._validate_cross_item("data.js hero.items")
             self.has_initial_cross = True
@@ -3128,6 +3174,13 @@ class _Project:
                             self.remote_hide_targets.setdefault(hpos, []).append((at,))
                         self.ui_flags_set.update(scr["ui_flags"])
                         self.ui_flag_patterns.update(scr["ui_flag_patterns"])
+                        if self.magic_immune_flag and self.magic_immune_flag in scr.get("flag_sets", {}):
+                            mval = scr["flag_sets"][self.magic_immune_flag]
+                            if mval in ("false", "0", "null"):
+                                self.magic_immune_clear_cells.add(at)
+                            elif mval in ("true", "1"):
+                                self.magic_immune_set_cells.add(at)
+                            self.ui_flags_set.discard(self.magic_immune_flag)
                         is_door = False
                         npc_handled = True
                     elif sk == "open_door_talk":
@@ -4434,6 +4487,393 @@ class _Project:
                 return False
         return True
 
+    def _finalize_fly_return_edges(self):
+        """Synthesize authentic core.flyTo return edges when fly tool is available.
+
+        For each floor ``f`` with ``canFlyFrom=True``, finds its nearest strictly
+        dominating predecessor ``prev_f`` (guaranteed already visited in engine
+        ``__visited__``) with ``canFlyTo=True``. Any legal departure cell on ``f``
+        that cannot statically walk unobstructed to a portal returning to ``prev_f``
+        gets a ``fly``-gated edge ``dep -> landing(prev_f)``, keeping graph size O(F).
+        """
+        from collections import deque
+
+        req_pos = None
+        if not self.has_initial_fly:
+            if not self.fly_positions:
+                return
+            req_pos = self.fly_positions[0]
+
+        start_f = self.initial.at[0]
+        adj = {}
+        for src, dst in self.portals.items():
+            if src[0] != dst[0]:
+                adj.setdefault(src[0], set()).add(dst[0])
+        for src, dst in self.event_dests.items():
+            if src[0] != dst[0]:
+                adj.setdefault(src[0], set()).add(dst[0])
+        floor_nums = sorted(self.floor_id_by_num)
+        for st_def in self.spatial_tool_defs:
+            st_kind = getattr(st_def, "kind", "")
+            if st_kind == "up_fly":
+                for fn in floor_nums:
+                    if (fn + 1) in self.floor_id_by_num:
+                        adj.setdefault(fn, set()).add(fn + 1)
+            elif st_kind == "down_fly":
+                for fn in floor_nums:
+                    if (fn - 1) in self.floor_id_by_num:
+                        adj.setdefault(fn, set()).add(fn - 1)
+
+        reach = {start_f}
+        q = deque([start_f])
+        while q:
+            u = q.popleft()
+            for v in adj.get(u, ()):
+                if v not in reach:
+                    reach.add(v)
+                    q.append(v)
+
+        preds = {f: set() for f in reach}
+        for u in reach:
+            for v in adj.get(u, ()):
+                if v in reach:
+                    preds[v].add(u)
+
+        dom = {f: ({start_f} if f == start_f else set(reach)) for f in reach}
+        changed = True
+        while changed:
+            changed = False
+            for f in reach:
+                if f == start_f:
+                    continue
+                if preds[f]:
+                    inter = set.intersection(*(dom[p] for p in preds[f]))
+                else:
+                    inter = set()
+                nd = inter | {f}
+                if nd != dom[f]:
+                    dom[f] = nd
+                    changed = True
+
+        fly_near_stair = bool(self.flags.get("flyNearStair"))
+        sp_base = len(self.tool_defs)
+        bypass_slots = {
+            sp_base + idx
+            for idx, st_def in enumerate(self.spatial_tool_defs)
+            if hasattr(st_def, "mode") or hasattr(st_def, "distance")
+        }
+        min_bypass_floor = None
+        if bypass_slots:
+            init_tools = getattr(self.initial, "tools", ()) or ()
+            if any(sl < len(init_tools) and int(init_tools[sl]) > 0 for sl in bypass_slots):
+                min_bypass_floor = start_f
+            else:
+                for pos_ev, ev_obj in self.events.items():
+                    if (
+                        ev_obj.kind == "tool"
+                        and isinstance(ev_obj.value, tuple)
+                        and len(ev_obj.value) >= 1
+                        and int(ev_obj.value[0]) in bypass_slots
+                    ):
+                        if min_bypass_floor is None or pos_ev[0] < min_bypass_floor:
+                            min_bypass_floor = pos_ev[0]
+                    elif ev_obj.kind == "trade" and pos_ev in self.trade_tool_deltas:
+                        if any(int(sl) in bypass_slots and int(dq) > 0 for sl, dq in self.trade_tool_deltas[pos_ev]):
+                            if min_bypass_floor is None or pos_ev[0] < min_bypass_floor:
+                                min_bypass_floor = pos_ev[0]
+        edges = []
+        seen_edges = set()
+        for dst_floor in sorted(reach):
+            dst_from, _ = self.can_fly_floor.get(dst_floor, (True, True))
+            if not dst_from:
+                continue
+            dom_cands = [
+                p for p in dom[dst_floor]
+                if p != dst_floor and self.can_fly_floor.get(p, (True, True))[1]
+            ]
+            if not dom_cands:
+                continue
+            src_floor = max(dom_cands, key=lambda p: (len(dom[p]), -abs(dst_floor - p)))
+            src_fid = self.floor_id_by_num.get(src_floor)
+            dst_fid = self.floor_id_by_num.get(dst_floor)
+            if not src_fid or not dst_fid:
+                continue
+            src_fl = self.floors.get(src_fid) or {}
+            dst_fl = self.floors.get(dst_fid) or {}
+            stair_key = "downFloor" if dst_floor <= src_floor else "upFloor"
+            raw_loc = src_fl.get(stair_key)
+            if not (isinstance(raw_loc, (list, tuple)) and len(raw_loc) == 2):
+                continue
+            landing = (src_floor, int(raw_loc[0]), int(raw_loc[1]))
+            if landing not in self.cells or landing in self.portals or landing in self.events:
+                continue
+
+            temp_lock_cells = {pos for pos, _, _ in self.temp_cell_locks}
+            use_strict_free = (min_bypass_floor is not None and dst_floor >= min_bypass_floor)
+            free_cells = {
+                c for c in self.cells
+                if c[0] == dst_floor
+                and c not in self.portals
+                and c not in self.events
+                and c not in self.cell_prereqs
+                and c not in temp_lock_cells
+                and c != self.gate_at
+            }
+            ret_walk_cells = (
+                free_cells
+                if use_strict_free
+                else {
+                    c for c in self.cells
+                    if c[0] == dst_floor
+                    and c not in self.portals
+                    and not (c in self.events and self.events[c].kind == "breakable")
+                }
+            )
+            valid_dep_cells = {
+                c for c in self.cells
+                if c[0] == dst_floor and c not in self.portals and c not in self.events
+            }
+            ret_portals = {
+                s for s, d in self.portals.items()
+                if s[0] == dst_floor and d[0] == src_floor
+            }
+            can_walk_ret = set()
+            if ret_portals:
+                bq = deque()
+                for rp in ret_portals:
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        nb = (dst_floor, rp[1] + dx, rp[2] + dy)
+                        if (
+                            nb in ret_walk_cells
+                            and nb not in can_walk_ret
+                            and (nb, rp) not in self.blocked_moves
+                        ):
+                            can_walk_ret.add(nb)
+                            bq.append(nb)
+                while bq:
+                    cur = bq.popleft()
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        nb = (dst_floor, cur[1] + dx, cur[2] + dy)
+                        if (
+                            nb in ret_walk_cells
+                            and nb not in can_walk_ret
+                            and (nb, cur) not in self.blocked_moves
+                        ):
+                            can_walk_ret.add(nb)
+                            bq.append(nb)
+
+            dep_cells = []
+            if fly_near_stair:
+                stair_cells = []
+                for y, row in enumerate(dst_fl.get("map") or ()):
+                    for x, v in enumerate(row):
+                        t = self.tiles.get(str(v))
+                        if isinstance(t, dict) and t.get("id") in ("upFloor", "downFloor"):
+                            stair_cells.append((dst_floor, x, y))
+                # Also include deferred/spawned upFloor/downFloor portals adjacent to floor stair landings
+                stair_landings = set()
+                for sk in ("upFloor", "downFloor"):
+                    sl = dst_fl.get(sk)
+                    if isinstance(sl, (list, tuple)) and len(sl) == 2:
+                        stair_landings.add((dst_floor, int(sl[0]), int(sl[1])))
+                for ps, pd in self.portals.items():
+                    if ps[0] != dst_floor or pd[0] == dst_floor or ps in stair_cells:
+                        continue
+                    if any(
+                        (dst_floor, ps[1] + dx, ps[2] + dy) in stair_landings
+                        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0))
+                    ):
+                        stair_cells.append(ps)
+                for sc in stair_cells:
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        cand = (dst_floor, sc[1] + dx, sc[2] + dy)
+                        if (
+                            cand in valid_dep_cells
+                            and cand not in can_walk_ret
+                            and cand not in dep_cells
+                        ):
+                            dep_cells.append(cand)
+            else:
+                rem = sorted(free_cells - can_walk_ret)
+                seen_comp = set()
+                for start_c in rem:
+                    if start_c in seen_comp:
+                        continue
+                    dep_cells.append(start_c)
+                    cq = deque([start_c])
+                    seen_comp.add(start_c)
+                    while cq:
+                        cur = cq.popleft()
+                        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                            nb = (dst_floor, cur[1] + dx, cur[2] + dy)
+                            if nb in free_cells and nb not in seen_comp and (cur, nb) not in self.blocked_moves:
+                                seen_comp.add(nb)
+                                cq.append(nb)
+            for dep in dep_cells:
+                ekey = (dep, landing, req_pos)
+                if ekey not in seen_edges:
+                    seen_edges.add(ekey)
+                    edges.append(ekey)
+
+        # Upward visited-gated fly_edges: for floors reachable across barriers/gaps
+        # where walking upward unobstructed from the nearest canFlyFrom dominating
+        # predecessor is impossible, synthesize fly_edges gated by
+        # has_fly AND (done & floor_visited_witness_mask[hi_floor]) != 0.
+        # Any completed event on any floor dominated by hi_floor mathematically
+        # guarantees __visited__[hi_floor] == True in authentic mota-js.
+        floor_ev_positions = {}
+        for pos_ev in self.events:
+            floor_ev_positions.setdefault(pos_ev[0], []).append(pos_ev)
+
+        def _floor_stair_cells(fl_num, fl_obj):
+            sc_list = []
+            for y, row in enumerate(fl_obj.get("map") or ()):
+                for x, v in enumerate(row):
+                    t = self.tiles.get(str(v))
+                    if isinstance(t, dict) and t.get("id") in ("upFloor", "downFloor"):
+                        sc_list.append((fl_num, x, y))
+            st_landings = set()
+            for sk in ("upFloor", "downFloor"):
+                sl = fl_obj.get(sk)
+                if isinstance(sl, (list, tuple)) and len(sl) == 2:
+                    st_landings.add((fl_num, int(sl[0]), int(sl[1])))
+            for ps, pd in self.portals.items():
+                if ps[0] != fl_num or pd[0] == fl_num or ps in sc_list:
+                    continue
+                if any(
+                    (fl_num, ps[1] + dx, ps[2] + dy) in st_landings
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0))
+                ):
+                    sc_list.append(ps)
+            return sc_list
+
+        temp_lock_cells_all = {pos for pos, _, _ in self.temp_cell_locks}
+        for hi_floor in sorted(reach):
+            _, hi_to = self.can_fly_floor.get(hi_floor, (True, True))
+            if not hi_to:
+                continue
+            hi_fid = self.floor_id_by_num.get(hi_floor)
+            if not hi_fid:
+                continue
+            hi_fl = self.floors.get(hi_fid) or {}
+            witness = []
+            for f_dom in sorted(reach):
+                if hi_floor in dom[f_dom]:
+                    witness.extend(floor_ev_positions.get(f_dom, ()))
+            if not witness:
+                continue
+            witness_t = tuple(witness)
+            dom_up_cands = [
+                p for p in dom[hi_floor]
+                if p < hi_floor
+                and self.can_fly_floor.get(p, (True, True))[0]
+                and self.can_fly_floor.get(p, (True, True))[1]
+            ]
+            if not dom_up_cands:
+                continue
+            lo_floor = max(dom_up_cands, key=lambda p: (len(dom[p]), -abs(hi_floor - p)))
+            lo_fid = self.floor_id_by_num.get(lo_floor)
+            if not lo_fid:
+                continue
+            lo_fl = self.floors.get(lo_fid) or {}
+            raw_up_loc = hi_fl.get("flyPoint")
+            if not (isinstance(raw_up_loc, (list, tuple)) and len(raw_up_loc) == 2):
+                raw_up_loc = hi_fl.get("downFloor")
+            if not (isinstance(raw_up_loc, (list, tuple)) and len(raw_up_loc) == 2):
+                continue
+            up_landing = (hi_floor, int(raw_up_loc[0]), int(raw_up_loc[1]))
+            if up_landing not in self.cells or up_landing in self.portals or up_landing in self.events:
+                continue
+
+            use_strict_up = (min_bypass_floor is not None and hi_floor >= min_bypass_floor)
+            lo_free_cells = {
+                c for c in self.cells
+                if c[0] == lo_floor
+                and c not in self.portals
+                and c not in self.events
+                and c not in self.cell_prereqs
+                and c not in temp_lock_cells_all
+                and c != self.gate_at
+            }
+            up_walk_cells = (
+                lo_free_cells
+                if use_strict_up
+                else {
+                    c for c in self.cells
+                    if c[0] == lo_floor
+                    and c not in self.portals
+                    and not (c in self.events and self.events[c].kind == "breakable")
+                }
+            )
+            lo_valid_dep = {
+                c for c in self.cells
+                if c[0] == lo_floor and c not in self.portals and c not in self.events
+            }
+            up_portals = {
+                s for s, d in self.portals.items()
+                if s[0] == lo_floor and d[0] == hi_floor
+            }
+            can_walk_up = set()
+            if up_portals:
+                uq = deque()
+                for up_p in up_portals:
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        nb = (lo_floor, up_p[1] + dx, up_p[2] + dy)
+                        if (
+                            nb in up_walk_cells
+                            and nb not in can_walk_up
+                            and (nb, up_p) not in self.blocked_moves
+                        ):
+                            can_walk_up.add(nb)
+                            uq.append(nb)
+                while uq:
+                    cur = uq.popleft()
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        nb = (lo_floor, cur[1] + dx, cur[2] + dy)
+                        if (
+                            nb in up_walk_cells
+                            and nb not in can_walk_up
+                            and (nb, cur) not in self.blocked_moves
+                        ):
+                            can_walk_up.add(nb)
+                            uq.append(nb)
+            up_dep_cells = []
+            if fly_near_stair:
+                for sc in _floor_stair_cells(lo_floor, lo_fl):
+                    for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                        cand = (lo_floor, sc[1] + dx, sc[2] + dy)
+                        if (
+                            cand in lo_valid_dep
+                            and cand not in can_walk_up
+                            and cand not in up_dep_cells
+                        ):
+                            up_dep_cells.append(cand)
+            else:
+                rem_u = sorted(lo_free_cells - can_walk_up)
+                seen_u = set()
+                for start_u in rem_u:
+                    if start_u in seen_u:
+                        continue
+                    up_dep_cells.append(start_u)
+                    cq = deque([start_u])
+                    seen_u.add(start_u)
+                    while cq:
+                        cur = cq.popleft()
+                        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+                            nb = (lo_floor, cur[1] + dx, cur[2] + dy)
+                            if nb in lo_free_cells and nb not in seen_u and (cur, nb) not in self.blocked_moves:
+                                seen_u.add(nb)
+                                cq.append(nb)
+            for dep in up_dep_cells:
+                ekey = (dep, up_landing, req_pos)
+                if ekey not in seen_edges:
+                    seen_edges.add(ekey)
+                    edges.append((dep, up_landing, req_pos, witness_t))
+        if edges and req_pos is not None and req_pos not in self.events:
+            self._add_event(req_pos, "item", "fly", self.fly_item_name or "楼层传送器")
+            self.step_into_items.add(req_pos)
+        self.fly_edges = edges
+
     def _try_item_action_override(self, at, tile_id, raw, where):
         actions = _actions(raw, where, self.common)
         if not actions:
@@ -5158,6 +5598,10 @@ class _Project:
             if tile_id == "fly":
                 self._validate_fly_item(where)
                 self.has_fly = True
+                if at not in self.fly_positions:
+                    self.fly_positions.append(at)
+                if not self.fly_item_name:
+                    self.fly_item_name = name
                 return
             if tile_id == "book":
                 self._validate_book_item(where)
@@ -5247,11 +5691,22 @@ class _Project:
             self.item_positions.setdefault(tile_id, []).append(at)
             self._add_event(at, "item", tile_id, name)
             return
+        item_flag_sets = {}
         effects = _item_effects(
             tile_id, item, ratio, self.values, f"{where} item {tile_id}",
             enable_level_up=bool(self.flags.get("enableLevelUp")),
             ui_flags_out=self.ui_flags_set,
+            set_flags_out=item_flag_sets,
         )
+        if self.magic_immune_flag and self.magic_immune_flag in item_flag_sets:
+            mval = item_flag_sets[self.magic_immune_flag]
+            if mval in ("true", "1"):
+                self.magic_immune_set_cells.add(at)
+            elif mval in ("false", "0", "null"):
+                self.magic_immune_clear_cells.add(at)
+            else:
+                _reject("unsupported_item", where, f"non-boolean magic immune flag {self.magic_immune_flag!r}")
+            self.ui_flags_set.discard(self.magic_immune_flag)
         if len(effects) == 1 and effects[0][0] == "hp_scale":
             self._add_event(at, "scale", (effects[0][1], 1, 1, 1, 1, 1, 1, 1), name)
         elif all(stat == "hp" for stat, _ in effects):
@@ -5689,6 +6144,10 @@ class _Project:
             conditional_enemy_mutations=self.conditional_enemy_mutations or None,
             event_forbid_prereqs=self.event_forbid_prereqs or None,
             trade_tool_deltas=self.trade_tool_deltas or None,
+            magic_immune_set_cells=self.magic_immune_set_cells or None,
+            magic_immune_clear_cells=self.magic_immune_clear_cells or None,
+            magic_immune_init=bool(self.magic_immune_flag and self.hero_flags.get(self.magic_immune_flag)),
+            fly_edges=self.fly_edges or None,
         )
 
 

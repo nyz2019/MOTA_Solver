@@ -1545,8 +1545,44 @@ function mainRun() {
         for (let mi = 0; mi < step.moves.length; mi++) {
             const mv = step.moves[mi];
             if (mv.dir === "fly") {
-                core.flyTo(mv.arrive.floorId);
+                if (!core.hasItem("fly") || (core.flags.flyNearStair && !core.nearStair())) {
+                    return {
+                        ok: false,
+                        stepsExecuted: step.stepIndex - 1,
+                        totalSteps: payload.steps.length,
+                        firstMismatch: {
+                            stepIndex: step.stepIndex,
+                            field: "fly",
+                            expected: mv.arrive,
+                            actual: {
+                                hasFly: !!core.hasItem("fly"),
+                                nearStair: !!(core.nearStair && core.nearStair()),
+                                floorId: core.status.floorId,
+                                x: core.status.hero.loc.x,
+                                y: core.status.hero.loc.y,
+                            },
+                        },
+                        finalState: snapshotHero(core, keyLen, toolIds, stateTracker),
+                        logs: logs.slice(-20),
+                    };
+                }
+                const flew = core.flyTo(mv.arrive.floorId);
                 settleEngine();
+                if (!flew) {
+                    return {
+                        ok: false,
+                        stepsExecuted: step.stepIndex - 1,
+                        totalSteps: payload.steps.length,
+                        firstMismatch: {
+                            stepIndex: step.stepIndex,
+                            field: "flyTo",
+                            expected: mv.arrive,
+                            actual: { floorId: core.status.floorId, x: core.status.hero.loc.x, y: core.status.hero.loc.y },
+                        },
+                        finalState: snapshotHero(core, keyLen, toolIds, stateTracker),
+                        logs: logs.slice(-20),
+                    };
+                }
             } else if (mv.dir === "up" || mv.dir === "down" || mv.dir === "left" || mv.dir === "right") {
                 const curFid = core.status.floorId;
                 const cx = core.status.hero.loc.x;

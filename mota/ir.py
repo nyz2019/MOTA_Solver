@@ -182,6 +182,10 @@ class StaticTowerIR:
         conditional_enemy_mutations=None,
         event_forbid_prereqs=None,
         trade_tool_deltas=None,
+        magic_immune_set_cells=None,
+        magic_immune_clear_cells=None,
+        magic_immune_init=False,
+        fly_edges=None,
     ):
         if objective not in ("full_clear", "reach_goal"):
             raise ValueError(f"Unsupported objective {objective!r}")
@@ -442,6 +446,42 @@ class StaticTowerIR:
             self.event_at.setdefault(e.at, i)
             events_at_lists.setdefault(e.at, []).append(i)
         self.events_at = {pos: tuple(idxs) for pos, idxs in events_at_lists.items()}
+        fly_edges_map = {}
+        fly_prereq_mask = 0
+        for f_item in (fly_edges or ()):
+            if len(f_item) == 3:
+                src_pos, dst_pos, req_pos = f_item
+                any_req = None
+            elif len(f_item) == 4:
+                src_pos, dst_pos, req_pos, any_req = f_item
+            else:
+                raise ValueError(f"Invalid fly_edges entry {f_item!r}")
+            if src_pos not in self.cells or dst_pos not in self.cells:
+                continue
+            req_bit = 0
+            if req_pos is not None:
+                if req_pos not in self.event_at:
+                    raise ValueError(f"Unknown fly edge prerequisite {req_pos!r}")
+                req_bit = 1 << self.event_at[req_pos]
+                fly_prereq_mask |= req_bit
+            any_mask = 0
+            if any_req is not None:
+                if isinstance(any_req, int):
+                    if any_req < 0:
+                        raise ValueError(f"Negative fly edge any_req mask {any_req!r}")
+                    any_mask = any_req
+                else:
+                    for a_ref in any_req:
+                        if isinstance(a_ref, int):
+                            if 0 <= a_ref < len(self.events):
+                                any_mask |= 1 << a_ref
+                        elif a_ref in self.event_at:
+                            any_mask |= 1 << self.event_at[a_ref]
+                if any_mask == 0:
+                    continue
+            fly_edges_map.setdefault(src_pos, []).append((dst_pos, req_bit, any_mask))
+        self.fly_edges = {k: tuple(v) for k, v in fly_edges_map.items()}
+        self.fly_prereq_mask = fly_prereq_mask
         self.event_prereqs = {}
         for target_ref, req_positions in (event_prereqs or {}).items():
             if isinstance(target_ref, int):
@@ -701,6 +741,18 @@ class StaticTowerIR:
         self.uses_cross_state = bool(self.atk_double_rules)
 
         self.pincer_source_mask = pincer_src_mask
+        self.magic_immune_mask = 0
+        for ref in (magic_immune_set_cells or ()):
+            idx = ref if isinstance(ref, int) else self.event_at.get(ref)
+            if idx is not None:
+                self.magic_immune_mask |= 1 << idx
+        self.magic_immune_clear_mask = 0
+        for ref in (magic_immune_clear_cells or ()):
+            idx = ref if isinstance(ref, int) else self.event_at.get(ref)
+            if idx is not None:
+                self.magic_immune_clear_mask |= 1 << idx
+        self.magic_immune_init = bool(magic_immune_init)
+        self.magic_immune_dep_mask = self.magic_immune_mask | self.magic_immune_clear_mask
         self.uses_pincer_state = bool(self.pincer_cells)
         self.uses_dynamic_walk = bool(
             self.uses_pincer_state or self.uses_snipe_state or self.uses_temp_cell_locks
@@ -791,6 +843,7 @@ class StaticTowerIR:
             | self.pincer_cells.keys()
             | snipe_floor_cells
             | blocked_endpoints
+            | self.fly_edges.keys()
             | ({self.gate_at} if self.gate_at is not None else set())
         )
         gated_portals = {p for p in self.portals if p in dynamic and p in self.cells}
@@ -826,6 +879,13 @@ class StaticTowerIR:
         for gp in sorted(gated_portals):
             relay_id[gp] = len(self.groups)
             self.groups.append([])
+        fly_relay_entries = []
+        for f_src, f_targets in sorted(self.fly_edges.items()):
+            for f_dst, f_req, f_any in f_targets:
+                if f_src in self.parts and f_dst in self.parts:
+                    rid = len(self.groups)
+                    self.groups.append([])
+                    fly_relay_entries.append((f_src, f_dst, f_req, f_any, rid))
 
         self.edges = []
         self.contacts = []
@@ -873,6 +933,16 @@ class StaticTowerIR:
                 self.blocked.append((rbit, self.cell_prereqs[gp]))
             if self.gate_at is not None and gp == self.gate_at:
                 self.blocked.append((rbit, self.sentries))
+        blocked_any = []
+        for f_src, f_dst, f_req, f_any, rid in fly_relay_entries:
+            self.edges[self.parts[f_src]] |= 1 << rid
+            self.edges[rid] = 1 << self.parts[f_dst]
+            if f_req:
+                self.blocked.append((1 << rid, f_req))
+            if f_any:
+                blocked_any.append((1 << rid, f_any))
+        self.blocked_any = tuple(blocked_any)
+        self.uses_any_blocked = bool(self.blocked_any)
 
         self.temp_lock_group_rules = tuple(
             (1 << self.parts[pos], tbit, rbit)
@@ -980,6 +1050,11 @@ class StaticTowerIR:
                 landing = self.portals[gp]
                 if landing in self.parts:
                     dw_edges[rid] = ((self.parts[landing], self.parts[landing], None),)
+            for f_src, f_dst, f_req, f_any, rid in fly_relay_entries:
+                sg = self.parts[f_src]
+                dg = self.parts[f_dst]
+                dw_edges[sg] = tuple(dw_edges[sg]) + ((rid, rid, None),)
+                dw_edges[rid] = ((dg, dg, None),)
             self.dynamic_walk_edges = tuple(dw_edges)
         if self.cell_hazards:
             zone_gmasks = {}
@@ -1023,6 +1098,11 @@ class StaticTowerIR:
                 landing = self.portals[gp]
                 if landing in self.parts:
                     h_edges[rid] = ((self.parts[landing], None),)
+            for f_src, f_dst, f_req, f_any, rid in fly_relay_entries:
+                sg = self.parts[f_src]
+                dg = self.parts[f_dst]
+                h_edges[sg] = tuple(h_edges[sg]) + ((rid, None),)
+                h_edges[rid] = ((dg, None),)
             self.hazard_edges = tuple(h_edges)
 
     def _is_temp_locked(self, pos, done):
@@ -1043,6 +1123,22 @@ class StaticTowerIR:
                 mask |= gbit
         return mask
 
+    def _any_blocked_group_mask(self, done):
+        if not self.blocked_any:
+            return 0
+        mask = 0
+        for gbit, any_mask in self.blocked_any:
+            if (done & any_mask) == 0:
+                mask |= gbit
+        return mask
+
+    def _has_magic_immune(self, done):
+        if self.magic_immune_mask and (done & self.magic_immune_mask):
+            return True
+        if self.magic_immune_init and not (done & self.magic_immune_clear_mask):
+            return True
+        return False
+
     def cell_damage(self, pos, done):
         """Return active checkBlock hazard damage when stepping onto pos under bitmask done."""
         haz = self.cell_hazards.get(pos)
@@ -1050,27 +1146,35 @@ class StaticTowerIR:
             return 0
         base_dmg, zones = haz
         dmg = base_dmg
-        for m_idx, z_dmg in zones:
-            if not (done & (1 << m_idx)):
-                dmg += z_dmg
+        if zones and not self._has_magic_immune(done):
+            for m_idx, z_dmg in zones:
+                if not (done & (1 << m_idx)):
+                    dmg += z_dmg
         return dmg
 
     def active_hazard_group_mask(self, done, snipe_pos=()):
         """Bitmask of packed groups currently triggering checkBlock effects under (done, snipe_pos)."""
         if not self.has_any_hazards:
             return 0
-        dep_done = done & (self.zone_source_mask | self.pincer_source_mask | self.snipe_mask)
+        dep_done = done & (
+            self.zone_source_mask
+            | self.pincer_source_mask
+            | self.snipe_mask
+            | self.magic_immune_dep_mask
+        )
         ckey = (dep_done, snipe_pos) if self.uses_snipe_state else dep_done
         cached = self._ahaz_cache.get(ckey)
         if cached is not None:
             return cached
         mask = self.base_hazard_group_mask
-        for m_bit, gmask in self.zone_hazard_group_masks:
-            if not (dep_done & m_bit):
-                mask |= gmask
-        for pair_mask, gbit in self.pincer_group_masks:
-            if not (dep_done & pair_mask):
-                mask |= gbit
+        immune = self._has_magic_immune(dep_done)
+        if not immune:
+            for m_bit, gmask in self.zone_hazard_group_masks:
+                if not (dep_done & m_bit):
+                    mask |= gmask
+            for pair_mask, gbit in self.pincer_group_masks:
+                if not (dep_done & pair_mask):
+                    mask |= gbit
         if self.uses_snipe_state and snipe_pos:
             for slot, s_pos in enumerate(snipe_pos):
                 if s_pos is None or (dep_done & (1 << self.snipe_indices[slot])):
@@ -1094,7 +1198,7 @@ class StaticTowerIR:
     def has_entry_check_block(self, pos, done, snipe_pos=()):
         if self.cell_damage(pos, done) > 0:
             return True
-        if self.pincer_cells and pos in self.pincer_cells:
+        if self.pincer_cells and pos in self.pincer_cells and not self._has_magic_immune(done):
             for i1, i2 in self.pincer_cells[pos]:
                 if not (done & ((1 << i1) | (1 << i2))):
                     return True
@@ -1111,6 +1215,7 @@ class StaticTowerIR:
 
     def _apply_check_block(self, pos, done, snipe_pos, cur_hp, *, state=None, done_for_retreat=None):
         """Apply mota-js checkBlock (lavaNet + zone + snipe + pincer + snipe retreat) at pos."""
+        immune = self._has_magic_immune(done)
         base_d = self.cell_damage(pos, done)
         triggered_snipes = None
         if self.uses_snipe_state and snipe_pos:
@@ -1121,14 +1226,15 @@ class StaticTowerIR:
                 dx, dy = px - s_pos[1], py - s_pos[2]
                 s_dmg, s_sq = self.snipe_specs[slot]
                 if (max(abs(dx), abs(dy)) == 1) if s_sq else (abs(dx) + abs(dy) == 1):
-                    base_d += s_dmg
+                    if not immune:
+                        base_d += s_dmg
                     if triggered_snipes is None:
                         triggered_snipes = []
                     triggered_snipes.append((slot, s_pos, dx, dy))
         hp_after = cur_hp - base_d
         if hp_after <= 0:
             return 0, snipe_pos
-        if self.pincer_cells and pos in self.pincer_cells and hp_after > 1:
+        if self.pincer_cells and pos in self.pincer_cells and hp_after > 1 and not immune:
             active_m = None
             for i1, i2 in self.pincer_cells[pos]:
                 if not (done & ((1 << i1) | (1 << i2))):
@@ -1184,7 +1290,7 @@ class StaticTowerIR:
 
     def state_contacts(self, state, *, need_moves=False, max_pops=60, max_pushes=2):
         """Max-surviving-HP walk search under dynamic pincer & snipe state."""
-        if not need_moves and getattr(self, "uses_s2_spatial", False) and not self.uses_temp_cell_locks and not self.event_forbid_prereqs:
+        if not need_moves and getattr(self, "uses_s2_spatial", False) and not self.uses_temp_cell_locks and not self.uses_any_blocked and not self.event_forbid_prereqs:
             return s2_fast_state_contacts(
                 self, state, max_pops=max_pops, max_pushes=max_pushes
             )
@@ -1268,6 +1374,20 @@ class StaticTowerIR:
                         best_cell[nkey] = nrk
                         parents[nkey] = (ckey, direction, target, landing)
                         heapq.heappush(pq, (nrk[0], nrk[1], nrk[2], landing, next_snipe))
+                if self.fly_edges and at in self.fly_edges:
+                    for landing, f_req, f_any in self.fly_edges[at]:
+                        if f_req and (done & f_req) != f_req:
+                            continue
+                        if f_any and (done & f_any) == 0:
+                            continue
+                        if landing not in self.cells:
+                            continue
+                        nkey = (landing, cur_snipe)
+                        nrk = (neg_hp, pushes, steps + 1)
+                        if nrk < best_cell.get(nkey, (1, 99, 10**9)):
+                            best_cell[nkey] = nrk
+                            parents[nkey] = (ckey, "fly", landing, landing)
+                            heapq.heappush(pq, (nrk[0], nrk[1], nrk[2], landing, cur_snipe))
             out = {}
             for idx, (ckey, orig, direction, wloss, arr_snipe, live_t) in best_contacts.items():
                 moves = []
@@ -1324,6 +1444,8 @@ class StaticTowerIR:
                             bb |= bit
                     if self.temp_lock_group_rules:
                         bb |= self._temp_locked_group_mask(done)
+                    if self.blocked_any:
+                        bb |= self._any_blocked_group_mask(done)
                     base_blk_box[0] = bb
                 blk = bb
                 if uses_sn and csnipe:
@@ -1461,6 +1583,8 @@ class StaticTowerIR:
                 blocked |= bit
         if self.temp_lock_group_rules:
             blocked |= self._temp_locked_group_mask(done)
+        if self.blocked_any:
+            blocked |= self._any_blocked_group_mask(done)
         visited = 0
         frontier = 1 << start_grp
         while frontier:
@@ -1485,6 +1609,8 @@ class StaticTowerIR:
                 blocked |= bit
         if self.temp_lock_group_rules:
             blocked |= self._temp_locked_group_mask(done)
+        if self.blocked_any:
+            blocked |= self._any_blocked_group_mask(done)
         if not self.cell_hazards:
             visited = 0
             frontier = 1 << start_grp
@@ -1750,6 +1876,19 @@ class StaticTowerIR:
                     best_dist[landing] = nrk
                     parents[landing] = at, direction, target
                     heapq.heappush(pq, (nrk[0], nrk[1], landing))
+            if self.fly_edges and at in self.fly_edges:
+                for landing, f_req, f_any in self.fly_edges[at]:
+                    if f_req and (done & f_req) != f_req:
+                        continue
+                    if f_any and (done & f_any) == 0:
+                        continue
+                    if landing not in self.cells:
+                        continue
+                    nrk = (cost, steps + 1)
+                    if nrk < best_dist.get(landing, (10**12, 10**12)):
+                        best_dist[landing] = nrk
+                        parents[landing] = at, "fly", landing
+                        heapq.heappush(pq, (nrk[0], nrk[1], landing))
         return contacts, parents, {c: rk[0] for c, rk in best_dist.items()}
 
     def _forbid_vanished_mask(self, done):
@@ -1795,6 +1934,15 @@ class StaticTowerIR:
                 if landing not in parents and landing in self.cells:
                     parents[landing] = at, direction, target
                     queue.append(landing)
+            if self.fly_edges and at in self.fly_edges:
+                for landing, f_req, f_any in self.fly_edges[at]:
+                    if f_req and (done & f_req) != f_req:
+                        continue
+                    if f_any and (done & f_any) == 0:
+                        continue
+                    if landing not in parents and landing in self.cells:
+                        parents[landing] = at, "fly", landing
+                        queue.append(landing)
         return contacts, parents
 
     def reach(self, done, start):
@@ -1811,6 +1959,8 @@ class StaticTowerIR:
                 blocked |= bit
         if self.temp_lock_group_rules:
             blocked |= self._temp_locked_group_mask(done)
+        if self.blocked_any:
+            blocked |= self._any_blocked_group_mask(done)
         visited = 0
         frontier = 1 << self.parts[start]
         contacts = {}
@@ -3387,6 +3537,17 @@ class StaticTowerIR:
             walk_hp = state.hp
             cur_snipe = getattr(state, "snipe_pos", ()) if self.uses_snipe_state else ()
             for move in record["步行"]:
+                if move["方向"] == "fly":
+                    dest = tuple(move["抵达"])
+                    if not any(
+                        land == dest
+                        and (f_req == 0 or (state.done & f_req) == f_req)
+                        and (f_any == 0 or (state.done & f_any) != 0)
+                        for land, f_req, f_any in self.fly_edges.get(position, ())
+                    ):
+                        raise ValueError((step, "invalid fly move", position, dest))
+                    position = dest
+                    continue
                 target = tuple(move["踏入"])
                 if (target, move["方向"]) not in self.neighbors[position]:
                     raise ValueError((step, "nonadjacent walk", position, target))

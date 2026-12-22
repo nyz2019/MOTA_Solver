@@ -1867,6 +1867,622 @@ class AdversarialRatchetBTests(unittest.TestCase):
             self.assertEqual(set(t51.init_snipe_pos), {(48, 8, 2), (48, 1, 9)})
             self.assertEqual(t51.zone_source_mask & t51.snipe_mask, 0)
 
+    def test_50f_waveB_magic_immune_flag_and_fail_closed_poisons_real_ir(self):
+        """Wave B ratchet: updateCheckBlock !core.hasFlag(F) magic immunity preserves lavaNet & fails closed on poison."""
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if not src51.is_dir():
+            self.skipTest("h5mota_51 functions.js not present")
+        grid = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 31, 0, 0, 0, 2],
+            [2, 2, 2, 202, 2, 2, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "magic_immune_pos",
+                grid=grid,
+                start=(1, 1),
+                exit_pos=(5, 1),
+                hero_hp=120,
+                hero_atk=10,
+                hero_def=10,
+                items_override={
+                    "holyShield": {
+                        "cls": "items",
+                        "name": "神圣盾",
+                        "itemEffect": "core.status.hero.def += 5; core.setFlag('魔法免疫', true);",
+                    }
+                },
+            )
+            shutil.copyfile(src51 / "functions.js", proj / "functions.js")
+            maps_obj = {
+                "2": {"cls": "terrains", "id": "whiteWall", "canBreak": False},
+                "31": {"cls": "items", "id": "holyShield"},
+                "202": {"cls": "enemys", "id": "redWizard"},
+            }
+            (proj / "maps.js").write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            enemys_obj = {
+                "redWizard": {
+                    "name": "高级巫师",
+                    "hp": 9999,
+                    "atk": 9999,
+                    "def": 9999,
+                    "money": 0,
+                    "exp": 0,
+                    "special": 15,
+                    "zone": 200,
+                    "value": 200,
+                    "range": 1,
+                }
+            }
+            (proj / "enemys.js").write_text(
+                "var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 =\n" + json.dumps(enemys_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            tower = load_h5mota(str(proj))
+            self.assertNotEqual(tower.magic_immune_mask, 0, "magic_immune_mask must capture holyShield")
+            self.assertFalse(tower.magic_immune_init)
+            # Without shield, stepping at (3,1) takes 200 zone damage; with shield, takes 0
+            self.assertEqual(tower.cell_damage((1, 3, 1), 0), 200)
+            self.assertEqual(tower.cell_damage((1, 3, 1), tower.magic_immune_mask), 0)
+            sol, _ = solve_tower(tower, width=64, seconds=5.0)
+            self.assertIsNotNone(sol, "Hero with magic_immune shield must pass lethal 200-zone cell")
+            self.assertEqual(sol.state.hp, 120)
+            recs = tower.unpack_route(sol)
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(fin.hp, 120)
+            self.assertGreaterEqual(min_hp, 1)
+
+            # Poison: non-boolean value assigned to magic_immune flag MUST Fail-Closed
+            pdir = Path(td) / "magic_immune_poison"
+            shutil.copytree(proj, pdir)
+            items_p = pdir / "items.js"
+            items_src = items_p.read_text(encoding="utf-8").replace(
+                "core.setFlag('魔法免疫', true);",
+                "core.setFlag('魔法免疫', 'bad');",
+            )
+            items_p.write_text(items_src, encoding="utf-8")
+            with self.assertRaises(UnsupportedTowerError):
+                load_h5mota(str(pdir))
+
+        # Verify real h5mota_51 magic immunity lifecycle (init=True, clear at MT3, set at MT44)
+        t51 = load_h5mota(src51)
+        self.assertTrue(t51.magic_immune_init)
+        self.assertEqual(bin(t51.magic_immune_clear_mask).count("1"), 1)
+        self.assertEqual(bin(t51.magic_immune_mask).count("1"), 1)
+
+    def test_50f_waveB_one_way_fly_return_edges_and_fail_closed_real_ir(self):
+        """Wave B ratchet: one-way stair floor synthesizes fly_edges gated by fly item and rejects missing-fly tamper."""
+        grid0 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 41, 0, 202, 0, 2],
+            [2, 0, 0, 0, 2, 0, 2],
+            [2, 87, 0, 0, 2, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        grid1 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 0, 27, 0, 0, 2],
+            [2, 87, 0, 0, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "one_way_fly_pos",
+                grid=grid0,
+                start=(1, 1),
+                exit_pos=(5, 3),
+                hero_hp=100,
+                hero_atk=10,
+                hero_def=10,
+                items_override={
+                    "fly": {
+                        "cls": "constants",
+                        "name": "楼层传送器",
+                        "canUseItemEffect": "true",
+                    },
+                    "redGem": {
+                        "cls": "items",
+                        "name": "红宝石",
+                        "itemEffect": "core.status.hero.atk += 10;",
+                    },
+                },
+                flags_override={"flyNearStair": True, "flyRecordPosition": False},
+            )
+            # Extend default maps.js with fly item (41), redGem (27), upFloor (87), downFloor (88)
+            maps_p = proj / "maps.js"
+            maps_obj = json.loads(maps_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            maps_obj.update({
+                "27": {"cls": "items", "id": "redGem"},
+                "41": {"cls": "items", "id": "fly"},
+                "87": {"cls": "terrains", "id": "upFloor"},
+                "88": {"cls": "terrains", "id": "downFloor"},
+            })
+            maps_p.write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (proj / "enemys.js").write_text(
+                "var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 =\n"
+                + json.dumps(
+                    {"guard": {"name": "卫兵", "hp": 20, "atk": 10, "def": 12, "money": 0, "exp": 0, "special": 0}},
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            data_p = proj / "data.js"
+            data_obj = json.loads(data_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            data_obj["main"]["floorIds"] = ["MT0", "MT1", "MT2"]
+            data_p.write_text(
+                "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d =\n" + json.dumps(data_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            # MT0 has upFloor at (1,3) -> MT1(2,2) and upFloor landing [2,3]
+            f0_p = proj / "floors" / "MT0.js"
+            f0 = json.loads(f0_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            f0["upFloor"] = [2, 3]
+            f0["downFloor"] = [1, 1]
+            f0["canFlyTo"] = True
+            f0["canFlyFrom"] = True
+            f0["changeFloor"] = {"1,3": {"floorId": "MT1", "loc": [2, 2]}}
+            f0_p.write_text("main.floors.MT0 =\n" + json.dumps(f0, ensure_ascii=False), encoding="utf-8")
+            # MT1 is a pass-through one-way floor (canFlyTo=False, canFlyFrom=True, upFloor -> MT2, no downFloor -> MT0)
+            f1 = dict(f0)
+            f1.update({
+                "floorId": "MT1",
+                "title": "MT1",
+                "name": "MT1",
+                "width": len(grid1[0]),
+                "height": len(grid1),
+                "canFlyTo": False,
+                "canFlyFrom": True,
+                "upFloor": [2, 2],
+                "downFloor": [2, 2],
+                "map": grid1,
+                "events": {},
+                "changeFloor": {"1,2": {"floorId": "MT2", "loc": [2, 2]}},
+            })
+            (proj / "floors" / "MT1.js").write_text(
+                "main.floors.MT1 =\n" + json.dumps(f1, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            grid2 = [
+                [2, 2, 2, 2, 2, 2, 2],
+                [2, 0, 0, 0, 0, 0, 2],
+                [2, 88, 0, 0, 0, 0, 2],
+                [2, 2, 2, 2, 2, 2, 2],
+                [2, 2, 2, 2, 2, 2, 2],
+            ]
+            f2 = dict(f0)
+            f2.update({
+                "floorId": "MT2",
+                "title": "MT2",
+                "name": "MT2",
+                "width": len(grid2[0]),
+                "height": len(grid2),
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "upFloor": [2, 2],
+                "downFloor": [2, 2],
+                "map": grid2,
+                "events": {},
+                "changeFloor": {"1,2": {"floorId": "MT1", "loc": [2, 2]}},
+            })
+            (proj / "floors" / "MT2.js").write_text(
+                "main.floors.MT2 =\n" + json.dumps(f2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            maps_obj["88"] = {"cls": "terrains", "id": "downFloor"}
+            (proj / "maps.js").write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+            tower = load_h5mota(str(proj))
+            self.assertTrue(tower.fly_edges, "One-way floor with fly item must synthesize fly_edges")
+            self.assertNotEqual(tower.fly_prereq_mask, 0)
+            # Without fly, MT1 cannot reach MT0 landing; with fly, it can
+            _, p_no = tower._reach_bfs(0, (2, 2, 2))
+            _, p_yes = tower._reach_bfs(tower.fly_prereq_mask, (2, 2, 2))
+            self.assertNotIn((1, 2, 3), p_no)
+            self.assertIn((1, 2, 3), p_yes)
+
+            sol, _ = solve_tower(tower, width=64, seconds=5.0)
+            self.assertIsNotNone(sol, "Solver must pick up fly, ascend one-way stair, grab key, and fly back")
+            recs = tower.unpack_route(sol)
+            self.assertTrue(
+                any(mv.get("方向") == "fly" for r in recs for mv in r.get("步行", ())),
+                "Route must include an explicit fly move",
+            )
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(fin.at, (1, 5, 3))
+            self.assertGreaterEqual(min_hp, 1)
+            self._verify_native_if_available(tower, recs, proj)
+
+            # Fail-closed tamper: removing the fly pickup step before a fly move must fail verify_records
+            bad_recs = [r for r in recs if r.get("类别") != "item"]
+            self.assertEqual(len(bad_recs), len(recs) - 1)
+            with self.assertRaises(ValueError):
+                tower.verify_records(bad_recs, require_economy=True)
+
+        # Verify real h5mota_51 MT44 -> MT43 one-way fly_edges
+        src51 = PROJECT_ROOT / "魔塔大集合" / "h5mota" / "51" / "project"
+        if src51.is_dir():
+            t51 = load_h5mota(src51)
+            self.assertTrue(t51.fly_edges)
+            self.assertIn((45, 1, 2), t51.fly_edges)
+            self.assertEqual(t51.fly_edges[(45, 1, 2)][0][0], (44, 1, 10))
+            self.assertNotEqual(t51.fly_prereq_mask, 0)
+
+    def test_50f_waveB_split_floor_centerfly_and_fly_edges_return_real_ir(self):
+        """Wave B: floor with downFloor separated from upFloor by a solid wall still synthesizes fly_edges after centerFly."""
+        from mota.static_solver import TowerAnalysis
+
+        # 7x5 grid (center=(3,2)).
+        # MT0: start (1,1), fly (2,1), centerFly (3,1), guard (4,1) -> exit (5,1) (symmetric twin of (5,1) is (1,3)=upFloor!),
+        # wall at (5,2) ensures guard (4,1) cannot be bypassed.
+        grid0 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 41, 56, 201, 0, 2],
+            [2, 0, 0, 0, 2, 2, 2],
+            [2, 87, 0, 0, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        # MT1: solid wall column x=3 splits downFloor (1,1)->MT0(2,3) from upFloor (5,3)->MT2(2,2)!
+        # Landing at (1,2), centerFly jumps to symmetric (5,2) on the right side of the wall.
+        grid1 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 88, 0, 2, 0, 0, 2],
+            [2, 0, 0, 2, 0, 0, 2],
+            [2, 0, 0, 2, 0, 87, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        # MT2: redGem (+10 ATK) at (4,2), downFloor (1,2)->MT1(5,2) (lands back on walled-off right half!)
+        grid2 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 0, 0, 0, 0, 2],
+            [2, 88, 0, 0, 27, 0, 2],
+            [2, 0, 0, 0, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "waveB_split_floor_centerfly_return",
+                grid=grid0,
+                start=(1, 1),
+                exit_pos=(5, 1),
+                hero_hp=200,
+                hero_atk=10,
+                hero_def=10,
+                items_override={
+                    "fly": {"cls": "constants", "name": "楼层传送器", "canUseItemEffect": "true"},
+                    "centerFly": {
+                        "cls": "tools",
+                        "name": "瞬移",
+                        "canUseItemEffect": "(function () {\n\tvar toX = core.bigmap.width - 1 - core.getHeroLoc('x'),\n\t\ttoY = core.bigmap.height - 1 - core.getHeroLoc('y');\n\tvar id = core.getBlockId(toX, toY);\n\treturn id === null || id === 'none' || id === 'airwall';\n})();",
+                        "useItemEffect": "core.clearMap('hero');\ncore.setHeroLoc('x', core.bigmap.width - 1 - core.getHeroLoc('x'));\ncore.setHeroLoc('y', core.bigmap.height - 1 - core.getHeroLoc('y'));\ncore.drawHero();",
+                    },
+                    "redGem": {
+                        "cls": "items",
+                        "name": "红宝石",
+                        "itemEffect": "core.status.hero.atk += 10;",
+                    },
+                },
+                flags_override={"flyNearStair": True, "flyRecordPosition": False},
+            )
+            maps_p = proj / "maps.js"
+            maps_obj = json.loads(maps_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            maps_obj.update({
+                "27": {"cls": "items", "id": "redGem"},
+                "41": {"cls": "items", "id": "fly"},
+                "56": {"cls": "items", "id": "centerFly"},
+                "87": {"cls": "terrains", "id": "upFloor"},
+                "88": {"cls": "terrains", "id": "downFloor"},
+                "201": {"cls": "enemys", "id": "guard"},
+            })
+            maps_p.write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (proj / "enemys.js").write_text(
+                "var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 =\n"
+                + json.dumps(
+                    {"guard": {"name": "卫兵", "hp": 20, "atk": 10, "def": 12, "money": 0, "exp": 0, "special": 0}},
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            data_p = proj / "data.js"
+            data_obj = json.loads(data_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            data_obj["main"]["floorIds"] = ["MT0", "MT1", "MT2"]
+            data_p.write_text(
+                "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d =\n" + json.dumps(data_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            f0_p = proj / "floors" / "MT0.js"
+            f0 = json.loads(f0_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            f0.update({
+                "upFloor": [2, 3],
+                "downFloor": [1, 1],
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "changeFloor": {"1,3": {"floorId": "MT1", "loc": [1, 2]}},
+            })
+            f0_p.write_text("main.floors.MT0 =\n" + json.dumps(f0, ensure_ascii=False), encoding="utf-8")
+
+            f1 = dict(f0)
+            f1.update({
+                "floorId": "MT1",
+                "title": "MT1",
+                "name": "MT1",
+                "width": len(grid1[0]),
+                "height": len(grid1),
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "upFloor": [5, 2],
+                "downFloor": [1, 2],
+                "map": grid1,
+                "events": {},
+                "changeFloor": {
+                    "1,1": {"floorId": "MT0", "loc": [2, 3]},
+                    "5,3": {"floorId": "MT2", "loc": [2, 2]},
+                },
+            })
+            (proj / "floors" / "MT1.js").write_text(
+                "main.floors.MT1 =\n" + json.dumps(f1, ensure_ascii=False), encoding="utf-8"
+            )
+
+            f2 = dict(f0)
+            f2.update({
+                "floorId": "MT2",
+                "title": "MT2",
+                "name": "MT2",
+                "width": len(grid2[0]),
+                "height": len(grid2),
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "upFloor": [2, 2],
+                "downFloor": [2, 2],
+                "map": grid2,
+                "events": {},
+                "changeFloor": {"1,2": {"floorId": "MT1", "loc": [5, 2]}},
+            })
+            (proj / "floors" / "MT2.js").write_text(
+                "main.floors.MT2 =\n" + json.dumps(f2, ensure_ascii=False), encoding="utf-8"
+            )
+
+            tower = load_h5mota(str(proj))
+            self.assertTrue(tower.fly_edges, "Split floor with walled-off downFloor must synthesize fly_edges")
+            self.assertIn((2, 5, 2), tower.fly_edges, "Right-half stair-adjacent cell must have a return fly edge")
+            self.assertEqual(tower.fly_edges[(2, 5, 2)][0][0], (1, 2, 3))
+            ta = TowerAnalysis(tower)
+            g_mt0 = 1 << tower.parts[(1, 2, 3)]
+            vis_no, _, _ = ta.init_reach(0, (2, 5, 2))
+            vis_yes, _, _ = ta.init_reach(tower.fly_prereq_mask, (2, 5, 2))
+            self.assertFalse(bool(vis_no & g_mt0), "Without fly, walled-off right half must not reach MT0")
+            self.assertTrue(bool(vis_yes & g_mt0), "With fly, walled-off right half must reach MT0 via fly_edges")
+
+            sol, _ = solve_tower(tower, width=64, seconds=8.0)
+            self.assertIsNotNone(sol, "Solver must centerFly across split MT1, grab MT2 redGem, and fly back to MT0")
+            recs = tower.unpack_route(sol)
+            self.assertTrue(any(mv.get("方向") == "fly" for r in recs for mv in r.get("步行", ())))
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(fin.at, (1, 5, 1))
+            self.assertGreaterEqual(min_hp, 1)
+            self._verify_native_if_available(tower, recs, proj)
+
+            bad_recs = [r for r in recs if r.get("类别") != "item"]
+            with self.assertRaises(ValueError):
+                tower.verify_records(bad_recs, require_economy=True)
+
+    def test_50f_waveB_bidirectional_upward_visited_fly_edges_and_fail_closed_real_ir(self):
+        """Wave B: upward visited-gated fly_edges allow returning to visited high floors after flying down,
+        and fail closed when no event on the target high floor (or its dominated floors) is done."""
+        from mota.static_solver import TowerAnalysis
+
+        # 7x5 grid (center=(3,2)).
+        # MT0: start (1,1), fly (2,1), centerFly (3,1), blueGem (+10 ATK, behind guard1 at (4,1)) at (5,1),
+        #      upFloor (1,3) -> MT1 (1,2).
+        grid0 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 41, 56, 201, 28, 2],
+            [2, 0, 0, 0, 2, 2, 2],
+            [2, 87, 0, 0, 0, 0, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        # MT1: solid wall x=3 splits downFloor (1,1)->MT0(2,3) from upFloor (5,3)->MT2(2,2).
+        # Must use the single centerFly to cross x=3 once; afterwards cannot walk back up across x=3!
+        grid1 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 88, 0, 2, 0, 0, 2],
+            [2, 0, 0, 2, 0, 0, 2],
+            [2, 0, 0, 2, 0, 87, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        # MT2: redGem (+10 ATK) at (3,2) lets hero beat MT0 guard1 (def=12) to get MT0 blueGem (+10 ATK),
+        #      then hero MUST fly back UP to visited MT2 to defeat boss (def=22) at (4,2) -> exit (5,2)!
+        grid2 = [
+            [2, 2, 2, 2, 2, 2, 2],
+            [2, 0, 0, 0, 2, 2, 2],
+            [2, 88, 0, 27, 202, 0, 2],
+            [2, 0, 0, 0, 2, 2, 2],
+            [2, 2, 2, 2, 2, 2, 2],
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            proj = _write_h5_project(
+                Path(td) / "waveB_bidir_upward_fly_edges",
+                grid=grid0,
+                start=(1, 1),
+                exit_pos=(5, 2),
+                hero_hp=200,
+                hero_atk=10,
+                hero_def=10,
+                items_override={
+                    "fly": {"cls": "constants", "name": "楼层传送器", "canUseItemEffect": "true"},
+                    "centerFly": {
+                        "cls": "tools",
+                        "name": "瞬移",
+                        "canUseItemEffect": "(function () {\n\tvar toX = core.bigmap.width - 1 - core.getHeroLoc('x'),\n\t\ttoY = core.bigmap.height - 1 - core.getHeroLoc('y');\n\tvar id = core.getBlockId(toX, toY);\n\treturn id === null || id === 'none' || id === 'airwall';\n})();",
+                        "useItemEffect": "core.clearMap('hero');\ncore.setHeroLoc('x', core.bigmap.width - 1 - core.getHeroLoc('x'));\ncore.setHeroLoc('y', core.bigmap.height - 1 - core.getHeroLoc('y'));\ncore.drawHero();",
+                    },
+                    "redGem": {
+                        "cls": "items",
+                        "name": "红宝石",
+                        "itemEffect": "core.status.hero.atk += 10;",
+                    },
+                    "blueGem": {
+                        "cls": "items",
+                        "name": "蓝宝石",
+                        "itemEffect": "core.status.hero.atk += 10;",
+                    },
+                },
+                flags_override={"flyNearStair": True, "flyRecordPosition": False},
+            )
+            maps_p = proj / "maps.js"
+            maps_obj = json.loads(maps_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            maps_obj.update({
+                "27": {"cls": "items", "id": "redGem"},
+                "28": {"cls": "items", "id": "blueGem"},
+                "41": {"cls": "items", "id": "fly"},
+                "56": {"cls": "items", "id": "centerFly"},
+                "87": {"cls": "terrains", "id": "upFloor"},
+                "88": {"cls": "terrains", "id": "downFloor"},
+                "201": {"cls": "enemys", "id": "guard1"},
+                "202": {"cls": "enemys", "id": "boss"},
+            })
+            maps_p.write_text(
+                "var maps_90f36752_8815_4be8_b32b_d7fad1d0542e =\n" + json.dumps(maps_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            (proj / "enemys.js").write_text(
+                "var enemys_fcae963b_31c9_42b4_b48c_bb48d09f3f80 =\n"
+                + json.dumps(
+                    {
+                        "guard1": {"name": "卫兵", "hp": 20, "atk": 10, "def": 12, "money": 0, "exp": 0, "special": 0},
+                        "boss": {"name": "魔王", "hp": 20, "atk": 10, "def": 22, "money": 0, "exp": 0, "special": 0},
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            data_p = proj / "data.js"
+            data_obj = json.loads(data_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            data_obj["main"]["floorIds"] = ["MT0", "MT1", "MT2"]
+            data_p.write_text(
+                "var data_a1e2fb4a_e986_4524_b0da_9b7ba7c0874d =\n" + json.dumps(data_obj, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            f0_p = proj / "floors" / "MT0.js"
+            f0 = json.loads(f0_p.read_text(encoding="utf-8").split("=", 1)[1].strip())
+            f0.update({
+                "upFloor": [2, 3],
+                "downFloor": [1, 1],
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "events": {},
+                "changeFloor": {"1,3": {"floorId": "MT1", "loc": [1, 2]}},
+            })
+            f0_p.write_text("main.floors.MT0 =\n" + json.dumps(f0, ensure_ascii=False), encoding="utf-8")
+
+            f1 = dict(f0)
+            f1.update({
+                "floorId": "MT1",
+                "title": "MT1",
+                "name": "MT1",
+                "width": len(grid1[0]),
+                "height": len(grid1),
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "upFloor": [5, 2],
+                "downFloor": [1, 2],
+                "map": grid1,
+                "events": {},
+                "changeFloor": {
+                    "1,1": {"floorId": "MT0", "loc": [2, 3]},
+                    "5,3": {"floorId": "MT2", "loc": [2, 2]},
+                },
+            })
+            (proj / "floors" / "MT1.js").write_text(
+                "main.floors.MT1 =\n" + json.dumps(f1, ensure_ascii=False), encoding="utf-8"
+            )
+
+            f2 = dict(f0)
+            f2.update({
+                "floorId": "MT2",
+                "title": "MT2",
+                "name": "MT2",
+                "width": len(grid2[0]),
+                "height": len(grid2),
+                "canFlyTo": True,
+                "canFlyFrom": True,
+                "upFloor": [2, 2],
+                "downFloor": [2, 2],
+                "map": grid2,
+                "events": {"5,2": [{"type": "win", "reason": "bidir_fly_clear"}]},
+                "changeFloor": {"1,2": {"floorId": "MT1", "loc": [5, 2]}},
+            })
+            (proj / "floors" / "MT2.js").write_text(
+                "main.floors.MT2 =\n" + json.dumps(f2, ensure_ascii=False), encoding="utf-8"
+            )
+
+            tower = load_h5mota(str(proj))
+            self.assertTrue(tower.uses_any_blocked, "Upward visited-gated fly_edges must populate blocked_any")
+            ta = TowerAnalysis(tower)
+            g_mt2 = 1 << tower.parts[(3, 2, 2)]
+            # Fail-Closed: with fly held, but ZERO events completed on MT2, cannot fly UP to MT2 from MT1 left half!
+            vis_unvisited, _, _ = ta.init_reach(tower.fly_prereq_mask, (2, 1, 2))
+            self.assertFalse(
+                bool(vis_unvisited & g_mt2),
+                "Fail-closed: must NOT fly upward to unvisited high floor MT2 before any MT2 event is done",
+            )
+            # Once an MT2 event (redGem at (3,3,2)) is done, upward fly from MT1 left half to MT2 is unlocked!
+            mt2_gem_bit = 1 << tower.event_at[(3, 3, 2)]
+            vis_visited, _, _ = ta.init_reach(tower.fly_prereq_mask | mt2_gem_bit, (2, 1, 2))
+            self.assertTrue(
+                bool(vis_visited & g_mt2),
+                "After visiting MT2 (witness event done), upward fly_edges must reach MT2 from MT1",
+            )
+
+            sol, _ = solve_tower(tower, width=64, seconds=8.0)
+            self.assertIsNotNone(sol, "Solver must cross MT1, take MT2 redGem, fly down for MT0 blueGem, and fly back UP to MT2 boss")
+            recs = tower.unpack_route(sol)
+            fly_moves = [
+                (mv.get("抵达"))
+                for r in recs
+                for mv in r.get("步行", ())
+                if mv.get("方向") == "fly"
+            ]
+            self.assertTrue(any(d[0] == 1 for d in fly_moves), f"Expected downward fly to MT0, got {fly_moves}")
+            self.assertTrue(any(d[0] == 3 for d in fly_moves), f"Expected upward fly back to MT2, got {fly_moves}")
+            fin, _, min_hp = tower.verify_records(recs, require_economy=True)
+            self.assertEqual(fin.at, (3, 5, 2))
+            self.assertGreaterEqual(min_hp, 1)
+            self._verify_native_if_available(tower, recs, proj)
+
+            # Fail-closed tamper: crafting a fake upward fly to MT2 before visiting MT2 must raise ValueError
+            bad_up_rec = [
+                r for r in recs if r.get("类别") == "item"
+            ][:1] + [
+                {
+                    "类别": "stat",
+                    "坐标": [3, 3, 2],
+                    "步行": [
+                        {"方向": "down", "踏入": [1, 2, 2], "抵达": [1, 2, 2]},
+                        {"方向": "down", "踏入": [1, 2, 3], "抵达": [1, 2, 3]},
+                        {"方向": "left", "踏入": [1, 1, 3], "抵达": [2, 1, 2]},
+                        {"方向": "fly", "踏入": [3, 2, 2], "抵达": [3, 2, 2]},
+                    ],
+                }
+            ]
+            with self.assertRaises(ValueError):
+                tower.verify_records(bad_up_rec, require_economy=True)
+
 
 if __name__ == "__main__":
     unittest.main()

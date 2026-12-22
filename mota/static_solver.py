@@ -1537,6 +1537,8 @@ class TowerAnalysis:
                         blocked |= 1 << self._parts[s_p]
                 if getattr(self.tower, "uses_temp_cell_locks", False):
                     blocked |= self.tower._temp_locked_group_mask(done)
+                if getattr(self.tower, "uses_any_blocked", False):
+                    blocked |= self.tower._any_blocked_group_mask(done)
                 visited, base_rc = self._reach_by_blocked(blocked, start_grp)
                 raw_contacts = base_rc & ~self.tower.snipe_mask
                 if visited & self.tower.snipe_floor_group_mask:
@@ -1561,6 +1563,8 @@ class TowerAnalysis:
                         blocked |= gbit
                 if getattr(self.tower, "uses_temp_cell_locks", False):
                     blocked |= self.tower._temp_locked_group_mask(done)
+                if getattr(self.tower, "uses_any_blocked", False):
+                    blocked |= self.tower._any_blocked_group_mask(done)
                 visited, raw_contacts = self._reach_by_blocked(blocked, start_grp)
             res = (visited, raw_contacts, blocked)
             if len(irc) >= 32768:
@@ -1574,6 +1578,8 @@ class TowerAnalysis:
                 blocked |= gbit
         if getattr(self.tower, "uses_temp_cell_locks", False):
             blocked |= self.tower._temp_locked_group_mask(done)
+        if getattr(self.tower, "uses_any_blocked", False):
+            blocked |= self.tower._any_blocked_group_mask(done)
         visited, raw_contacts = self._reach_by_blocked(blocked, start_grp)
         return visited, raw_contacts, blocked
 
@@ -1610,6 +1616,8 @@ class TowerAnalysis:
             blocked |= self.tower.active_hazard_group_mask(done, snipe_pos)
             if getattr(self.tower, "uses_temp_cell_locks", False):
                 blocked |= self.tower._temp_locked_group_mask(done)
+            if getattr(self.tower, "uses_any_blocked", False):
+                blocked |= self.tower._any_blocked_group_mask(done)
             visited, base_rc = self._reach_by_blocked(blocked, start_grp)
             raw_contacts = base_rc & ~self.tower.snipe_mask
             if visited & self.tower.snipe_floor_group_mask:
@@ -1640,6 +1648,8 @@ class TowerAnalysis:
                 blocked |= gbit
         if getattr(self.tower, "uses_temp_cell_locks", False):
             blocked |= self.tower._temp_locked_group_mask(done)
+        if getattr(self.tower, "uses_any_blocked", False):
+            blocked |= self.tower._any_blocked_group_mask(done)
         res = self._reach_by_blocked(blocked, start_grp)
         if len(zcache) >= 32768:
             zcache.clear()
@@ -1668,6 +1678,8 @@ class TowerAnalysis:
                 blocked |= gbit
         if getattr(tower, "uses_temp_cell_locks", False):
             blocked |= tower._temp_locked_group_mask(done)
+        if getattr(tower, "uses_any_blocked", False):
+            blocked |= tower._any_blocked_group_mask(done)
         active_haz = tower.active_hazard_group_mask(done)
         start_grp = self._parts[start]
         safe_vis, _ = self._reach_by_blocked(blocked | active_haz, start_grp)
@@ -1675,7 +1687,11 @@ class TowerAnalysis:
         if cache is None:
             cache = {}
             self._fast_hc_cache = cache
-        ckey = (blocked, done & tower.zone_source_mask, safe_vis if self.is_symmetric else start_grp)
+        ckey = (
+            blocked,
+            done & (tower.zone_source_mask | getattr(tower, "magic_immune_dep_mask", 0)),
+            safe_vis if self.is_symmetric else start_grp,
+        )
         raw_best = cache.get(ckey)
         if raw_best is None:
             import heapq
@@ -1749,7 +1765,7 @@ class TowerAnalysis:
 
     def _step_reach_inc(self, done_next, start_next, vis, raw_contacts, blocked, idx):
         """Incremental flood-fill while inside reversible components, falling back when directed."""
-        if getattr(self.tower, "uses_temp_cell_locks", False) or getattr(self.tower, "event_forbid_prereqs", None):
+        if getattr(self.tower, "uses_temp_cell_locks", False) or getattr(self.tower, "uses_any_blocked", False) or getattr(self.tower, "event_forbid_prereqs", None):
             return self.init_reach(done_next, start_next)
         if self.dest_event_mask and (self.dest_event_mask & (1 << idx)):
             return self.init_reach(done_next, start_next)
@@ -1825,6 +1841,13 @@ class TowerAnalysis:
         return tuple(out), vis
 
     def _compute_reachable_hp_mask(self, allowed_door_mask):
+        cache = getattr(self, "_reachable_hp_mask_cache", None)
+        if cache is None:
+            cache = {}
+            self._reachable_hp_mask_cache = cache
+        cached = cache.get(allowed_door_mask)
+        if cached is not None:
+            return cached
         tower = self.tower
         reach_fn = getattr(tower, "_reach_bfs", tower.reach)
         done = 0
@@ -1840,7 +1863,9 @@ class TowerAnalysis:
             if not add:
                 break
             done |= add
-        return done & self.hp_mask
+        res = done & self.hp_mask
+        cache[allowed_door_mask] = res
+        return res
 
     def _compute_final_stats(self):
         tower = self.tower
@@ -4609,6 +4634,8 @@ def _find_breakthrough_macros(analysis, state, contact_mask, visited, allowed_do
     for gbit, req in analysis._extra_blocked:
         if (state.done & req) != req:
             base_blocked |= gbit
+    if getattr(tower, "uses_any_blocked", False):
+        base_blocked |= tower._any_blocked_group_mask(state.done)
 
     reward_mask = analysis.gem_mask | analysis.key_mask | analysis.hp_mask
     if not (reward_mask & ~state.done):
@@ -5719,11 +5746,12 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
         for si in r_shops:
             sh = shops[si]
             funds = _shop_balance(s, sh.currency)
+            shop_wl = 0
             if getattr(tower, "cell_hazards", None):
                 sc_cost = tower.shop_contact_cost(s.done, s.at, si)
-                if sc_cost is None or sc_cost[1] > 0:
+                if sc_cost is None or sc_cost[1] >= s.hp:
                     continue
-                origin = sc_cost[0]
+                origin, shop_wl = sc_cost[0], int(sc_cost[1])
             else:
                 origin = analysis.pick_shop_origin(vis, si, s.at)
             if origin is None:
@@ -5741,9 +5769,9 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 if opt.keys:
                     if cost < 0 and any(qty < 0 for _, qty in opt.keys):
                         if all(s.keys[c_i] + qty >= 0 for c_i, qty in opt.keys):
-                            sell_cands.append((si, oi, opt, origin))
+                            sell_cands.append((si, oi, opt, origin, shop_wl))
                     elif 0 < cost <= funds and all(qty >= 0 for _, qty in opt.keys):
-                        key_cands.append((si, oi, opt, origin))
+                        key_cands.append((si, oi, opt, origin, shop_wl))
                     continue
                 if cost <= 0 or cost > funds:
                     continue
@@ -5757,17 +5785,17 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                     pricing = () if opt.cost is not None else sh.pricing
                     price_group = (sh.currency, sh.counter_id, pricing)
                     rewards = (opt.hp, opt.attack, opt.defense, opt.ward)
-                    stat_cands.append((si, oi, cost, origin, price_group, rewards))
+                    stat_cands.append((si, oi, cost, origin, price_group, rewards, shop_wl))
 
         contact_mask = rc & ~s.done
         contact_monsters = None
-        for si, oi, cost, origin, price_group, rewards in stat_cands:
+        for si, oi, cost, origin, price_group, rewards, shop_wl in stat_cands:
             is_fixed_opt = not price_group[2] or price_group[2][0] == "fixed"
             if analysis.is_symmetric and any(
-                group2 == price_group and cost2 <= cost
+                group2 == price_group and cost2 <= cost and wl2 <= shop_wl
                 and all(a >= b for a, b in zip(rewards2, rewards))
-                and (cost2 < cost or rewards2 != rewards or (si2, oi2) < (si, oi))
-                for si2, oi2, cost2, _, group2, rewards2 in stat_cands
+                and (cost2 < cost or wl2 < shop_wl or rewards2 != rewards or (si2, oi2) < (si, oi))
+                for si2, oi2, cost2, _, group2, rewards2, wl2 in stat_cands
             ):
                 if diagnostics is not None:
                     diagnostics.shop_options_pruned += 1
@@ -5781,10 +5809,11 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                     and group2[0] == price_group[0]
                     and (not group2[2] or group2[2][0] == "fixed")
                     and cost2 > 0
+                    and wl2 <= shop_wl
                     and (rewards2[1] > 0) == (rewards[1] > 0)
                     and (rewards2[2] > 0) == (rewards[2] > 0)
                     and (rewards2[1] + rewards2[2]) * cost > (rewards[1] + rewards[2]) * cost2
-                    for si2, _, cost2, _, group2, rewards2 in stat_cands
+                    for si2, _, cost2, _, group2, rewards2, wl2 in stat_cands
                 )
             ):
                 if diagnostics is not None:
@@ -5803,13 +5832,14 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
 
             max_steps = 24
             if analysis.is_symmetric and is_fixed_opt and price_group[1] < 0 and cost > 0:
-                for si2, oi2, cost2, _, group2, rewards2 in stat_cands:
+                for si2, oi2, cost2, _, group2, rewards2, wl2 in stat_cands:
                     if (
                         (si2, oi2) != (si, oi)
                         and group2[0] == price_group[0]
                         and group2[1] < 0
                         and (not group2[2] or group2[2][0] == "fixed")
                         and cost2 > cost
+                        and wl2 <= shop_wl
                     ):
                         for k in range(2, max_steps + 1):
                             q = (k * cost) // cost2
@@ -5849,13 +5879,14 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                         step_c = cost
                     acc = (1 << 60) if step_c <= 0 else (acc + step_c)
                     cum_costs[k] = acc
-                for si2, oi2, cost2, _, group2, rewards2 in stat_cands:
+                for si2, oi2, cost2, _, group2, rewards2, wl2 in stat_cands:
                     if (
                         (si2, oi2) != (si, oi)
                         and group2[0] == price_group[0]
                         and group2[1] != price_group[1]
                         and _is_nondec_pricing(group2)
                         and cost2 > 0
+                        and wl2 <= shop_wl
                     ):
                         if (
                             cost2 <= cost
@@ -5889,8 +5920,11 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
             steps = []
             cur = node
             is_gold_shop = shops[si].currency == "gold"
-            for _ in range(max_steps):
-                nxt = tower.resolve_shop(cur.state, si, oi, origin)
+            for step_i in range(max_steps):
+                nxt = tower.resolve_shop(
+                    cur.state, si, oi, origin,
+                    walk_loss=(shop_wl if step_i == 0 else 0),
+                )
                 if nxt is None:
                     break
                 if is_gold_shop and not analysis.gold_feasible_for_keys(nxt):
@@ -5971,7 +6005,7 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
             not getattr(analysis, "is_full_clear", True)
             and hasattr(analysis, "keys_feasible")
         )
-        for si, oi, opt, origin in key_cands:
+        for si, oi, opt, origin, shop_wl in key_cands:
             needed = False
             for c_i, _ in opt.keys:
                 rem_doors = (analysis.doors_by_color[c_i] & ~s.done).bit_count()
@@ -5984,7 +6018,7 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 if diagnostics is not None:
                     diagnostics.shop_options_pruned += 1
                 continue
-            nxt = tower.resolve_shop(s, si, oi, origin)
+            nxt = tower.resolve_shop(s, si, oi, origin, walk_loss=shop_wl)
             if nxt is None:
                 continue
             if diagnostics is not None:
@@ -6003,11 +6037,15 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 elif diagnostics is not None:
                     diagnostics.key_feasibility_pruned += 1
                     diagnostics.shop_candidates_pruned += 1
-        for si, oi, opt, origin in sell_cands:
+        for si, oi, opt, origin, shop_wl in sell_cands:
             cur = node
             sell_steps = []
             for step_i in range(16):
-                nxt = tower.resolve_shop(cur.state, si, oi, cur.state.at if shops[si].remote else origin)
+                nxt = tower.resolve_shop(
+                    cur.state, si, oi,
+                    cur.state.at if shops[si].remote else origin,
+                    walk_loss=(shop_wl if step_i == 0 else 0),
+                )
                 if nxt is None:
                     break
                 if use_kf_shop:
@@ -6092,15 +6130,26 @@ def _expand_shop_beam(tower, analysis, beam, width, priority_fn, sig_mask, sig_f
                 for si, sh in enumerate(shops):
                     if not analysis.is_shop_avail(vis, s.done, si) or _shop_balance(s, sh.currency) <= 0:
                         continue
-                    origin = analysis.pick_shop_origin(vis, si, s.at)
+                    hp_shop_wl = 0
+                    if getattr(tower, "cell_hazards", None):
+                        sc_cost = tower.shop_contact_cost(s.done, s.at, si)
+                        if sc_cost is None or sc_cost[1] >= s.hp:
+                            continue
+                        origin, hp_shop_wl = sc_cost[0], int(sc_cost[1])
+                    else:
+                        origin = analysis.pick_shop_origin(vis, si, s.at)
                     if origin is None:
                         continue
                     for oi, opt in enumerate(sh.options):
                         if opt.hp <= 0 or opt.keys or opt.attack > 0 or opt.defense > 0 or opt.ward > 0:
                             continue
                         cur = node
-                        for _ in range(max_hp_steps):
-                            nxt = tower.resolve_shop(cur.state, si, oi, cur.state.at if sh.remote else origin)
+                        for step_i in range(max_hp_steps):
+                            nxt = tower.resolve_shop(
+                                cur.state, si, oi,
+                                cur.state.at if sh.remote else origin,
+                                walk_loss=(hp_shop_wl if step_i == 0 else 0),
+                            )
                             if nxt is None:
                                 break
                             if sh.currency == "gold" and not analysis.gold_feasible_for_keys(nxt):
@@ -6256,6 +6305,7 @@ def _expand_node_s2(
     tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
     extra_door_mask, extra_doors=0, allowed_event_mask=None,
     diagnostics=None, score_mode="hp", allow_hp_buys=False, _ward_chain_depth=0,
+    defer_hp_mult_tools=False,
 ):
     """Exact hazard-walk, bomb, and post-battle teleport expansion for S2 towers."""
     s = node.state
@@ -6593,6 +6643,8 @@ def _expand_node_s2(
                     seen_floors.add(d_orig[0])
                     nxt_od = tower.resolve_open_floor_doors(s, sp_slot, d_orig, walk_loss=0, snipe_pos=cur_snipe0)
                     if nxt_od is not None:
+                        if allowed_event_mask is not None and not ((nxt_od.done & ~s.done) & allowed_event_mask):
+                            continue
                         nv, nc, nb = analysis.init_reach(nxt_od.done, nxt_od.at, getattr(nxt_od, "snipe_pos", ()))
                         yield collect_free(
                             tower, analysis, Node(nxt_od, node, ("open_floor_doors", sp_slot, d_orig)), nv, nc, nb,
@@ -6635,6 +6687,8 @@ def _expand_node_s2(
         for gbit_e, req_e in tower._ns_extra_blocked:
             if (s.done & req_e) != req_e:
                 ns_blk_base |= gbit_e
+        if getattr(tower, "uses_any_blocked", False):
+            ns_blk_base |= tower._any_blocked_group_mask(s.done)
     safe_blk_cache = {}
 
     def _safe_blocked_mask(p_sn):
@@ -7507,8 +7561,11 @@ def _expand_node_s2(
 
     if getattr(tower, "uses_tool_state", False):
         cur_tools = getattr(s, "tools", ())
+        tdefs = getattr(tower, "tool_defs", ()) or ()
         for t_slot, t_cnt in enumerate(cur_tools):
             if t_cnt > 0:
+                if defer_hp_mult_tools and t_slot < len(tdefs) and len(tdefs[t_slot]) >= 3 and int(tdefs[t_slot][2]) > 0:
+                    continue
                 tnxt = tower.resolve_tool(s, t_slot)
                 if tnxt is not None:
                     yielded_any = True
@@ -7539,13 +7596,14 @@ def _npv_exceeds_bound(
 def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
                 extra_door_mask, extra_doors=0, allowed_event_mask=None,
                 enable_macros=False, lazy_hp=True, diagnostics=None, score_mode="hp",
-                allow_hp_buys=False, defer_hp_buys=False):
+                allow_hp_buys=False, defer_hp_buys=False, defer_hp_mult_tools=False):
     """Generate (successor_node, vis, raw_contacts, blocked) tuples."""
     if getattr(tower, "uses_s2_spatial", False):
         yield from _expand_node_s2(
             tower, analysis, node, vis, raw_contacts, blocked, allowed_door_mask,
             extra_door_mask, extra_doors=extra_doors, allowed_event_mask=allowed_event_mask,
             diagnostics=diagnostics, score_mode=score_mode, allow_hp_buys=allow_hp_buys,
+            defer_hp_mult_tools=defer_hp_mult_tools,
         )
         return
     s = node.state
@@ -8538,6 +8596,7 @@ def bucketed_beam_search(
     anchor_pool_out=None,
     shop_hoard_macro=False,
     target_req_mask=0,
+    defer_hp_mult_tools=False,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
     door_mask = sum(1 << i for i in allowed_doors)
@@ -8709,6 +8768,7 @@ def bucketed_beam_search(
                 getattr(tower, "zone_source_mask", 0)
                 | getattr(tower, "pincer_source_mask", 0)
                 | getattr(tower, "snipe_mask", 0)
+                | getattr(tower, "magic_immune_dep_mask", 0)
                 | getattr(analysis, "self_destruct_mask", 0)
                 | getattr(analysis, "mandatory_key_mask", 0)
                 | getattr(analysis, "scale_mask", 0)
@@ -8738,6 +8798,7 @@ def bucketed_beam_search(
                 getattr(tower, "zone_source_mask", 0)
                 | getattr(tower, "pincer_source_mask", 0)
                 | getattr(tower, "snipe_mask", 0)
+                | getattr(tower, "magic_immune_dep_mask", 0)
                 | getattr(analysis, "self_destruct_mask", 0)
                 | getattr(analysis, "mandatory_key_mask", 0)
                 | getattr(analysis, "scale_mask", 0)
@@ -9293,6 +9354,7 @@ def bucketed_beam_search(
                 score_mode=score_mode,
                 allow_hp_buys=allow_hp_buys,
                 defer_hp_buys=defer_hp_buys,
+                defer_hp_mult_tools=defer_hp_mult_tools,
             ):
                 new = cand.state
                 expanded += 1
