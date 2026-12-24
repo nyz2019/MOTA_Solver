@@ -19,13 +19,37 @@ impl<B: BitSet> TowerCore<B> {
 
     pub fn init_reach(&self, done: &B, start_cell: u32) -> (B, B, B) {
         let mut blocked = B::zero(self.words);
-        for (idx, block_mask) in self.single_blockers.iter() {
-            if !done.test(*idx) {
-                blocked.or_assign(block_mask);
+        if self.forbid_list.is_empty() {
+            for (idx, block_mask) in self.single_blockers.iter() {
+                if !done.test(*idx) {
+                    blocked.or_assign(block_mask);
+                }
+            }
+        } else {
+            let mut eff_done = done.clone();
+            for (idx, fmask) in self.forbid_list.iter() {
+                if done.intersects(fmask) {
+                    eff_done.set(*idx);
+                }
+            }
+            for (idx, block_mask) in self.single_blockers.iter() {
+                if !eff_done.test(*idx) {
+                    blocked.or_assign(block_mask);
+                }
             }
         }
         for (grp, req) in self.extra_blocked.iter() {
             if !done.contains_all(req) {
+                blocked.set(*grp);
+            }
+        }
+        for (grp, tmask, rmask) in self.temp_lock_group_rules.iter() {
+            if done.contains_all(tmask) && (rmask.is_zero() || !done.contains_all(rmask)) {
+                blocked.set(*grp);
+            }
+        }
+        for (grp, any_mask) in self.blocked_any.iter() {
+            if !done.intersects(any_mask) {
                 blocked.set(*grp);
             }
         }
@@ -52,7 +76,10 @@ impl<B: BitSet> TowerCore<B> {
         blocked: &B,
         idx: usize,
     ) -> (B, B, B) {
-        if !self.is_symmetric && self.has_complex_blocked {
+        if self.has_dynamic_reach
+            || self.dest_event_mask.test(idx)
+            || (!self.is_symmetric && self.has_complex_blocked)
+        {
             return self.init_reach(done_next, start_next_cell);
         }
 

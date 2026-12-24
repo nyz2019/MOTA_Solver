@@ -58,7 +58,26 @@ pub enum EventKindData {
     Door(u16),
     Equip { slot: u16, ea: i64, ed: i64, ew: i64 },
     Scale { hp_n: i64, hp_d: i64, atk_n: i64, atk_d: i64, def_n: i64, def_d: i64, ward_n: i64, ward_d: i64 },
-    Trade { currency: ShopCurrency, cost: i64, dh: i64, da: i64, dd: i64, dw: i64, keys: Box<[(u16, i32)]> },
+    Trade {
+        currency: ShopCurrency,
+        cost: i64,
+        dh: i64,
+        da: i64,
+        dd: i64,
+        dw: i64,
+        keys: Box<[(u16, i32)]>,
+        tools: Box<[(u16, i32)]>,
+    },
+    Tool { slot: u16, qty: i32 },
+    StatReset {
+        hp: Option<i64>,
+        attack: Option<i64>,
+        defense: Option<i64>,
+        ward: Option<i64>,
+    },
+    PctStat { atk_n: i64, atk_d: i64, def_n: i64, def_d: i64 },
+    Breakable,
+    Gauntlet(Box<[EnemyData]>),
     Goal,
     Item,
     Other,
@@ -239,6 +258,108 @@ impl ShopCountArray {
     }
 }
 
+/// Compact inline storage for up to 8 tool slots (zero heap allocation in standard towers).
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum ToolArray {
+    Inline([i16; 8]),
+    Heap(Box<[i32]>),
+}
+
+impl ToolArray {
+    #[inline]
+    pub fn empty() -> Self {
+        ToolArray::Inline([0i16; 8])
+    }
+
+    pub fn from_slice(src: &[i32], num_tools: usize) -> Self {
+        if num_tools <= 8
+            && src
+                .iter()
+                .take(num_tools)
+                .all(|&x| (i16::MIN as i32..=i16::MAX as i32).contains(&x))
+        {
+            let mut arr = [0i16; 8];
+            let n = src.len().min(num_tools);
+            for i in 0..n {
+                arr[i] = src[i] as i16;
+            }
+            ToolArray::Inline(arr)
+        } else {
+            let mut v = vec![0i32; num_tools];
+            let n = src.len().min(num_tools);
+            v[..n].copy_from_slice(&src[..n]);
+            ToolArray::Heap(v.into_boxed_slice())
+        }
+    }
+
+    #[inline]
+    pub fn get(&self, idx: usize) -> i32 {
+        match self {
+            ToolArray::Inline(arr) => arr.get(idx).copied().unwrap_or(0) as i32,
+            ToolArray::Heap(slice) => slice.get(idx).copied().unwrap_or(0),
+        }
+    }
+
+    #[inline]
+    pub fn add_at(&mut self, idx: usize, delta: i32, num_tools: usize) {
+        let eff_len = num_tools.max(idx + 1);
+        match self {
+            ToolArray::Inline(arr) if eff_len <= 8 => {
+                let nv = (arr[idx] as i32).saturating_add(delta);
+                if (i16::MIN as i32..=i16::MAX as i32).contains(&nv) {
+                    arr[idx] = nv as i16;
+                    return;
+                }
+                let mut v = vec![0i32; eff_len];
+                for i in 0..eff_len {
+                    v[i] = arr[i] as i32;
+                }
+                v[idx] = nv;
+                *self = ToolArray::Heap(v.into_boxed_slice());
+            }
+            ToolArray::Inline(arr) => {
+                let mut v = vec![0i32; eff_len];
+                for (i, &val) in arr.iter().enumerate() {
+                    v[i] = val as i32;
+                }
+                v[idx] = v[idx].saturating_add(delta);
+                *self = ToolArray::Heap(v.into_boxed_slice());
+            }
+            ToolArray::Heap(slice) => {
+                if idx >= slice.len() {
+                    let mut v = vec![0i32; eff_len];
+                    v[..slice.len()].copy_from_slice(slice);
+                    v[idx] = v[idx].saturating_add(delta);
+                    *self = ToolArray::Heap(v.into_boxed_slice());
+                } else {
+                    slice[idx] = slice[idx].saturating_add(delta);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn sum_positive(&self, num_tools: usize) -> i64 {
+        match self {
+            ToolArray::Inline(arr) => arr[..num_tools.min(8)]
+                .iter()
+                .map(|&x| (x as i64).max(0))
+                .sum(),
+            ToolArray::Heap(slice) => slice[..num_tools.min(slice.len())]
+                .iter()
+                .map(|&x| (x as i64).max(0))
+                .sum(),
+        }
+    }
+
+    pub fn to_vec(&self, num_tools: usize) -> Vec<i32> {
+        match self {
+            ToolArray::Inline(arr) => arr[..num_tools.min(8)].iter().map(|&x| x as i32).collect(),
+            ToolArray::Heap(slice) => slice[..num_tools.min(slice.len())].to_vec(),
+        }
+    }
+}
+
 /// Fast 8-bit chunked lookup table for remaining sum over `done` masks.
 #[derive(Clone, Debug)]
 pub struct ChunkSumTable {
@@ -341,6 +462,7 @@ pub struct StateCore<B: BitSet> {
     pub rank: u32,
     pub keys: KeyArray,
     pub shop_counts: ShopCountArray,
+    pub tools: ToolArray,
     pub equips: Option<Box<[(i64, i64, i64)]>>,
     pub done: B,
 }
@@ -353,6 +475,7 @@ pub struct TowerCore<B: BitSet> {
     pub num_keys: usize,
     pub num_counters: usize,
     pub num_equip_slots: usize,
+    pub num_tool_slots: usize,
     pub event_bytes: usize,
     pub group_bytes: usize,
 
@@ -477,9 +600,52 @@ pub struct TowerCore<B: BitSet> {
     pub npv_hp_per_xp: f64,
     pub npv_hp_per_stat: f64,
     pub bucket_mask: B,
+
+    pub cell_floors: Box<[i32]>,
+    pub step_into_trigger_mask: B,
+    pub step_into_item_mask: B,
+    pub step_into_cells: Box<[u32]>,
+    pub event_dests: Box<[Option<u32>]>,
+    pub dest_event_mask: B,
+    pub event_forbid_prereqs: Box<[Option<B>]>,
+    pub forbid_list: Box<[(usize, B)]>,
+    pub temp_lock_group_rules: Box<[(usize, B, B)]>,
+    pub blocked_any: Box<[(usize, B)]>,
+    pub atk_double_rules: Box<[(B, B)]>,
+    pub has_dynamic_reach: bool,
+    pub has_stat_reset_or_pct: bool,
+    pub escalating_cids: Box<[usize]>,
 }
 
 impl<B: BitSet> TowerCore<B> {
+    #[inline]
+    pub fn effective_attack_vs(&self, index: usize, attack: i64, done: &B) -> i64 {
+        let mut eff = attack;
+        for (imask, tmask) in self.atk_double_rules.iter() {
+            if tmask.test(index) && done.intersects(imask) {
+                eff = eff.saturating_mul(2);
+            }
+        }
+        eff
+    }
+
+    #[inline]
+    pub fn escalating_buy_sum(&self, sc: &ShopCountArray) -> u32 {
+        let mut s = 0u32;
+        for &cid in self.escalating_cids.iter() {
+            s = s.saturating_add(sc.get(cid));
+        }
+        s
+    }
+
+    #[inline]
+    pub fn total_keys(&self, keys: &KeyArray) -> i32 {
+        let mut s = 0i32;
+        for c in 0..self.num_keys {
+            s = s.saturating_add(keys.get(c));
+        }
+        s
+    }
     #[inline]
     pub fn rem_potions(&self, done: &B) -> i64 {
         self.hp_sum.remaining(done)

@@ -4,7 +4,7 @@ use crate::model::{StateCore, TowerCore};
 
 impl<B: BitSet> TowerCore<B> {
     #[inline]
-    pub fn zero_loss_mask(&self, attack: i64, defense: i64, ward: i64) -> B {
+    pub fn zero_loss_mask(&self, attack: i64, defense: i64, ward: i64, done: &B) -> B {
         let mut zmask = B::zero(self.words);
         for (enemy, mask) in self.monster_groups.iter() {
             if enemy.vampire_ratio != 0.0 {
@@ -14,6 +14,29 @@ impl<B: BitSet> TowerCore<B> {
                 == Some(0)
             {
                 zmask.or_assign(mask);
+            }
+        }
+        if !self.atk_double_rules.is_empty() {
+            let mut double_targets = B::zero(self.words);
+            for (imask, tmask) in self.atk_double_rules.iter() {
+                if done.intersects(imask) {
+                    double_targets.or_assign(tmask);
+                }
+            }
+            if !double_targets.is_zero() {
+                let atk2 = attack.saturating_mul(2);
+                for (enemy, mask) in self.monster_groups.iter() {
+                    if enemy.vampire_ratio != 0.0 || !mask.intersects(&double_targets) {
+                        continue;
+                    }
+                    if battle_loss_enemy(enemy, atk2, defense, ward, self.use_ward, self.difficulty, 0)
+                        == Some(0)
+                    {
+                        let mut sub_m = B::zero(self.words);
+                        sub_m.assign_and(mask, &double_targets);
+                        zmask.or_assign(&sub_m);
+                    }
+                }
             }
         }
         zmask.and_not_assign(&self.mutated_monster_mask);
@@ -51,9 +74,10 @@ impl<B: BitSet> TowerCore<B> {
             return (state, vis, raw_contacts, blocked, taken_indices);
         }
 
-        let mut last_stats: Option<(i64, i64, i64)> = None;
+        let mut last_stats: Option<(i64, i64, i64, u32)> = None;
         let mut zmask = B::zero(self.words);
         let mut sub = B::zero(self.words);
+        let check_vis_shrink = !self.is_symmetric || self.has_dynamic_reach || !self.dest_event_mask.is_zero();
 
         loop {
             let still_defer = defer_leaf_hp && !state.done.contains_all(&self.vampire_mask);
@@ -87,7 +111,7 @@ impl<B: BitSet> TowerCore<B> {
                             &blocked,
                             index,
                         );
-                        if !self.is_symmetric && vis.intersects_not(&nv) {
+                        if check_vis_shrink && vis.intersects_not(&nv) {
                             oneway_skip.set(index);
                             continue;
                         }
@@ -106,10 +130,16 @@ impl<B: BitSet> TowerCore<B> {
                 continue;
             }
 
-            let cur_stats = (state.attack, state.defense, state.ward);
+            let mut cross_active = 0u32;
+            for (ri, (imask, _)) in self.atk_double_rules.iter().enumerate() {
+                if ri < 32 && state.done.intersects(imask) {
+                    cross_active |= 1u32 << ri;
+                }
+            }
+            let cur_stats = (state.attack, state.defense, state.ward, cross_active);
             if last_stats != Some(cur_stats) {
                 last_stats = Some(cur_stats);
-                zmask = self.zero_loss_mask(state.attack, state.defense, state.ward);
+                zmask = self.zero_loss_mask(state.attack, state.defense, state.ward, &state.done);
             }
 
             sub.assign_and_or2(&rem, &zmask, &self.other_free_mask);
@@ -128,7 +158,7 @@ impl<B: BitSet> TowerCore<B> {
                             &blocked,
                             index,
                         );
-                        if !self.is_symmetric && vis.intersects_not(&nv) {
+                        if check_vis_shrink && vis.intersects_not(&nv) {
                             oneway_skip.set(index);
                             continue;
                         }

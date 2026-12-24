@@ -53,6 +53,9 @@ def _state_fits_rust_int_bounds(state) -> bool:
     for eq in getattr(state, "equips", ()):
         if not (_fits_i64(eq[0]) and _fits_i64(eq[1]) and _fits_i64(eq[2])):
             return False
+    for tq in getattr(state, "tools", ()):
+        if not _fits_i32(tq):
+            return False
     return True
 
 
@@ -96,6 +99,7 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
     max_lp = max(0, int(getattr(init, "lp", 0)))
     max_keys = [max(0, int(k)) for k in init.keys]
     scale_factors = []
+    pct_factors = []
 
     for e in tower.events:
         k = e.kind
@@ -176,7 +180,7 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
                 return False
             scale_factors.append(tuple(int(x) for x in v))
         elif k == "trade":
-            _cur_s, cost, dh, da, dd, dw, kd = v
+            _cur_s, cost, dh, da, dd, dw, kd = v[:7]
             if not (
                 _fits_i64(cost)
                 and _fits_i64(dh)
@@ -208,6 +212,44 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
                         return False
                     if 0 <= ci < len(max_keys) and qi > 0:
                         max_keys[ci] += qi
+            if len(v) > 7 and v[7]:
+                for ts, tq in v[7]:
+                    if not (0 <= int(ts) < 64 and _fits_i32(tq)):
+                        return False
+        elif k == "tool":
+            t_slot, t_qty = v
+            if not (0 <= int(t_slot) < 64 and _fits_i32(t_qty)):
+                return False
+        elif k == "stat_reset":
+            nhp, natk, ndef, nward = v
+            for sv in (nhp, natk, ndef, nward):
+                if sv is not None and not _fits_i64(sv):
+                    return False
+            if nhp is not None and int(nhp) > max_hp:
+                max_hp = int(nhp)
+            if natk is not None and int(natk) > max_atk:
+                max_atk = int(natk)
+            if ndef is not None and int(ndef) > max_def:
+                max_def = int(ndef)
+            if nward is not None and int(nward) > max_ward:
+                max_ward = int(nward)
+        elif k == "pct_stat":
+            if len(v) < 4 or any(not _fits_i64(x) for x in v[:4]):
+                return False
+            atk_n, atk_d, def_n, def_d = (int(x) for x in v[:4])
+            if (atk_n != 0 and atk_d == 0) or (def_n != 0 and def_d == 0):
+                return False
+            pct_factors.append((atk_n, atk_d, def_n, def_d))
+        elif k == "gauntlet":
+            for ge in v:
+                if not _enemy_fits_i64(ge):
+                    return False
+                gx = int(ge[3])
+                gg = int(ge[8]) if len(ge) > 8 else 0
+                if gx > 0:
+                    max_xp += gx
+                if gg > 0:
+                    max_gold += gg
 
     for t, a, d, m in getattr(tower, "growth", ()):
         if not (_fits_i64(t) and _fits_i64(a) and _fits_i64(d) and _fits_i64(m)):
@@ -333,6 +375,14 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
         if ward_d > 0 and ward_n > ward_d:
             max_ward = (max_ward * ward_n) // ward_d
 
+    for atk_n, atk_d, def_n, def_d in pct_factors:
+        if atk_n > 0 and atk_d > 0:
+            max_atk += (max_atk * atk_n) // atk_d + 1
+        if def_n > 0 and def_d > 0:
+            max_def += (max_def * def_n) // def_d + 1
+    if getattr(tower, "atk_double_rules", ()):
+        max_atk *= 2
+
     if not (
         max_hp <= _I64_MAX
         and max_atk <= _I64_MAX
@@ -356,7 +406,9 @@ def _tower_static_fits_rust_int_bounds(tower, analysis=None) -> bool:
     return True
 
 
-def tower_fits_rust_int_bounds(tower, analysis=None, start_node=None, hp_bound_gt=None) -> bool:
+def tower_fits_rust_int_bounds(
+    tower, analysis=None, start_node=None, hp_bound_gt=None, start_nodes=None
+) -> bool:
     """Return True iff tower, analysis, and dynamic root safely fit Rust i64/i32 bounds."""
     if analysis is not None:
         cached = getattr(analysis, "_rust_int_bounds_ok", None)
@@ -370,6 +422,10 @@ def tower_fits_rust_int_bounds(tower, analysis=None, start_node=None, hp_bound_g
             return False
     if start_node is not None and not _state_fits_rust_int_bounds(start_node.state):
         return False
+    if start_nodes:
+        for sn in start_nodes:
+            if not _state_fits_rust_int_bounds(sn.state):
+                return False
     if hp_bound_gt is not None and not _fits_i64(hp_bound_gt):
         return False
     return True
@@ -469,6 +525,18 @@ def encode_enemy_tuple(enemy):
     return (base_tup, extra_tup)
 
 
+def pack_mask_u32_f64(mask: int) -> list:
+    """Encode an arbitrary non-negative Python bitmask into lossless u32 f64 limbs."""
+    im = int(mask or 0)
+    if im <= 0:
+        return [0.0]
+    limbs = []
+    while im:
+        limbs.append(float(im & 0xFFFFFFFF))
+        im >>= 32
+    return [float(len(limbs)), *limbs]
+
+
 def encode_heur_spec(spec):
     """Convert Python _rust_heur_spec tuple into Rust FFI PyHeurSpecTuple."""
     kind = spec[0]
@@ -504,6 +572,14 @@ def encode_heur_spec(spec):
     if kind == "max_ad_exchange":
         _, atk_bias, key_val_scale, hp_frac, cash_discount = spec
         return (4, (float(atk_bias), float(key_val_scale), float(hp_frac), float(cash_discount)), False, None)
+    if kind == "stage_local_shop":
+        _, atk_w, def_w, gold_rate, xp_rate, def_overflow_damp, params = spec
+        return (
+            8,
+            (float(atk_w), float(def_w), float(gold_rate), float(xp_rate)),
+            bool(def_overflow_damp),
+            [float(x) for x in params],
+        )
     return (3, (0.0, 0.0, 0.0, 0.0), False, None)
 
 
@@ -535,6 +611,7 @@ class RustTowerBridge:
         group_bytes,
         use_ir_state,
         uses_equip_state,
+        uses_tool_state,
     ):
         self.core = raw_core
         self.tower = tower
@@ -545,6 +622,7 @@ class RustTowerBridge:
         self.group_bytes = group_bytes
         self._use_ir_state = use_ir_state
         self._uses_equip_state = uses_equip_state
+        self._uses_tool_state = uses_tool_state
 
     @classmethod
     def from_analysis(cls, tower, analysis):
@@ -553,14 +631,28 @@ class RustTowerBridge:
             raise RuntimeError("Rust core extension is not loaded")
 
         num_events = len(tower.events)
-        num_groups = len(getattr(tower, "groups", ()))
+        num_groups = max(
+            len(getattr(tower, "groups", ())),
+            len(getattr(tower, "edges", ())),
+        )
         event_bytes = max(1, (num_events + 7) // 8)
         group_bytes = max(1, (num_groups + 7) // 8)
 
         cells = sorted(tower.parts.keys())
         cell_to_id = {c: i for i, c in enumerate(cells)}
         id_to_cell = list(cells)
-        for extra_c in (tower.initial.at, tower.exit_at, tower.boss_at, *(tower.cells or ())):
+        portals = getattr(tower, "portals", None) or {}
+        ev_dests = getattr(tower, "event_dests", None) or {}
+        extra_cells = [
+            tower.initial.at,
+            tower.exit_at,
+            tower.boss_at,
+            *(tower.cells or ()),
+            *(e.at for e in tower.events),
+            *(portals.get(e.at, e.at) for e in tower.events),
+            *ev_dests.values(),
+        ]
+        for extra_c in extra_cells:
             if extra_c is not None and extra_c not in cell_to_id:
                 cell_to_id[extra_c] = len(id_to_cell)
                 id_to_cell.append(extra_c)
@@ -579,7 +671,9 @@ class RustTowerBridge:
         exit_cell = cell_to_id[tower.exit_at]
 
         event_specs = []
-        for e in tower.events:
+        gauntlet_specs = []
+        trade_td_map = getattr(tower, "trade_tool_deltas", None) or {}
+        for ev_idx, e in enumerate(tower.events):
             k = e.kind
             v = e.value
             if k == "monster":
@@ -620,21 +714,39 @@ class RustTowerBridge:
             elif k == "scale":
                 event_specs.append((11, None, 0, 0, 0, 0, 0, [], [int(x) for x in v]))
             elif k == "trade":
-                cur_s, cost, dh, da, dd, dw, kd = v
+                cur_s, cost, dh, da, dd, dw, kd = v[:7]
                 kp = [(int(c), int(q)) for c, q in _key_pairs(kd)] if kd else []
-                event_specs.append((
-                    12,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    0,
-                    kp,
-                    [_CURRENCY_MAP.get(cur_s, 0), int(cost), int(dh), int(da), int(dd), int(dw)],
-                ))
+                td = trade_td_map.get(e.at, ()) or (v[7] if len(v) > 7 else ())
+                extra = [_CURRENCY_MAP.get(cur_s, 0), int(cost), int(dh), int(da), int(dd), int(dw)]
+                for t_slot, t_qty in (td or ()):
+                    extra.append(int(t_slot))
+                    extra.append(int(t_qty))
+                event_specs.append((12, None, 0, 0, 0, 0, 0, kp, extra))
+            elif k == "tool":
+                t_slot, t_qty = v
+                event_specs.append((13, None, 0, 0, 0, int(t_qty), int(t_slot), [], []))
+            elif k == "stat_reset":
+                nhp, natk, ndef, nward = v
+                extra = [
+                    0 if nhp is None else 1,
+                    0 if nhp is None else int(nhp),
+                    0 if natk is None else 1,
+                    0 if natk is None else int(natk),
+                    0 if ndef is None else 1,
+                    0 if ndef is None else int(ndef),
+                    0 if nward is None else 1,
+                    0 if nward is None else int(nward),
+                ]
+                event_specs.append((14, None, 0, 0, 0, 0, 0, [], extra))
+            elif k == "pct_stat":
+                event_specs.append((15, None, 0, 0, 0, 0, 0, [], [int(x) for x in v[:4]]))
+            elif k == "breakable":
+                event_specs.append((16, None, 0, 0, 0, 0, 0, [], []))
+            elif k == "gauntlet":
+                event_specs.append((17, None, 0, 0, 0, 0, 0, [], []))
+                gauntlet_specs.append((int(ev_idx), [encode_enemy_tuple(ge) for ge in v]))
             else:
-                event_specs.append((13, None, 0, 0, 0, 0, 0, [], []))
+                event_specs.append((18, None, 0, 0, 0, 0, 0, [], []))
 
         prereqs = getattr(tower, "event_prereqs", None) or {}
         prereq_pairs = [
@@ -649,7 +761,9 @@ class RustTowerBridge:
         ]
 
         shop_specs = []
-        shops = getattr(tower, "shops", ())
+        shops = getattr(analysis, "shops", None)
+        if shops is None:
+            shops = getattr(tower, "shops", ())
         shop_unlock_mask = getattr(tower, "shop_unlock_mask", None) or {}
         for sidx, sh in enumerate(shops):
             pkind = _PRICING_MAP.get(sh.pricing[0], 0)
@@ -723,10 +837,13 @@ class RustTowerBridge:
         num_counters = len(init_sc)
         uses_equip_state = bool(getattr(tower, "uses_equip_state", False))
         num_equip_slots = len(getattr(tower.initial, "equips", ()))
+        num_tool_slots = len(getattr(tower.initial, "tools", ()) or ())
+        uses_tool_state = bool(getattr(tower, "uses_tool_state", False) or num_tool_slots > 0)
         use_ir_state = bool(
             getattr(tower, "uses_gold_state", False)
             or getattr(tower, "uses_lp_state", False)
             or uses_equip_state
+            or uses_tool_state
             or isinstance(tower.initial, IRState)
         )
         boss_idx = tower.event_at.get(tower.boss_at) if getattr(tower, "boss_at", None) is not None else None
@@ -804,13 +921,15 @@ class RustTowerBridge:
             [si for si in range(len(shops)) if sm & (1 << si)]
             for sm in getattr(analysis, "group_shop_mask", ())
         ]
+        shop_vis_raw = getattr(analysis, "shop_vis_mask", ())
         shop_vis_mask_bytes = [
             int_to_le_bytes(m, group_bytes)
-            for m in getattr(analysis, "shop_vis_mask", ())
+            for m in shop_vis_raw[: len(shops)]
         ]
+        shop_adj_raw = getattr(analysis, "shop_adj_origins", ())
         shop_adj_origins = [
             [(int(gbit.bit_length() - 1), int(cell_to_id[pos])) for gbit, pos in opts]
-            for opts in getattr(analysis, "shop_adj_origins", ())
+            for opts in shop_adj_raw[: len(shops)]
         ]
         all_shop_vis_bytes = int_to_le_bytes(getattr(analysis, "_all_shop_vis_mask", 0), group_bytes)
         ever_c = getattr(analysis, "group_ever_contacts", None)
@@ -958,6 +1077,69 @@ class RustTowerBridge:
             int_to_le_bytes(getattr(analysis, "s1_bucket_mask", getattr(analysis, "work_mask", 0)), event_bytes),
         )
 
+        cell_floors = [
+            int(c[0]) if (isinstance(c, tuple) and len(c) >= 1 and isinstance(c[0], int)) else 0
+            for c in id_to_cell
+        ]
+        step_into_trigger_bytes = int_to_le_bytes(
+            getattr(tower, "step_into_trigger_mask", 0), event_bytes
+        )
+        step_into_item_bytes = int_to_le_bytes(
+            getattr(tower, "step_into_item_mask", 0), event_bytes
+        )
+        step_into_cells = [int(cell_to_id[portals.get(e.at, e.at)]) for e in tower.events]
+        event_dest_pairs = [
+            (int(idx), int(cell_to_id[dst]))
+            for idx, dst in ev_dests.items()
+            if dst in cell_to_id
+        ]
+        forbid_map = getattr(tower, "event_forbid_prereqs", None) or {}
+        forbid_pairs = [
+            (int(idx), int_to_le_bytes(fmask, event_bytes))
+            for idx, fmask in forbid_map.items()
+            if fmask
+        ]
+        temp_lock_rules = [
+            (
+                int(gbit.bit_length() - 1),
+                int_to_le_bytes(tbit, event_bytes),
+                int_to_le_bytes(rbit, event_bytes),
+            )
+            for gbit, tbit, rbit in (getattr(tower, "temp_lock_group_rules", None) or ())
+            if gbit > 0
+        ]
+        blocked_any_pairs = [
+            (int(gbit.bit_length() - 1), int_to_le_bytes(amask, event_bytes))
+            for gbit, amask in (getattr(tower, "blocked_any", None) or ())
+            if gbit > 0 and amask
+        ]
+        atk_double_pairs = [
+            (int_to_le_bytes(im, event_bytes), int_to_le_bytes(tm, event_bytes))
+            for im, tm in (getattr(tower, "atk_double_rules", None) or ())
+            if im and tm
+        ]
+        esc_cid_set = set()
+        for sh_all in getattr(tower, "shops", ()) or ():
+            cid_a = int(getattr(sh_all, "counter_id", -1))
+            pr_a = getattr(sh_all, "pricing", ()) or ()
+            if cid_a >= 0 and pr_a and pr_a[0] in ("linear", "quadratic", "square"):
+                if len(pr_a) < 3 or int(pr_a[2]) > 0:
+                    esc_cid_set.add(cid_a)
+        r3_stage = (
+            int(num_tool_slots),
+            cell_floors,
+            step_into_trigger_bytes,
+            step_into_item_bytes,
+            step_into_cells,
+            event_dest_pairs,
+            forbid_pairs,
+            temp_lock_rules,
+            blocked_any_pairs,
+            atk_double_pairs,
+            gauntlet_specs,
+            sorted(esc_cid_set),
+        )
+
         raw = _EXT.PyRustTowerCore(
             num_events,
             num_groups,
@@ -1003,6 +1185,7 @@ class RustTowerBridge:
             r2_cuts,
             r2_monsters_goal,
             r2_npv,
+            r3_stage,
         )
         return cls(
             raw,
@@ -1014,6 +1197,7 @@ class RustTowerBridge:
             group_bytes,
             use_ir_state,
             uses_equip_state,
+            uses_tool_state,
         )
 
     def bit_tier(self) -> str:
@@ -1038,15 +1222,21 @@ class RustTowerBridge:
             [int(c) for c in (state.shop_counts if is_ir else getattr(state, "shop_counts", ()))],
             int(state.lp if is_ir else getattr(state, "lp", 0)),
             [(int(a), int(d), int(w)) for a, d, w in (state.equips if is_ir else getattr(state, "equips", ()))],
+            [int(t) for t in (state.tools if is_ir else getattr(state, "tools", ()))],
         )
 
+    def _encode_start_tuple(self, state):
+        enc = self._encode_state(state)
+        return (enc[:9], enc[9:])
+
     def _decode_state(self, tup, force_ir=False):
-        (at_cell, hp, atk, df, wd, xp, rank, keys, done_b), (gold, sc, lp, equips) = tup
+        (at_cell, hp, atk, df, wd, xp, rank, keys, done_b), (gold, sc, lp, equips, tools_v) = tup
         at = self.id_to_cell[at_cell]
         done = le_bytes_to_int(done_b)
         keys_t = tuple(keys)
         if self._use_ir_state or force_ir:
             eq_t = tuple(tuple(x) for x in equips) if (self._uses_equip_state or equips) else ()
+            tl_t = tuple(int(x) for x in tools_v) if (self._uses_tool_state or tools_v) else ()
             return IRState(
                 at=at,
                 hp=hp,
@@ -1061,6 +1251,7 @@ class RustTowerBridge:
                 shop_counts=tuple(sc),
                 lp=lp,
                 equips=eq_t,
+                tools=tl_t,
             )
         return State(at, hp, atk, df, wd, xp, rank, keys_t, done)
 
@@ -1166,12 +1357,20 @@ class RustTowerBridge:
         heur_spec,
         start_node,
         *,
+        start_nodes=None,
         hp_bound_gt=None,
         deadline=None,
         extra_doors=0,
         allowed_event_mask=None,
         target_done=None,
         target_comp=None,
+        target_req_mask=0,
+        target_any_mask=0,
+        require_vis_mask=0,
+        min_total_keys=0,
+        shop_bucketing=False,
+        anchor_pool_out=None,
+        extra_solutions_out=None,
         enable_macros=False,
         stop_on_first=False,
         lazy_hp=True,
@@ -1185,7 +1384,9 @@ class RustTowerBridge:
         score_mode="hp",
     ):
         deadline_secs = None if deadline is None else max(0.0, deadline - perf_counter())
+        all_seeds = [start_node] + (list(start_nodes) if start_nodes else [])
         args = self._encode_state(start_node.state)
+        extra_starts_arg = [self._encode_start_tuple(sn.state) for sn in all_seeds[1:]]
         hp_buy_mode = (1 if allow_hp_buys else 0) | (2 if defer_hp_buys else 0)
         opts = (
             int(width),
@@ -1209,17 +1410,34 @@ class RustTowerBridge:
             None if target_comp is None else int_to_le_bytes(target_comp, self.group_bytes),
             int_to_le_bytes(unreachable_hp, self.event_bytes),
         )
+        want_anchors = anchor_pool_out is not None
+        has_stage_opts = bool(
+            min_total_keys > 0
+            or shop_bucketing
+            or want_anchors
+            or target_req_mask
+            or target_any_mask
+            or require_vis_mask
+        )
+        stage_opts = (
+            (
+                int(min_total_keys),
+                bool(shop_bucketing),
+                bool(want_anchors),
+                int_to_le_bytes(target_req_mask, self.event_bytes) if target_req_mask else None,
+                int_to_le_bytes(target_any_mask, self.event_bytes) if target_any_mask else None,
+                int_to_le_bytes(require_vis_mask, self.group_bytes) if require_vis_mask else None,
+            )
+            if has_stage_opts
+            else None
+        )
         (
-            sol_actions,
-            _sol_hp,
-            near_actions,
-            _near_hp,
-            expanded,
-            ds,
-            dbe,
-            dbd,
-            dpg,
-        ) = self.core.bucketed_beam_search(*args, opts, masks, encode_heur_spec(heur_spec))
+            (sol_sidx, sol_actions, _sol_hp, near_sidx, near_actions, _near_hp),
+            (extra_sols, raw_anchors, expanded),
+            (ds, dbe, dbd, dpg),
+        ) = self.core.bucketed_beam_search(
+            *args, opts, masks, encode_heur_spec(heur_spec), extra_starts_arg, stage_opts
+        )
 
         if diagnostics is not None:
             (
@@ -1265,8 +1483,22 @@ class RustTowerBridge:
                 if si < len(diagnostics.pareto_group_sizes):
                     diagnostics.pareto_group_sizes[si] += cnt
 
-        sol_node = self._replay_actions(start_node, sol_actions)
-        near_node = self._replay_actions(start_node, near_actions)
+        sol_root = all_seeds[sol_sidx] if 0 <= int(sol_sidx) < len(all_seeds) else start_node
+        near_root = all_seeds[near_sidx] if 0 <= int(near_sidx) < len(all_seeds) else start_node
+        sol_node = self._replay_actions(sol_root, sol_actions)
+        near_node = self._replay_actions(near_root, near_actions)
+        if extra_solutions_out is not None and extra_sols:
+            for es_idx, es_acts, _es_hp in extra_sols:
+                es_root = all_seeds[es_idx] if 0 <= int(es_idx) < len(all_seeds) else start_node
+                es_node = self._replay_actions(es_root, es_acts)
+                if es_node is not None:
+                    extra_solutions_out.append(es_node)
+        if anchor_pool_out is not None and raw_anchors:
+            for ai, (asc, as_idx, as_acts) in enumerate(raw_anchors):
+                as_root = all_seeds[as_idx] if 0 <= int(as_idx) < len(all_seeds) else start_node
+                as_node = self._replay_actions(as_root, as_acts)
+                if as_node is not None:
+                    anchor_pool_out[("rust_anchor", ai)] = (float(asc), as_node)
         return sol_node, near_node, int(expanded)
 
     def bench_trajectory(self, state, actions, iterations):

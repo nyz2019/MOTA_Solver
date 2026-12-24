@@ -8,29 +8,26 @@ passing a multi-objective Pareto frontier of diverse ``Node`` seeds between
 stages so the final winning ``Node`` maintains an unbroken parent chain from
 ``tower.initial`` through ``tower.exit_at`` (or the deepest reached milestone).
 """
-
 from __future__ import annotations
-
 import copy
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from time import perf_counter
 from typing import Callable, Iterable, Sequence
-
 from mota.ir import Node, StaticTowerIR
 from mota.lns_polish import windowed_exact_polish
+from mota.rust_core import pack_mask_u32_f64
 from mota.static_solver import (
     TowerAnalysis,
     _shop_exchange_priority,
     _smooth_stat_priority,
+    _tower_battle_loss,
     bucketed_beam_search,
 )
-
 
 @dataclass(frozen=True)
 class StageMilestone:
     """One topological zone stage in a multi-stage relay plan."""
-
     index: int
     max_floor: int
     next_floor: int | None
@@ -39,11 +36,9 @@ class StageMilestone:
     reasons: tuple[str, ...] = ()
     is_final: bool = False
 
-
 @dataclass
 class StageRunSummary:
     """Telemetry for a single relay stage."""
-
     stage_index: int
     max_floor: int
     next_floor: int | None
@@ -60,11 +55,9 @@ class StageRunSummary:
     elapsed_sec: float
     reached: bool
 
-
 @dataclass
 class StagedRelayResult:
     """Result returned by ``solve_staged_relay``."""
-
     best_node: Node | None
     full_solved: bool
     deepest_stage_index: int
@@ -75,12 +68,10 @@ class StagedRelayResult:
     total_expanded: int = 0
     elapsed_sec: float = 0.0
 
-
 def _floor_sequence(tower: StaticTowerIR) -> list[int]:
     """Return sorted floor numbers present in ``tower.cells``."""
     floors = sorted({int(pos[0]) for pos in tower.cells})
     return floors
-
 
 def _portal_targets_from_floor(
     tower: StaticTowerIR,
@@ -115,7 +106,6 @@ def _portal_targets_from_floor(
                     mask |= 1 << cid
     return mask
 
-
 def _event_mask_up_to_floor(tower: StaticTowerIR, max_floor: int) -> int:
     """Build bitmask of all events located on floors ``<= max_floor`` plus prereqs.
 
@@ -124,16 +114,9 @@ def _event_mask_up_to_floor(tower: StaticTowerIR, max_floor: int) -> int:
     """
     sp_defs = getattr(tower, "spatial_tool_defs", None) or ()
     n_regular_tools = len(getattr(tower, "tool_defs", None) or ())
-    break_slot_indices = {
-        n_regular_tools + idx
-        for idx, sp in enumerate(sp_defs)
-        if type(sp).__name__ == "BreakSpec"
-    }
+    break_slot_indices = {n_regular_tools + idx for idx, sp in enumerate(sp_defs) if type(sp).__name__ == "BreakSpec"}
     init_tools = getattr(tower.initial, "tools", ()) or ()
-    has_break_tool = any(
-        slot < len(init_tools) and int(init_tools[slot]) > 0
-        for slot in break_slot_indices
-    )
+    has_break_tool = any(slot < len(init_tools) and int(init_tools[slot]) > 0 for slot in break_slot_indices)
     if not has_break_tool and break_slot_indices:
         for ev in tower.events:
             if int(ev.at[0]) <= max_floor and ev.kind == "tool":
@@ -141,7 +124,6 @@ def _event_mask_up_to_floor(tower: StaticTowerIR, max_floor: int) -> int:
                 if isinstance(slot, int) and slot in break_slot_indices:
                     has_break_tool = True
                     break
-
     mask = 0
     for idx, ev in enumerate(tower.events):
         if int(ev.at[0]) <= max_floor:
@@ -158,7 +140,6 @@ def _event_mask_up_to_floor(tower: StaticTowerIR, max_floor: int) -> int:
                 mask |= req
                 changed = True
     return mask
-
 
 def discover_stage_milestones(
     tower: StaticTowerIR,
@@ -179,7 +160,6 @@ def discover_stage_milestones(
     """
     if analysis is None:
         analysis = TowerAnalysis(tower)
-
     floors = _floor_sequence(tower)
     if not floors:
         return [
@@ -193,11 +173,9 @@ def discover_stage_milestones(
                 is_final=True,
             )
         ]
-
     start_floor = int(tower.initial.at[0])
     exit_floor = int(tower.exit_at[0])
     effective_cap = exit_floor if stop_at_floor is None else min(int(stop_at_floor), exit_floor)
-
     # Collect per-floor topological bottleneck scores & reasons.
     floor_reasons: dict[int, list[str]] = {}
     floor_score: dict[int, float] = {}
@@ -209,7 +187,6 @@ def discover_stage_milestones(
         lst = floor_reasons.setdefault(f, [])
         if reason not in lst:
             lst.append(reason)
-
     cross_mask = int(getattr(tower, "cross_event_mask", 0) or 0)
     for ev_idx, ev in enumerate(tower.events):
         f = int(ev.at[0])
@@ -224,7 +201,6 @@ def discover_stage_milestones(
         elif ev.kind == "stat" and isinstance(ev.value, tuple) and len(ev.value) >= 2:
             if max(int(ev.value[0]), int(ev.value[1])) >= 10:
                 _add(f, 2.2, "major_equip")
-
     temp_locks = getattr(tower, "temp_cell_locks", None) or {}
     lock_floors: dict[int, int] = {}
     for pos in temp_locks:
@@ -232,11 +208,9 @@ def discover_stage_milestones(
         lock_floors[f] = lock_floors.get(f, 0) + 1
     for f, cnt in lock_floors.items():
         _add(f, 4.5 + min(2.0, 0.2 * cnt), f"temp_lock({cnt})")
-
     for shop in getattr(tower, "shops", ()) or ():
         if getattr(shop, "at", None) is not None:
             _add(int(shop.at[0]), 2.5, "shop_unlock")
-
     # Score floors containing cells gated by cross-floor prerequisite events (e.g. secret bypasses).
     n_all_ev = len(tower.events)
     cross_gate_floors: set[int] = set()
@@ -252,7 +226,6 @@ def discover_stage_milestones(
                 break
     for cf in cross_gate_floors:
         _add(cf, 5.2, "cross_floor_gate")
-
     # Identify cross-zone upward staircase chokepoints (floors with a single upward portal).
     up_portals: dict[int, list[tuple[tuple[int, int, int], tuple[int, int, int]]]] = {}
     for src, dst in tower.portals.items():
@@ -261,7 +234,6 @@ def discover_stage_milestones(
     for f, ups in up_portals.items():
         if len(ups) == 1:
             _add(f, 0.8, "single_up_stair")
-
     # Small towers do not need multi-stage splitting unless explicitly capped.
     usable_floors = [f for f in floors if start_floor <= f <= effective_cap]
     if len(usable_floors) <= max(min_floor_span + 2, 4) and stop_at_floor is None:
@@ -276,7 +248,6 @@ def discover_stage_milestones(
                 is_final=True,
             )
         ]
-
     # Select well-spaced intermediate milestone floors greedily by score while respecting min_floor_span.
     max_intermediates = max(0, max_stages - 1)
     floor_pos = {f: idx for idx, f in enumerate(usable_floors)}
@@ -303,7 +274,6 @@ def discover_stage_milestones(
             break
         if all(abs(floor_pos[f] - floor_pos[c]) >= min_floor_span for c in chosen):
             chosen.append(f)
-
     # If a very large tower had sparse explicit bottlenecks, add evenly spaced fallback milestones.
     span = len(usable_floors) - 1
     if not chosen and span >= max(min_floor_span * 2, 12) and max_intermediates > 0:
@@ -314,9 +284,7 @@ def discover_stage_milestones(
             if f not in chosen:
                 chosen.append(f)
                 floor_reasons.setdefault(f, []).append("zone_stride")
-
     chosen.sort()
-
     milestones: list[StageMilestone] = []
     for stage_idx, mf in enumerate(chosen):
         pos_i = floor_pos[mf]
@@ -335,7 +303,6 @@ def discover_stage_milestones(
                 is_final=False,
             )
         )
-
     # Final stage: either reach tower.exit_at or reach stop_at_floor's next floor.
     if stop_at_floor is not None and effective_cap < exit_floor:
         pos_cap = floor_pos.get(effective_cap, len(usable_floors) - 1)
@@ -366,9 +333,7 @@ def discover_stage_milestones(
                 is_final=True,
             )
         )
-
     return milestones
-
 
 def _escalating_counter_ids(tower: StaticTowerIR | None) -> tuple[int, ...]:
     """Return all shared/escalating shop counter IDs whose price grows with count."""
@@ -393,14 +358,11 @@ def _escalating_counter_ids(tower: StaticTowerIR | None) -> tuple[int, ...]:
                 break
     return tuple(sorted(esc))
 
-
 def _crucial_item_event_mask(tower: StaticTowerIR | None) -> int:
     """Bitmask of permanent strategic events (cross/special items/pct_stat/major equipment/spatial tools) in ``tower``."""
     if tower is None:
         return 0
-    mask = int(getattr(tower, "cross_event_mask", 0) or 0) | int(
-        getattr(tower, "magic_immune_mask", 0) or 0
-    )
+    mask = int(getattr(tower, "cross_event_mask", 0) or 0) | int(getattr(tower, "magic_immune_mask", 0) or 0)
     sp_slots = set((getattr(tower, "spatial_tool_by_slot", None) or {}).keys())
     trade_tools = getattr(tower, "trade_tool_deltas", None) or {}
     for idx, ev in enumerate(getattr(tower, "events", ()) or ()):
@@ -413,17 +375,11 @@ def _crucial_item_event_mask(tower: StaticTowerIR | None) -> int:
                 mask |= 1 << idx
         elif ev.kind == "trade" and ev.at in trade_tools:
             mask |= 1 << idx
-        elif (
-            ev.kind == "stat"
-            and isinstance(ev.value, tuple)
-            and len(ev.value) >= 2
-            and int(ev.value[1]) >= 20
-        ):
+        elif (ev.kind == "stat" and isinstance(ev.value, tuple) and len(ev.value) >= 2 and int(ev.value[1]) >= 20):
             # Major mid/late-game equipment spikes (e.g. +20/+40/+100 swords & shields)
             # save multiple escalating shop buys without perturbing early +10 gear routing.
             mask |= 1 << idx
     return mask
-
 
 def _structural_prereq_event_mask(
     tower: StaticTowerIR | None,
@@ -504,7 +460,6 @@ def _structural_prereq_event_mask(
             out |= 1 << ei
     return out
 
-
 def _analyze_shared_counter_inflation(
     tower: StaticTowerIR,
     max_floor: int,
@@ -547,14 +502,12 @@ def _analyze_shared_counter_inflation(
             local_best[cid] = max(local_best.get(cid, 0.0), stat_gain)
         else:
             future_best[cid] = max(future_best.get(cid, 0.0), stat_gain)
-
     out: dict[int, tuple[float, float]] = {}
     for cid, loc_g in local_best.items():
         fut_g = future_best.get(cid, 0.0)
         if fut_g > loc_g > 0.0:
             out[cid] = (fut_g / loc_g, loc_g)
     return out
-
 
 def _seed_feature_vec(
     node: Node,
@@ -580,10 +533,7 @@ def _seed_feature_vec(
         + int(getattr(s, "wands", 0))
     )
     keys_tuple = getattr(s, "keys", ()) or ()
-    keys_sum = sum(
-        int(x) * (1 if i == 0 else (3 if i == 1 else 8))
-        for i, x in enumerate(keys_tuple)
-    )
+    keys_sum = sum(int(x) * (1 if i == 0 else (3 if i == 1 else 8)) for i, x in enumerate(keys_tuple))
     econ = int(getattr(s, "gold", 0)) + int(getattr(s, "xp", 0))
     sc = getattr(s, "shop_counts", ()) or ()
     if escalating_cids:
@@ -602,7 +552,6 @@ def _seed_feature_vec(
         perm_crucial,
     )
 
-
 def _dominates(a: tuple[int, ...], b: tuple[int, ...]) -> bool:
     """Return True if vector ``a`` Pareto-dominates ``b`` (all >= and at least one >)."""
     ge_all = True
@@ -615,89 +564,72 @@ def _dominates(a: tuple[int, ...], b: tuple[int, ...]) -> bool:
             gt_any = True
     return ge_all and gt_any
 
-
 def extract_pareto_seeds(
     nodes: Iterable[Node],
     *,
     max_seeds: int = 10,
     tower: StaticTowerIR | None = None,
 ) -> list[Node]:
-    """Retain a diverse Pareto-frontier set of relay seeds across resource axes.
-
-    Covers:
-    - Fewest escalating shop buys (anti-inflation anchor)
-    - Most crucial strategic items (cross / special items / pct_stat + spatial tools)
-    - Highest HP pool
-    - Highest ATK / highest DEF / highest ATK+DEF
-    - Highest preserved spatial tools + bombs
-    - Highest preserved keys and economic reserve (gold + xp)
-    - Remaining slots from non-dominated Pareto frontier ordered by composite potential
-    """
+    """Retain a diverse Pareto-frontier set of relay seeds with hard shop-buy bucketing."""
     dedup: dict[tuple, Node] = {}
     for nd in nodes:
         if nd is None:
             continue
         s = nd.state
         key = (
-            s.done,
-            s.at,
-            s.attack,
-            s.defense,
-            s.ward,
-            s.keys,
-            getattr(s, "bombs", 0),
-            getattr(s, "wands", 0),
-            getattr(s, "tools", ()),
-            getattr(s, "shop_counts", ()),
+            s.done, s.at, s.attack, s.defense, s.ward, s.keys,
+            getattr(s, "bombs", 0), getattr(s, "wands", 0),
+            getattr(s, "tools", ()), getattr(s, "shop_counts", ()),
         )
         prev = dedup.get(key)
         if prev is None or (s.hp, getattr(s, "gold", 0)) > (prev.state.hp, getattr(prev.state, "gold", 0)):
             dedup[key] = nd
-
     pool = list(dedup.values())
     if not pool:
         return []
-
     esc_cids = _escalating_counter_ids(tower)
     crucial_mask = _crucial_item_event_mask(tower)
     vecs = {id(n): _seed_feature_vec(n, esc_cids, crucial_mask) for n in pool}
 
     def _potential_score(n: Node) -> tuple[int, int, int]:
         v = vecs[id(n)]
-        # Composite potential: rewards crucial items, penalizes escalating shop inflation,
-        # balances stats/tools/gold alongside HP instead of sorting purely by local HP.
-        comp = (
-            v[0]
-            + 30 * (v[1] + v[2])
-            + 120 * v[3]
-            + 500 * v[7]
-            + 260 * v[6]
-            + int(0.5 * v[5])
-        )
-        return (v[7], comp, v[0])
-
-    if len(pool) <= max_seeds:
-        pool.sort(key=_potential_score, reverse=True)
-        return pool
-
-    # Filter to Pareto-non-dominated frontier when multiple distinct nodes exist.
-    pareto: list[Node] = []
-    for n in pool:
-        vn = vecs[id(n)]
-        dominated = False
-        for m in pool:
-            if m is n:
-                continue
-            if _dominates(vecs[id(m)], vn):
-                dominated = True
-                break
-        if not dominated:
-            pareto.append(n)
-    if not pareto:
-        pareto = pool
-
+        return (v[7], v[0] + 30 * (v[1] + v[2]) + 120 * v[3] + 500 * v[7] + 600 * v[6] + int(0.5 * v[5]), v[0])
+    pareto = [n for n in pool if not any(m is not n and _dominates(vecs[id(m)], vecs[id(n)]) for m in pool)] or pool
     selected: list[Node] = []
     seen_ids: set[int] = set()
+    if crucial_mask:
+        best_cr = max(pareto, key=lambda n: (vecs[id(n)][7], vecs[id(n)][6], n.state.attack + n.state.defense, n.state.hp))
+        if vecs[id(best_cr)][7] > 0:
+            seen_ids.add(id(best_cr))
+            selected.append(best_cr)
+    if esc_cids:
+        by_n: dict[int, list[Node]] = {}
+        for n in pool:
+            if int(n.state.hp) > 0:
+                by_n.setdefault(-vecs[id(n)][6], []).append(n)
+        n_seat_cap = max(3, (max_seeds * 3) // 5)
+        for rank_n, nv in enumerate(sorted(by_n)):
+            if len(selected) >= min(max_seeds, n_seat_cap):
+                break
+            cands_n = by_n[nv]
+            best_hp_n = max(cands_n, key=lambda x: (vecs[id(x)][7], x.state.hp + 25 * (x.state.attack + x.state.defense), vecs[id(x)][4], vecs[id(x)][5]))
+            if id(best_hp_n) not in seen_ids:
+                seen_ids.add(id(best_hp_n))
+                selected.append(best_hp_n)
+            if rank_n == 0 and len(cands_n) >= 2:
+                for key_fn_0 in (
+                    lambda x: (vecs[id(x)][7], vecs[id(x)][4], x.state.hp, vecs[id(x)][5]),
+                    lambda x: (vecs[id(x)][7], vecs[id(x)][5], vecs[id(x)][4], x.state.hp),
+                ):
+                    if len(selected) >= min(max_seeds, n_seat_cap):
+                        break
+                    cand0 = max(cands_n, key=key_fn_0)
+                    if id(cand0) not in seen_ids:
+                        seen_ids.add(id(cand0))
+                        selected.append(cand0)
+    elif len(pool) <= max_seeds:
+        pool.sort(key=_potential_score, reverse=True)
+        return pool
 
     def _pick_best(key_fn: Callable[[Node], tuple]) -> None:
         if len(selected) >= max_seeds:
@@ -706,7 +638,6 @@ def extract_pareto_seeds(
         if id(best_n) not in seen_ids:
             seen_ids.add(id(best_n))
             selected.append(best_n)
-
     # Anchor specialists across all major resource and anti-inflation dimensions.
     # Put frugal low-shop-count & crucial-item anchors first so seeds[0] is high-potential.
     _pick_best(lambda n: (vecs[id(n)][7], vecs[id(n)][6], n.state.attack + n.state.defense, n.state.hp))
@@ -717,19 +648,15 @@ def extract_pareto_seeds(
     _pick_best(lambda n: (n.state.attack + n.state.defense, vecs[id(n)][6], n.state.hp))
     _pick_best(lambda n: (vecs[id(n)][3], vecs[id(n)][7], vecs[id(n)][6], n.state.hp))  # tools + bombs
     _pick_best(lambda n: (vecs[id(n)][4], vecs[id(n)][6], n.state.hp))  # weighted keys (favors blue/red)
+    _pick_best(lambda n: (int(n.state.keys[0]) if getattr(n.state, "keys", ()) else 0, vecs[id(n)][6], n.state.hp))  # yellow keys
     _pick_best(
         lambda n: (
-            sum(
-                int(x) * (1 if i == 1 else 3)
-                for i, x in enumerate(getattr(n.state, "keys", ()) or ())
-                if i >= 1
-            ),
+            sum(int(x) * (1 if i == 1 else 3) for i, x in enumerate(getattr(n.state, "keys", ()) or ()) if i >= 1),
             vecs[id(n)][6],
             n.state.hp,
         )
     )  # rare keys (blue/red)
     _pick_best(lambda n: (vecs[id(n)][5], vecs[id(n)][6], n.state.hp))  # gold + xp
-
     # Fill remaining slots from remaining Pareto nodes, then general pool by composite potential.
     rem_pareto = [n for n in pareto if id(n) not in seen_ids]
     rem_pareto.sort(key=_potential_score, reverse=True)
@@ -738,7 +665,6 @@ def extract_pareto_seeds(
             break
         seen_ids.add(id(n))
         selected.append(n)
-
     if len(selected) < max_seeds:
         rem_all = [n for n in pool if id(n) not in seen_ids]
         rem_all.sort(key=_potential_score, reverse=True)
@@ -747,9 +673,51 @@ def extract_pareto_seeds(
                 break
             seen_ids.add(id(n))
             selected.append(n)
-
     return selected
 
+def _pack_stage_heur_spec(base_cfg: tuple, extra_masks: tuple = (), subgoal: tuple | None = None) -> tuple:
+    (
+        atk_w, def_w, ward_w, gold_rate, xp_rate, def_damp,
+        floor_w, max_fl_cap, tool_w, infl_w, soft_cap, abs_cap,
+        kw_scaled, hp_mult_slots, infl_items, desc_floor_masks, base_masks,
+    ) = base_cfg
+    all_masks = (*base_masks, *extra_masks)
+    p: list[float] = [
+        float(ward_w), float(floor_w), float(max_fl_cap), float(tool_w), float(infl_w),
+        float(-1 if soft_cap is None else soft_cap), float(-1 if abs_cap is None else abs_cap),
+        float(len(kw_scaled)), *(float(x) for x in kw_scaled), float(len(hp_mult_slots)),
+    ]
+    for sl, mr in hp_mult_slots:
+        p.extend((float(sl), float(mr)))
+    p.append(float(len(infl_items)))
+    for cid, ratio, ref_u, base_k in infl_items:
+        p.extend((float(cid), float(ratio), float(ref_u), float(base_k)))
+    df_act = desc_floor_masks if floor_w else ()
+    p.append(float(len(df_act)))
+    for fl_v, fl_m in df_act:
+        p.extend((float(fl_v), *pack_mask_u32_f64(fl_m)))
+    p.append(float(len(all_masks)))
+    for w_m, cap_c, min_a, early_r, m_bits in all_masks:
+        p.extend((float(w_m), float(cap_c), float(min_a), 1.0 if early_r else 0.0, *pack_mask_u32_f64(m_bits)))
+    if subgoal is None:
+        p.append(0.0)
+    else:
+        (
+            na, na_add, na_w, na_hit, atk_sg, nhp, hp_sg, h1_hp_m,
+            ng, yk_sg, h1_yd_need, anc_yk, kt_m, h1_yd_m, kt_cm,
+            forb_sh, b_sc, need_eyk, min_k, rkd,
+        ) = subgoal
+        p.extend((
+            1.0, float(na), float(na_add), float(na_w), float(na_hit), float(atk_sg),
+            float(nhp), float(hp_sg), *pack_mask_u32_f64(h1_hp_m),
+            float(ng), float(yk_sg), float(h1_yd_need), float(anc_yk),
+            *pack_mask_u32_f64(kt_m), *pack_mask_u32_f64(h1_yd_m), float(kt_cm),
+            1.0 if forb_sh else 0.0, float(len(b_sc)), *(float(x) for x in b_sc),
+            1.0 if need_eyk else 0.0, float(min_k), float(len(rkd)),
+        ))
+        for kc, d_cnt, dm in rkd:
+            p.extend((float(kc), float(d_cnt), *pack_mask_u32_f64(dm)))
+    return ("stage_local_shop", float(atk_w), float(def_w), float(gold_rate), float(xp_rate), bool(def_damp), tuple(p))
 
 def _stage_local_shop_priority(
     tower: StaticTowerIR,
@@ -797,10 +765,27 @@ def _stage_local_shop_priority(
     )
     if not local_shops:
         base_fn = _smooth_stat_priority(analysis, atk_mult / 1.5, def_mult / 1.5, key_weight=0.2)
-
+        no_shop_gold_sinks: list[tuple[int, int]] = []
+        no_shop_kt_mask = 0
+        for ei_ns, ev_ns in enumerate(getattr(tower, "events", ()) or ()):
+            if int(ev_ns.at[0]) > max_floor:
+                continue
+            if ev_ns.kind == "toll" and isinstance(ev_ns.value, (int, float)) and int(ev_ns.value) > 0:
+                no_shop_gold_sinks.append((1 << ei_ns, int(ev_ns.value)))
+            elif ev_ns.kind == "trade" and isinstance(ev_ns.value, tuple) and len(ev_ns.value) >= 7 and ev_ns.value[0] == "gold" and int(ev_ns.value[1]) > 0:
+                no_shop_gold_sinks.append((1 << ei_ns, int(ev_ns.value[1])))
+                if ev_ns.value[6] and all(int(q) > 0 for _, q in ev_ns.value[6]):
+                    no_shop_kt_mask |= 1 << ei_ns
         def _no_shop_prio(node: Node, spares) -> float:
             s = node.state
             val = float(base_fn(node, spares))
+            if no_shop_gold_sinks and gold_mult > 0.0:
+                dm_ns = int(s.done)
+                rem_g_need = sum(c for bit, c in no_shop_gold_sinks if not (dm_ns & bit))
+                if rem_g_need > 0:
+                    val += 1.5 * gold_mult * min(int(getattr(s, "gold", 0)), rem_g_need)
+                if no_shop_kt_mask:
+                    val += 140.0 * (dm_ns & no_shop_kt_mask).bit_count()
             if floor_w:
                 val += floor_w * min(int(s.at[0]), max_floor + 1)
             if tool_w:
@@ -818,14 +803,8 @@ def _stage_local_shop_priority(
             if crucial_mask and crucial_w:
                 val += crucial_w * (int(s.done) & crucial_mask).bit_count()
             return val
-
         return _no_shop_prio
-
-    counts_ref = (
-        base_shop_counts
-        if base_shop_counts is not None
-        else getattr(tower.initial, "shop_counts", ())
-    )
+    counts_ref = (base_shop_counts if base_shop_counts is not None else getattr(tower.initial, "shop_counts", ()))
     esc_cids = set(_escalating_counter_ids(tower))
     # Calibrate local HP scale from nearby floor potions (85th percentile) so escalating
     # shops with a small static opt.hp (e.g. +100) do not under-value upper-zone stats.
@@ -850,7 +829,6 @@ def _stage_local_shop_priority(
             if p2 > p0:
                 return 0.5 * (p0 + p2), True
         return p0, (cid in esc_cids)
-
     hp_rates: dict[str, float] = {"gold": 0.0, "xp": 0.0, "lp": 0.0}
     for sh in local_shops:
         cur = getattr(sh, "currency", "gold")
@@ -859,16 +837,12 @@ def _stage_local_shop_priority(
             if price > 0 and opt.hp > 0:
                 eff_hp = max(float(opt.hp), 0.8 * pot_scale) if is_esc else float(opt.hp)
                 hp_rates[cur] = max(hp_rates.get(cur, 0.0), eff_hp / price)
-
     atk_rates: list[float] = []
     def_rates: list[float] = []
     ward_rates: list[float] = []
     num_keys = len(getattr(tower.initial, "keys", ()))
-    base_key_w = max(40.0, 0.25 * pot_scale)
-    key_weights = [
-        base_key_w * (1.0 if k_i == 0 else (2.0 if k_i == 1 else 5.0))
-        for k_i in range(num_keys)
-    ]
+    base_key_w = max(65.0, 0.45 * pot_scale) if abs_buy_cap == 0 else max(40.0, 0.25 * pot_scale)
+    key_weights = [base_key_w * (1.0 if k_i == 0 else (2.0 if k_i == 1 else 5.0)) for k_i in range(num_keys)]
     for sh in local_shops:
         cur = getattr(sh, "currency", "gold")
         h_rate = hp_rates.get(cur, 0.0)
@@ -891,18 +865,16 @@ def _stage_local_shop_priority(
                 for k_col, k_amt in opt.keys:
                     if k_amt > 0 and 0 <= k_col < num_keys:
                         key_weights[k_col] = min(key_weights[k_col], hp_eq / k_amt)
-
     if rare_key_mode and num_keys >= 2:
         base_y = max(key_weights[0], 0.55 * pot_scale, 60.0)
         key_weights[0] = base_y
         key_weights[1] = max(key_weights[1], 3.0 * rare_key_boost * base_y)
         if num_keys >= 3:
             key_weights[2] = max(key_weights[2], 8.0 * rare_key_boost * base_y)
-
     atk_unit = min(atk_rates) if atk_rates else 50.0
     def_unit = min(def_rates) if def_rates else 35.0
     ward_unit = min(ward_rates) if ward_rates else 0.0
-    gold_rate = hp_rates.get("gold", 0.0) * gold_mult
+    gold_rate = hp_rates.get("gold", 0.0) * (min(gold_mult, 0.25) if abs_buy_cap == 0 else gold_mult)
     xp_rate = hp_rates.get("xp", 0.0) * gold_mult
     use_ward = bool(getattr(analysis, "use_ward", False))
     kw_scaled = [w * key_cost_scale for w in key_weights]
@@ -916,13 +888,15 @@ def _stage_local_shop_priority(
         for cid, (ratio, loc_g) in (inflation_ratios or {}).items()
         if ratio > 1.0
     )
-
     # Detect inferior lower-tier shops inside ``<= max_floor`` when a strictly higher-yield
     # shop sharing the same escalating ``(counter_id, currency)`` also exists inside ``<= max_floor``.
     all_shops = tuple(getattr(tower, "shops", ()) or ())
+    a_svm = getattr(analysis, "shop_vis_mask", None)
     local_tier_best: dict[tuple[int, str], float] = {}
     local_shop_gains: dict[int, tuple[int, str, float]] = {}
     for si_all, sh_all in enumerate(all_shops):
+        if a_svm is not None and (si_all >= len(a_svm) or int(a_svm[si_all]) == 0):
+            continue
         sh_at = getattr(sh_all, "at", None)
         if sh_at is not None and int(sh_at[0]) > max_floor:
             continue
@@ -962,9 +936,7 @@ def _stage_local_shop_priority(
         fl_k = int(ev_fl_obj.at[0])
         if fl_k <= max_floor + 1:
             floor_ev_masks[fl_k] = floor_ev_masks.get(fl_k, 0) | (1 << ei_fl)
-    desc_floor_masks: tuple[tuple[int, int], ...] = tuple(
-        sorted(floor_ev_masks.items(), reverse=True)
-    )
+    desc_floor_masks: tuple[tuple[int, int], ...] = tuple(sorted(floor_ev_masks.items(), reverse=True))
     for t_ei, cmuts in (getattr(tower, "conditional_enemy_mutations", None) or {}).items():
         if not (0 <= int(t_ei) < n_ev_all):
             continue
@@ -985,8 +957,8 @@ def _stage_local_shop_priority(
     def _prio(node: Node, spares) -> float:
         s = node.state
         val = float(s.hp)
-        val += atk_mult * atk_unit * int(s.attack)
-        val += def_mult * def_unit * int(s.defense)
+        eff_def = (min(int(s.defense), int(s.attack) + 18) + 0.45 * max(0, int(s.defense) - int(s.attack) - 18)) if def_mult <= atk_mult * 0.8 else int(s.defense)
+        val += atk_mult * atk_unit * int(s.attack) + def_mult * def_unit * eff_def
         if use_ward and ward_unit > 0.0:
             val += 0.5 * ward_unit * int(s.ward)
         if gold_rate > 0.0:
@@ -1029,11 +1001,7 @@ def _stage_local_shop_priority(
                         val -= 250000.0 * (done_m & forbid_m).bit_count()
                     elif req_m and (done_m & req_m):
                         val += 0.5 * stat_val_unit * (done_m & req_m).bit_count()
-        if infl_items and (
-            inflation_penalty_w > 0.0
-            or soft_buy_cap is not None
-            or abs_buy_cap is not None
-        ):
+        if infl_items and (inflation_penalty_w > 0.0 or soft_buy_cap is not None or abs_buy_cap is not None):
             sc = getattr(s, "shop_counts", ()) or ()
             for cid, ratio, ref_unit, base_k in infl_items:
                 if cid < len(sc):
@@ -1042,9 +1010,9 @@ def _stage_local_shop_priority(
                     if dk > 0:
                         if inflation_penalty_w > 0.0:
                             # Mild linear cost for initial essential buys in this zone,
-                            # quadratic brake kicking in after dk > 3 so early zones
-                            # never blow up the shared escalating counter.
-                            quad_excess = max(0, dk - 3)
+                            # quadratic brake on cumulative counter k > 3 so multi-stage
+                            # dribbling never blows up the shared escalating counter.
+                            quad_excess = max(0, k - 3)
                             val -= (
                                 inflation_penalty_w
                                 * (ratio - 1.0)
@@ -1072,9 +1040,19 @@ def _stage_local_shop_priority(
                             val -= loss_n
                     cur_n = cur_n.parent
         return val
-
+    if not cond_seal_specs and not suboptimal_shop_loss:
+        base_masks = ((crucial_w, 0, 0, False, crucial_mask),) if (crucial_mask and crucial_w) else ()
+        _base_cfg = (
+            atk_mult * atk_unit, def_mult * def_unit,
+            (0.5 * ward_unit) if (use_ward and ward_unit > 0.0) else 0.0,
+            gold_rate, xp_rate, bool(def_mult <= atk_mult * 0.8),
+            floor_w, max_floor + 1, tool_w, inflation_penalty_w, soft_buy_cap, abs_buy_cap,
+            tuple(kw_scaled) if key_cost_scale > 0.0 else (),
+            hp_mult_slots, infl_items, desc_floor_masks, base_masks,
+        )
+        _prio._stage_heur_base = _base_cfg  # type: ignore[attr-defined]
+        _prio._rust_heur_spec = _pack_stage_heur_spec(_base_cfg)  # type: ignore[attr-defined]
     return _prio
-
 
 def _make_stage_profiles(
     tower: StaticTowerIR,
@@ -1091,172 +1069,80 @@ def _make_stage_profiles(
     crucial_w = 1500.0 if crucial_mask else 0.0
     # Non-final stages disable HP shop buys by default to avoid wasting escalating shop counters.
     allow_hp_default = bool(stage.is_final)
-
     if inflation_ratios and not stage.is_final:
         max_ratio = max(r for r, _ in inflation_ratios.values())
         # Per-zone frugal cap when a much higher-yield shop exists on upper floors.
         frugal_cap = 3 if max_ratio >= 3.5 else (6 if max_ratio >= 2.0 else None)
         early_abs_cap = 3 if max_ratio >= 3.5 else (6 if max_ratio >= 2.0 else None)
-        profiles: list[tuple[str, Callable, bool, int]] = [
-            (
-                "local_frugal_strict",
-                _stage_local_shop_priority(
-                    tower, analysis, mf,
-                    atk_mult=1.9,
-                    def_mult=2.0 if max_ratio >= 3.0 else 2.5,
-                    key_cost_scale=0.55, gold_mult=1.0,
-                    floor_w=0.0 if max_ratio >= 3.0 else 45.0, tool_w=45.0 if use_tools else 0.0,
-                    inflation_ratios=inflation_ratios, inflation_penalty_w=0.14 if max_ratio >= 3.0 else 0.08,
-                    crucial_mask=crucial_mask, crucial_w=crucial_w,
-                    soft_buy_cap=frugal_cap,
-                    abs_buy_cap=early_abs_cap,
-                    base_shop_counts=base_shop_counts,
-                ),
-                False,
-                0,
-            ),
-            (
-                "local_frugal_key_saver",
-                _stage_local_shop_priority(
-                    tower, analysis, mf,
-                    atk_mult=2.0 if max_ratio >= 3.0 else 2.2,
-                    def_mult=1.9 if max_ratio >= 3.0 else 2.2,
-                    key_cost_scale=0.75, gold_mult=1.0,
-                    floor_w=0.0 if max_ratio >= 3.0 else 45.0, tool_w=55.0 if use_tools else 0.0,
-                    inflation_ratios=inflation_ratios, inflation_penalty_w=0.08 if max_ratio >= 3.0 else 0.06,
-                    crucial_mask=crucial_mask, crucial_w=crucial_w,
-                    abs_buy_cap=early_abs_cap if max_ratio >= 3.5 else None,
-                    base_shop_counts=base_shop_counts,
-                    rare_key_mode=True,
-                    rare_key_boost=2.2 if max_ratio < 3.0 else 1.0,
-                ),
-                False,
-                0,
-            ),
-            (
-                "local_frugal_atk",
-                _stage_local_shop_priority(
-                    tower, analysis, mf,
-                    atk_mult=2.6 if max_ratio >= 3.0 else 3.0,
-                    def_mult=1.4 if max_ratio >= 3.0 else 1.6,
-                    key_cost_scale=0.45 if max_ratio >= 3.0 else 0.55, gold_mult=0.95,
-                    floor_w=25.0, tool_w=40.0 if use_tools else 0.0,
-                    inflation_ratios=inflation_ratios, inflation_penalty_w=0.05 if max_ratio >= 3.0 else 0.03,
-                    crucial_mask=crucial_mask, crucial_w=crucial_w,
-                    base_shop_counts=base_shop_counts,
-                    rare_key_mode=(max_ratio < 3.0),
-                ),
-                False,
-                0,
-            ),
-            (
-                "local_frugal_climb",
-                _stage_local_shop_priority(
-                    tower, analysis, mf,
-                    atk_mult=2.0 if max_ratio >= 3.0 else 2.2,
-                    def_mult=1.9 if max_ratio >= 3.0 else 2.1,
-                    key_cost_scale=0.60, gold_mult=0.9,
-                    floor_w=120.0, tool_w=25.0 if use_tools else 0.0,
-                    inflation_ratios=inflation_ratios, inflation_penalty_w=0.05 if max_ratio >= 3.0 else 0.04,
-                    crucial_mask=crucial_mask, crucial_w=crucial_w,
-                    soft_buy_cap=frugal_cap if max_ratio >= 3.0 else None,
-                    abs_buy_cap=early_abs_cap if max_ratio >= 3.0 else None,
-                    base_shop_counts=base_shop_counts,
-                    rare_key_mode=True,
-                ),
-                False,
-                0,
-            ),
-            (
-                "local_frugal_rescue",
-                _stage_local_shop_priority(
-                    tower, analysis, mf,
-                    atk_mult=1.8, def_mult=1.8, key_cost_scale=0.45, gold_mult=1.0,
-                    floor_w=60.0, tool_w=25.0 if use_tools else 0.0,
-                    inflation_ratios=inflation_ratios, inflation_penalty_w=0.04,
-                    crucial_mask=crucial_mask, crucial_w=crucial_w,
-                    base_shop_counts=base_shop_counts,
-                ),
-                True,
-                0,
-            ),
-        ]
+        profiles: list[tuple[str, Callable, bool, int]] = []
+        profiles.extend([
+            ("local_frugal_strict", _stage_local_shop_priority(
+                tower, analysis, mf, atk_mult=1.9, def_mult=2.0 if max_ratio >= 3.0 else 2.5,
+                key_cost_scale=0.55, gold_mult=1.0,
+                floor_w=0.0 if max_ratio >= 3.0 else 45.0, tool_w=45.0 if use_tools else 0.0,
+                inflation_ratios=inflation_ratios, inflation_penalty_w=0.14 if max_ratio >= 3.0 else 0.08,
+                crucial_mask=crucial_mask, crucial_w=crucial_w, soft_buy_cap=frugal_cap,
+                abs_buy_cap=early_abs_cap, base_shop_counts=base_shop_counts,
+            ), False, 0),
+            ("local_frugal_key_saver", _stage_local_shop_priority(
+                tower, analysis, mf, atk_mult=2.0 if max_ratio >= 3.0 else 2.2, def_mult=1.9 if max_ratio >= 3.0 else 2.2,
+                key_cost_scale=0.75, gold_mult=1.0, floor_w=0.0 if max_ratio >= 3.0 else 45.0,
+                tool_w=55.0 if use_tools else 0.0, inflation_ratios=inflation_ratios,
+                inflation_penalty_w=0.08 if max_ratio >= 3.0 else 0.06, crucial_mask=crucial_mask, crucial_w=crucial_w,
+                abs_buy_cap=early_abs_cap if max_ratio >= 3.5 else None, base_shop_counts=base_shop_counts,
+                rare_key_mode=True, rare_key_boost=2.2 if max_ratio < 3.0 else 1.0,
+            ), False, 0),
+            ("local_frugal_atk", _stage_local_shop_priority(
+                tower, analysis, mf, atk_mult=2.6 if max_ratio >= 3.0 else 3.0, def_mult=1.4 if max_ratio >= 3.0 else 1.6,
+                key_cost_scale=0.45 if max_ratio >= 3.0 else 0.55, gold_mult=0.95, floor_w=25.0,
+                tool_w=40.0 if use_tools else 0.0, inflation_ratios=inflation_ratios,
+                inflation_penalty_w=0.05 if max_ratio >= 3.0 else 0.03, crucial_mask=crucial_mask, crucial_w=crucial_w,
+                base_shop_counts=base_shop_counts, rare_key_mode=(max_ratio < 3.0),
+            ), False, 0),
+            ("local_frugal_climb", _stage_local_shop_priority(
+                tower, analysis, mf, atk_mult=2.0 if max_ratio >= 3.0 else 2.2, def_mult=1.9 if max_ratio >= 3.0 else 2.1,
+                key_cost_scale=0.60, gold_mult=0.9, floor_w=120.0,
+                tool_w=25.0 if use_tools else 0.0, inflation_ratios=inflation_ratios,
+                inflation_penalty_w=0.05 if max_ratio >= 3.0 else 0.04, crucial_mask=crucial_mask, crucial_w=crucial_w,
+                soft_buy_cap=frugal_cap if max_ratio >= 3.0 else None, abs_buy_cap=early_abs_cap if max_ratio >= 3.0 else None,
+                base_shop_counts=base_shop_counts, rare_key_mode=True,
+            ), False, 0),
+            ("local_frugal_rescue", _stage_local_shop_priority(
+                tower, analysis, mf, atk_mult=1.8, def_mult=1.8, key_cost_scale=0.45, gold_mult=1.0,
+                floor_w=60.0, tool_w=25.0 if use_tools else 0.0, inflation_ratios=inflation_ratios,
+                inflation_penalty_w=0.04, crucial_mask=crucial_mask, crucial_w=crucial_w,
+                abs_buy_cap=early_abs_cap, base_shop_counts=base_shop_counts,
+            ), True, 0),
+        ])
         return profiles
-
     profiles = [
-        (
-            "local_hp_bal",
-            _stage_local_shop_priority(
-                tower, analysis, mf,
-                atk_mult=1.7, def_mult=1.6, key_cost_scale=0.5, gold_mult=1.0,
-                floor_w=0.0, tool_w=0.0,
-                crucial_mask=crucial_mask, crucial_w=crucial_w,
-                base_shop_counts=base_shop_counts,
-            ),
-            allow_hp_default,
-            0,
-        ),
-        (
-            "local_def_heavy",
-            _stage_local_shop_priority(
-                tower, analysis, mf,
-                atk_mult=1.4, def_mult=2.2, key_cost_scale=0.5, gold_mult=1.0,
-                floor_w=10.0, tool_w=30.0 if use_tools else 0.0,
-                crucial_mask=crucial_mask, crucial_w=crucial_w,
-                base_shop_counts=base_shop_counts,
-            ),
-            allow_hp_default,
-            0,
-        ),
-        (
-            "local_atk_focus",
-            _stage_local_shop_priority(
-                tower, analysis, mf,
-                atk_mult=2.6, def_mult=1.0, key_cost_scale=0.35, gold_mult=0.95,
-                floor_w=15.0, tool_w=30.0 if use_tools else 0.0,
-                crucial_mask=crucial_mask, crucial_w=crucial_w,
-                base_shop_counts=base_shop_counts,
-            ),
-            allow_hp_default,
-            0,
-        ),
+        ("local_hp_bal", _stage_local_shop_priority(
+            tower, analysis, mf, atk_mult=1.7, def_mult=1.6, key_cost_scale=0.5, gold_mult=1.0,
+            floor_w=0.0, tool_w=0.0, crucial_mask=crucial_mask, crucial_w=crucial_w, base_shop_counts=base_shop_counts,
+        ), allow_hp_default, 0),
+        ("local_def_heavy", _stage_local_shop_priority(
+            tower, analysis, mf, atk_mult=1.4, def_mult=2.2, key_cost_scale=0.5, gold_mult=1.0,
+            floor_w=10.0, tool_w=30.0 if use_tools else 0.0, crucial_mask=crucial_mask, crucial_w=crucial_w, base_shop_counts=base_shop_counts,
+        ), allow_hp_default, 0),
+        ("local_atk_focus", _stage_local_shop_priority(
+            tower, analysis, mf, atk_mult=2.6, def_mult=1.0, key_cost_scale=0.35, gold_mult=0.95,
+            floor_w=15.0, tool_w=30.0 if use_tools else 0.0, crucial_mask=crucial_mask, crucial_w=crucial_w, base_shop_counts=base_shop_counts,
+        ), allow_hp_default, 0),
     ]
     if use_tools:
-        profiles.append(
-            (
-                "local_tool_saver",
-                _stage_local_shop_priority(
-                    tower, analysis, mf,
-                    atk_mult=1.7, def_mult=1.6, key_cost_scale=0.6, gold_mult=1.0,
-                    floor_w=12.0, tool_w=180.0,
-                    crucial_mask=crucial_mask, crucial_w=crucial_w,
-                    base_shop_counts=base_shop_counts,
-                ),
-                allow_hp_default,
-                0,
-            )
-        )
-    profiles.append(
-        (
-            "local_fast_climb",
-            _stage_local_shop_priority(
-                tower, analysis, mf,
-                atk_mult=1.7, def_mult=1.6, key_cost_scale=0.4, gold_mult=0.9,
-                floor_w=60.0, tool_w=20.0 if use_tools else 0.0,
-                crucial_mask=crucial_mask, crucial_w=crucial_w * 0.7,
-                base_shop_counts=base_shop_counts,
-            ),
-            True,
-            0,
-        )
-    )
+        profiles.append(("local_tool_saver", _stage_local_shop_priority(
+            tower, analysis, mf, atk_mult=1.7, def_mult=1.6, key_cost_scale=0.6, gold_mult=1.0,
+            floor_w=12.0, tool_w=180.0, crucial_mask=crucial_mask, crucial_w=crucial_w, base_shop_counts=base_shop_counts,
+        ), allow_hp_default, 0))
+    profiles.append(("local_fast_climb", _stage_local_shop_priority(
+        tower, analysis, mf, atk_mult=1.7, def_mult=1.6, key_cost_scale=0.4, gold_mult=0.9,
+        floor_w=60.0, tool_w=20.0 if use_tools else 0.0, crucial_mask=crucial_mask, crucial_w=crucial_w * 0.7, base_shop_counts=base_shop_counts,
+    ), True, 0))
     return profiles
-
 
 def _node_max_floor(node: Node) -> int:
     """Return the highest floor visited along a node's state position."""
     return int(node.state.at[0])
-
 
 def _scope_stage_view(
     tower: StaticTowerIR,
@@ -1276,10 +1162,8 @@ def _scope_stage_view(
     mask = stage.allowed_event_mask
     if stage.is_final or mask is None:
         return tower, analysis
-
     t_st = tower
     a_st = analysis
-
     hp_punish_in_stage = bool(getattr(analysis, "hp_punish_mask", 0) & mask)
     if not hp_punish_in_stage and getattr(analysis, "has_hp_punish", False):
         # Also verify no self-destruct monster exists inside the stage mask.
@@ -1295,7 +1179,6 @@ def _scope_stage_view(
             a_st.hp_punish_mask = 0
             a_st.bank_hp_mask = 0
             a_st._collect_skip_mask = analysis._collect_skip_mask & ~(analysis.hp_mask & mask)
-
     if getattr(tower, "has_any_hazards", False):
         pincer_m = getattr(tower, "pincer_source_mask", 0)
         snipe_m = getattr(tower, "snipe_mask", 0)
@@ -1303,10 +1186,7 @@ def _scope_stage_view(
         has_snipe_hz = bool(snipe_m & mask)
         hz_ev_mask = getattr(tower, "zone_source_mask", 0) | pincer_m | snipe_m
         has_ev_hz = bool(hz_ev_mask & mask)
-        has_cell_hz = any(
-            int(pos[0]) <= stage.max_floor
-            for pos in (getattr(tower, "cell_hazards", None) or ())
-        )
+        has_cell_hz = any(int(pos[0]) <= stage.max_floor for pos in (getattr(tower, "cell_hazards", None) or ()))
         if (not has_pincer_hz and getattr(tower, "uses_pincer_state", False)) or (
             not has_snipe_hz and getattr(tower, "uses_snipe_state", False)
         ):
@@ -1331,7 +1211,6 @@ def _scope_stage_view(
             a_st.tower = t_st
             a_st._init_reach_cache = {}
             a_st._zhr_cache = {}
-
     # Keep the maximal prefix of analysis.shops reachable on floors <= stage.max_floor
     # for fast stage-local expansion (2x+ speedup), while cross-zone shared-counter
     # inflation analysis always inspects the full ``tower.shops`` directly (never blind
@@ -1349,7 +1228,6 @@ def _scope_stage_view(
                 a_st = copy.copy(analysis)
             a_st.shops = orig_shops[:prefix_len]
             a_st.has_shops = bool(a_st.shops)
-
         # Within the active stage shops, mask out strictly lower-yield shops that share
         # an escalating counter_id and currency with a strictly higher-yield shop ALREADY
         # REACHABLE from the stage's seeds (preserves shop_idx alignment while preventing
@@ -1403,9 +1281,79 @@ def _scope_stage_view(
                     if si < len(vm):
                         vm[si] = 0
                 a_st.shop_vis_mask = tuple(vm)
-
+    if getattr(t_st, "uses_s2_spatial", False):
+        seed_done_all = ((1 << len(t_st.events)) - 1) if seeds else int(t_st.initial.done)
+        for nd in seeds:
+            seed_done_all &= int(nd.state.done)
+        active_m = int(mask) & ~seed_done_all
+        has_sd_active = any(
+            ((active_m >> i) & 1) and ev.kind == "monster"
+            and len(ev.value) > 9 and bool(ev.value[9]) and len(ev.value[9]) >= 9 and bool(ev.value[9][8])
+            for i, ev in enumerate(t_st.events)
+        )
+        has_bm_stage = any(
+            int(u[0]) <= stage.max_floor or int(v[0]) <= stage.max_floor
+            for u, v in (getattr(t_st, "blocked_moves", None) or ())
+        )
+        has_bombs_active = (
+            (any(int(getattr(nd.state, "bombs", 0)) > 0 for nd in seeds) if seeds else int(getattr(t_st.initial, "bombs", 0)) > 0)
+            or any(((active_m >> i) & 1) and t_st.events[i].kind == "bomb" for i in range(len(t_st.events)))
+        )
+        has_cmut_active = any(((active_m >> int(k)) & 1) for k in (getattr(t_st, "conditional_enemy_mutations", None) or {}))
+        sp_slots = getattr(t_st, "spatial_tool_by_slot", None) or {}
+        non_brk_slots = {int(sl) for sl, spec in sp_slots.items() if not hasattr(spec, "target_filter")}
+        has_non_brk_sp = False
+        if non_brk_slots:
+            if seeds:
+                has_non_brk_sp = any(sl < len(getattr(nd.state, "tools", ()) or ()) and int(nd.state.tools[sl]) > 0 for nd in seeds for sl in non_brk_slots)
+            else:
+                init_tl = getattr(t_st.initial, "tools", ()) or ()
+                has_non_brk_sp = any(sl < len(init_tl) and int(init_tl[sl]) > 0 for sl in non_brk_slots)
+            if not has_non_brk_sp:
+                tr_td = getattr(t_st, "trade_tool_deltas", None) or {}
+                for ei_t, ev_t in enumerate(t_st.events):
+                    if not ((active_m >> ei_t) & 1):
+                        continue
+                    if ev_t.kind == "tool" and isinstance(ev_t.value, tuple) and len(ev_t.value) >= 2 and int(ev_t.value[0]) in non_brk_slots and int(ev_t.value[1]) > 0:
+                        has_non_brk_sp = True
+                        break
+                    td_e = tr_td.get(ev_t.at) or tr_td.get(ei_t)
+                    if td_e and any(int(ti) in non_brk_slots and int(dq) > 0 for ti, dq in td_e):
+                        has_non_brk_sp = True
+                        break
+        has_usable_brk = bool(int(getattr(t_st, "breakable_mask", 0) or 0) & active_m) and _stage_has_break_tool(t_st, mask, seeds)
+        tools_deferred_ok = not getattr(t_st, "uses_tool_state", False) or (
+            not stage.is_final and all(len(td) >= 4 and int(td[2]) > 0 for td in (getattr(t_st, "tool_defs", None) or ()))
+        )
+        if (
+            not getattr(a_st, "has_hp_punish", False) and not has_sd_active
+            and not getattr(t_st, "has_any_hazards", False) and not getattr(t_st, "cell_hazards", None)
+            and not getattr(t_st, "uses_pincer_state", False) and not getattr(t_st, "uses_snipe_state", False)
+            and not getattr(t_st, "uses_wand_state", False) and not getattr(t_st, "uses_hatred_state", False)
+            and not has_bm_stage and not has_bombs_active
+            and not bool(int(getattr(t_st, "battle_choice_mask", 0) or 0) & active_m)
+            and not has_cmut_active and not has_non_brk_sp and not has_usable_brk and tools_deferred_ok
+        ):
+            if t_st is tower:
+                t_st = copy.copy(tower)
+            if a_st is analysis:
+                a_st = copy.copy(analysis)
+            t_st.uses_s2_spatial = False
+            a_st.tower = t_st
+            a_st.uses_s2_spatial = False
+            a_st.has_self_destruct = False
+            a_st._collect_skip_mask = (
+                int(getattr(a_st, "_collect_skip_mask", 0))
+                | int(getattr(a_st, "dest_event_mask", 0))
+                | int(getattr(t_st, "breakable_mask", 0) or 0)
+                | int(getattr(t_st, "temp_lock_trigger_mask", 0) or 0)
+                | int(getattr(t_st, "stat_reset_or_pct_mask", 0) or 0)
+                | int(getattr(t_st, "forbid_source_mask", 0) or 0)
+            )
+    if a_st is not analysis:
+        a_st._rust_bridge = None
+        a_st._rust_int_bounds_ok = None
     return t_st, a_st
-
 
 def _stage_has_break_tool(
     tower: StaticTowerIR,
@@ -1415,19 +1363,11 @@ def _stage_has_break_tool(
     """Return True if any BreakSpec tool is held in ``seeds`` or obtainable in ``stage_mask``."""
     sp_by_slot = getattr(tower, "spatial_tool_by_slot", None)
     if sp_by_slot:
-        break_specs = {
-            int(slot): spec
-            for slot, spec in sp_by_slot.items()
-            if hasattr(spec, "target_filter")
-        }
+        break_specs = {int(slot): spec for slot, spec in sp_by_slot.items() if hasattr(spec, "target_filter")}
     else:
         offset = int(getattr(tower, "spatial_slot_offset", len(getattr(tower, "tool_defs", ()) or ())))
         tool_defs = getattr(tower, "spatial_tool_defs", None) or ()
-        break_specs = {
-            offset + ti: spec
-            for ti, spec in enumerate(tool_defs)
-            if hasattr(spec, "target_filter")
-        }
+        break_specs = {offset + ti: spec for ti, spec in enumerate(tool_defs) if hasattr(spec, "target_filter")}
     if not break_specs:
         return False
     break_set = set(break_specs.keys())
@@ -1459,14 +1399,11 @@ def _stage_has_break_tool(
                     return True
     return False
 
-
 class _EscapeProxyState:
-    __slots__ = ("done", "tools")
+    __slots__ = ("done", "tools", "at", "keys", "gold")
 
-    def __init__(self, done: int, tools: tuple[int, ...]) -> None:
-        self.done = done
-        self.tools = tools
-
+    def __init__(self, done: int, tools: tuple[int, ...], at=None, keys: tuple[int, ...] = (), gold: int = 0) -> None:
+        self.done, self.tools, self.at, self.keys, self.gold = done, tools, at, keys, gold
 
 def _make_topological_escape_checker(
     stage_tower: StaticTowerIR,
@@ -1491,7 +1428,6 @@ def _make_topological_escape_checker(
         or getattr(stage_tower, "blocked_moves", None)
     ):
         return None
-
     eff_avail = int(avail_mask if avail_mask is not None else stage_analysis.all_events_mask)
     parts = stage_analysis._parts
     sp_map = getattr(stage_tower, "spatial_tool_by_slot", None) or {}
@@ -1503,7 +1439,6 @@ def _make_topological_escape_checker(
     ev_dests = getattr(stage_tower, "event_dests", None) or {}
     trade_td = getattr(stage_tower, "trade_tool_deltas", None) or {}
     num_keys = len(getattr(stage_tower.initial, "keys", ()) or ())
-
     tool_grants: dict[int, tuple[tuple[int, int], ...]] = {}
     key_grants: dict[int, tuple[tuple[int, int], ...]] = {}
     gold_grants: dict[int, tuple[int, bool]] = {}
@@ -1547,14 +1482,11 @@ def _make_topological_escape_checker(
                 kp = tuple((int(k), int(q)) for k, q in ev.value[6] if int(q) > 0)
                 if kp:
                     key_grants[ei] = kp
-            td = trade_td.get(ev.at) or (
-                ev.value[7] if isinstance(ev.value, tuple) and len(ev.value) > 7 else ()
-            )
+            td = trade_td.get(ev.at) or (ev.value[7] if isinstance(ev.value, tuple) and len(ev.value) > 7 else ())
             if td:
                 grants = tuple((int(s), int(q)) for s, q in td if int(q) > 0)
                 if grants:
                     tool_grants[ei] = grants
-
     shop_key_colors: list[tuple[int, int, tuple[int, ...]]] = []
     shop_vis_list = getattr(stage_analysis, "shop_vis_mask", ()) or ()
     shop_unlock_map = getattr(stage_tower, "shop_unlock_mask", None) or {}
@@ -1571,16 +1503,26 @@ def _make_topological_escape_checker(
             s_vm = int(shop_vis_list[s_idx]) if s_idx < len(shop_vis_list) else 0
             s_req = int(shop_unlock_map.get(s_idx, 0))
             shop_key_colors.append((s_vm, s_req, k_cols))
-
     perm_lock_triggers = 0
     releasable_lock_triggers = 0
+    rel_req_by_trig: dict[int, int] = {}
     for _lpos, rules in (getattr(stage_tower, "temp_lock_rules_at", None) or {}).items():
         for t_bit, r_bit in rules:
-            if int(r_bit) == 0:
-                perm_lock_triggers |= int(t_bit)
+            tb_i, rb_i = int(t_bit), int(r_bit)
+            if rb_i == 0:
+                perm_lock_triggers |= tb_i
             else:
-                releasable_lock_triggers |= int(t_bit)
-
+                if (rb_i & (rb_i - 1)) == 0:
+                    r_ei = rb_i.bit_length() - 1
+                    if 0 <= r_ei < len(stage_tower.events) and stage_tower.events[r_ei].at == _lpos:
+                        continue
+                releasable_lock_triggers |= tb_i
+                tm = tb_i
+                while tm:
+                    lb = tm & -tm
+                    tm ^= lb
+                    ti = lb.bit_length() - 1
+                    rel_req_by_trig[ti] = rel_req_by_trig.get(ti, 0) | rb_i
     fly_slots = tuple(int(sl) for sl, spec in sp_map.items() if hasattr(spec, "mode"))
     jump_slots = tuple(int(sl) for sl, spec in sp_map.items() if hasattr(spec, "distance"))
     open_door_slots = tuple(
@@ -1589,12 +1531,7 @@ def _make_topological_escape_checker(
         if hasattr(spec, "door_color")
     )
     break_slots = tuple(
-        (
-            int(sl),
-            spec.target_filter,
-            getattr(spec, "scope", "ADJ_4"),
-            bool(getattr(spec, "reusable", False)),
-        )
+        (int(sl), spec.target_filter, getattr(spec, "scope", "ADJ_4"), bool(getattr(spec, "reusable", False)),)
         for sl, spec in sp_map.items()
         if hasattr(spec, "target_filter")
     )
@@ -1613,7 +1550,6 @@ def _make_topological_escape_checker(
                 gnb = parts.get(nb_p, -1)
                 if gnb >= 0 and nb_p not in getattr(stage_tower, "cell_prereqs", {}):
                     trunk_or_portal_comp |= 1 << gnb
-
     # Enforce round-trip connectivity back to tower.initial.at whenever the tower topology
     # supports returning from escape_target_comp to initial.at (preventing self-inflicted
     # one-way jumps that sever lower-zone shops, relics, or backtracking gates).
@@ -1621,11 +1557,7 @@ def _make_topological_escape_checker(
     if init_comp:
         t_lsb = int(escape_target_comp) & -int(escape_target_comp)
         t_gid = t_lsb.bit_length() - 1
-        t_cells = (
-            stage_tower.groups[t_gid]
-            if 0 <= t_gid < len(stage_tower.groups)
-            else ()
-        )
+        t_cells = (stage_tower.groups[t_gid] if 0 <= t_gid < len(stage_tower.groups) else ())
         all_m_chk = int(stage_analysis.all_events_mask)
         if t_cells and bool(stage_analysis.init_reach(all_m_chk, t_cells[0])[0] & init_comp):
             if (not safe_seeds) or any(
@@ -1635,11 +1567,8 @@ def _make_topological_escape_checker(
                 require_init_return = True
 
     def _goal_met(vis_m: int) -> bool:
-        return bool(vis_m & escape_target_comp) and (
-            not require_init_return or bool(vis_m & init_comp)
-        )
-
-    cache: dict[tuple[int, int, tuple[int, ...], tuple[int, ...], int], bool] = {}
+        return bool(vis_m & escape_target_comp) and (not require_init_return or bool(vis_m & init_comp))
+    cache: OrderedDict[tuple[int, int, tuple[int, ...], tuple[int, ...], int], bool] = OrderedDict()
 
     def _can_escape(state) -> bool:
         d0 = int(state.done)
@@ -1654,8 +1583,8 @@ def _make_topological_escape_checker(
         ckey = (g0, d0, k0, t0, gold0 if trade_gold_cost else 0)
         cached = cache.get(ckey)
         if cached is not None:
+            cache.move_to_end(ckey)
             return cached
-
         cur_done = d0
         cur_gold = gold0
         has_coin = bool(cur_done & coin_mask)
@@ -1671,7 +1600,6 @@ def _make_topological_escape_checker(
         escaped = False
         checked_fly_vis_by_sl: dict[int, int] = {}
         checked_jmp_vis_by_sl: dict[int, int] = {}
-
         while True:
             # Phase 1: 0-key fixed-point closure (battles, pickups, talks, held break/flight tools).
             while True:
@@ -1685,13 +1613,11 @@ def _make_topological_escape_checker(
                 if _goal_met(total_vis):
                     escaped = True
                     break
-
                 for s_vm, s_req, k_cols in shop_key_colors:
                     if (s_vm == 0 or (total_vis & s_vm)) and (cur_done & s_req) == s_req:
                         for kc in k_cols:
                             if cur_keys[kc] < 999999:
                                 cur_keys[kc] = 999999
-
                 floor_all_add = 0
                 for od_slot, od_col in open_door_slots:
                     if od_slot < len(cur_tools) and cur_tools[od_slot] > 0:
@@ -1704,7 +1630,6 @@ def _make_topological_escape_checker(
                             if gc and gc[0][0] not in seen_fl_d:
                                 seen_fl_d.add(gc[0][0])
                                 floor_all_add |= int(doors_by_floor_color.get((gc[0][0], od_col), 0)) & ~cur_done
-
                 allowed_non_door = (eff_avail & ~all_brk) & ~door_mask_all
                 cand_all = ((rc & allowed_non_door) | floor_all_add) & ~cur_done
                 new_bits = 0
@@ -1726,7 +1651,6 @@ def _make_topological_escape_checker(
                         new_bits |= lsb
                     if new_bits:
                         break
-
                 added_start = False
                 if new_bits:
                     nb = new_bits
@@ -1763,7 +1687,6 @@ def _make_topological_escape_checker(
                                 starts.append(ep)
                                 added_start = True
                     cur_done |= new_bits
-
                 if not new_bits and (fly_slots or jump_slots):
                     active_fly = [sl for sl in fly_slots if sl < len(cur_tools) and cur_tools[sl] > 0]
                     active_jmp = [sl for sl in jump_slots if sl < len(cur_tools) and cur_tools[sl] > 0]
@@ -1804,13 +1727,10 @@ def _make_topological_escape_checker(
                                                 seen_start_grps.add(dg)
                                                 starts.append(dest)
                                                 added_start = True
-
                 if not new_bits and not added_start:
                     break
-
             if escaped:
                 break
-
             # Phase 2: Wave-budgeted key-door opening (1 key per color wave).
             # Never burn finite rare keys (color >= 1, e.g. Blue/Red keys) merely to crawl
             # out of an isolated one-way pocket cut off from every floor staircase & target.
@@ -1865,16 +1785,16 @@ def _make_topological_escape_checker(
             cur_done |= door_bits | brk_bits
             checked_fly_vis_by_sl.clear()
             checked_jmp_vis_by_sl.clear()
-
-        if len(cache) >= 16384:
-            cache.clear()
+        if len(cache) >= 32768:
+            cache.popitem(last=False)
         cache[ckey] = escaped
         return escaped
-
     lock_trig_mask = int(getattr(stage_tower, "temp_lock_trigger_mask", 0) or 0)
     safe_trunk_comp = 0
     safe_lock_sigs: set[int] = set()
+    seed_done_inter = ((1 << len(stage_tower.events)) - 1) if safe_seeds else int(stage_tower.initial.done)
     for nd_s in safe_seeds:
+        seed_done_inter &= int(nd_s.state.done)
         if _can_escape(nd_s.state):
             gs = parts.get(nd_s.state.at, -1)
             if gs >= 0:
@@ -1882,6 +1802,57 @@ def _make_topological_escape_checker(
                 safe_lock_sigs.add(int(nd_s.state.done) & lock_trig_mask)
     if safe_seeds and not safe_trunk_comp:
         return None
+    stage_max_fl = max((int(stage_tower.events[i].at[0]) for i in range(len(stage_tower.events)) if (eff_avail >> i) & 1), default=0)
+    has_stage_bm = any(int(u[0]) <= stage_max_fl or int(v[0]) <= stage_max_fl for u, v in (getattr(stage_tower, "blocked_moves", None) or ()))
+    if not has_stage_bm and not bool(perm_lock_triggers & eff_avail):
+        zero_k, zero_t = (0,) * num_keys, (0,) * max(max_slot, 0)
+        all_ok = True
+        for ei_d, dst_d in ev_dests.items():
+            if ((eff_avail >> int(ei_d)) & 1) and not ((seed_done_inter >> int(ei_d)) & 1):
+                dp_d = stage_tower.portals.get(dst_d, dst_d)
+                if not _can_escape(_EscapeProxyState(seed_done_inter | (1 << int(ei_d)), zero_t, dp_d, zero_k, 0)):
+                    all_ok = False
+                    break
+        if all_ok:
+            rel_m_chk = releasable_lock_triggers & eff_avail & ~seed_done_inter
+            non_door_m = (eff_avail & ~all_brk) & ~door_mask_all
+            while rel_m_chk:
+                tb_c = rel_m_chk & -rel_m_chk
+                rel_m_chk ^= tb_c
+                ti_c = tb_c.bit_length() - 1
+                req_rel = rel_req_by_trig.get(ti_c, 0)
+                cur_d = seed_done_inter | tb_c | int(ev_prereqs.get(ti_c, 0))
+                at_c = stage_tower.events[ti_c].at
+                while req_rel and (cur_d & req_rel) != req_rel:
+                    _, rc_l, _ = stage_analysis.init_reach(cur_d, at_c)
+                    cand_l = (rc_l & non_door_m) & ~cur_d
+                    nb_l = 0
+                    while cand_l:
+                        lb_l = cand_l & -cand_l
+                        cand_l ^= lb_l
+                        ei_l = lb_l.bit_length() - 1
+                        pr_l = ev_prereqs.get(ei_l, 0)
+                        fb_l = ev_forbids.get(ei_l, 0)
+                        if (not pr_l or (cur_d & pr_l) == pr_l) and (not fb_l or (cur_d & fb_l) == 0) and trade_gold_cost.get(ei_l, 0) <= 0:
+                            nb_l |= lb_l
+                    if not nb_l:
+                        break
+                    cur_d |= nb_l
+                if req_rel and (cur_d & req_rel) == req_rel:
+                    continue
+                if not _can_escape(_EscapeProxyState(seed_done_inter | tb_c, zero_t, at_c, zero_k, 0)):
+                    all_ok = False
+                    break
+        if all_ok:
+            if not require_init_return:
+                return None
+            def _fast_init_acc(state) -> bool:
+                v_chk, _, _ = stage_analysis.init_reach(int(state.done), state.at)
+                return (not bool(v_chk & escape_target_comp)) or bool(v_chk & init_comp)
+            _fast_init_acc._rust_passthrough = True  # type: ignore[attr-defined]
+            _fast_init_acc._rust_require_vis_mask = int(init_comp)  # type: ignore[attr-defined]
+            _can_escape.beam_accept = _fast_init_acc  # type: ignore[attr-defined]
+            return _can_escape
 
     def _beam_accept(state) -> bool:
         d0 = int(state.done)
@@ -1896,10 +1867,8 @@ def _make_topological_escape_checker(
         ):
             return True
         return _can_escape(state)
-
     _can_escape.beam_accept = _beam_accept  # type: ignore[attr-defined]
     return _can_escape
-
 
 def _select_profile_seed_cluster(
     seeds: Sequence[Node],
@@ -1917,23 +1886,28 @@ def _select_profile_seed_cluster(
     done_counts = [int(nd.state.done).bit_count() for nd in seeds]
     if max(done_counts) - min(done_counts) <= max_done_gap:
         return list(seeds)
-    key_pos = [
-        i
-        for i, nd in enumerate(seeds)
-        if sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) > 0
-    ]
+    key_pos = [i for i, nd in enumerate(seeds) if sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) > 0]
     anchor_pool = key_pos if key_pos else list(range(len(seeds)))
-    best_idx = max(
-        anchor_pool,
-        key=lambda i: (float(prio_fn(seeds[i], None)), int(seeds[i].state.hp)),
-    )
+    best_idx = max(anchor_pool, key=lambda i: (float(prio_fn(seeds[i], None)), int(seeds[i].state.hp)),)
     anchor_done = done_counts[best_idx]
     cluster = [seeds[best_idx]]
     for i, nd in enumerate(seeds):
         if i != best_idx and abs(done_counts[i] - anchor_done) <= max_done_gap:
             cluster.append(nd)
+    anchor_sc = sum(int(x) for x in (getattr(seeds[best_idx].state, "shop_counts", ()) or ()))
+    min_sc_idx = min(
+        anchor_pool,
+        key=lambda i: (
+            sum(int(x) for x in (getattr(seeds[i].state, "shop_counts", ()) or ())),
+            -float(prio_fn(seeds[i], None)),
+        ),
+    )
+    if sum(int(x) for x in (getattr(seeds[min_sc_idx].state, "shop_counts", ()) or ())) < anchor_sc and seeds[min_sc_idx] not in cluster:
+        cluster.insert(0, seeds[min_sc_idx])
     return cluster
 
+def _has_key_seed(nodes: Sequence[Node], min_keys: int = 1) -> bool:
+    return any(sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) >= min_keys for nd in nodes)
 
 def _run_stage_profiles(
     stage_tower: StaticTowerIR,
@@ -1981,7 +1955,6 @@ def _run_stage_profiles(
             "local_hp_bal": 4,
         }
         ordered_profiles.sort(key=lambda p: _deep_order.get(p[0], 5))
-
     # Always keep currently free-reachable (zero-battle, zero-door) collectibles
     # from earlier floors visible so zero_hazard_reach can auto-collect left-behind
     # gems, potions, and keys at zero branching cost.
@@ -1996,7 +1969,6 @@ def _run_stage_profiles(
                 m_c ^= lsb
                 if stage_tower.events[ei].kind in ("stat", "key", "hp", "tool", "item"):
                     free_reachable_mask |= lsb
-
     struct_prereq_mask = _structural_prereq_event_mask(stage_tower, run_stage.max_floor)
     seed_done_any = 0
     for nd in seeds:
@@ -2055,7 +2027,6 @@ def _run_stage_profiles(
             ):
                 win_mask |= (1 << ev_idx)
         return win_mask if win_mask else base_mask
-
     stage_escape_chk = (
         _make_topological_escape_checker(
             stage_tower,
@@ -2072,41 +2043,42 @@ def _run_stage_profiles(
         _tc_mask_init = int(run_stage.target_comp)
         for _nd_init in seeds:
             _, _vis_init = stage_analysis.neighborhood(_nd_init.state.done, _nd_init.state.at)
-            if bool(_vis_init & _tc_mask_init) and (
-                stage_beam_acc is None or stage_beam_acc(_nd_init.state)
-            ):
+            if bool(_vis_init & _tc_mask_init) and (stage_beam_acc is None or stage_beam_acc(_nd_init.state)):
                 reached_nodes.append(_nd_init)
-
+    esc_cids_stage = _escalating_counter_ids(stage_tower)
+    fast_stage = not bool(getattr(stage_tower, "uses_s2_spatial", False))
+    is_initial_stage = bool(seeds) and all(nd.parent is None for nd in seeds)
+    use_shop_bkt = bool(esc_cids_stage and not run_stage.is_final and is_initial_stage)
+    min_seed_buys = (
+        min(sum(int(getattr(nd.state, "shop_counts", ())[c]) for c in esc_cids_stage if c < len(getattr(nd.state, "shop_counts", ()))) for nd in seeds)
+        if (seeds and esc_cids_stage) else 0
+    )
+    enrich_runs_done = 0
     for p_idx, (p_name, prio_fn, allow_hp, div_mode) in enumerate(ordered_profiles):
-        # Skip HP-buying rescue profile on intermediate stages once frugal profiles already succeeded.
-        if p_name == "local_frugal_rescue" and reached_nodes and not run_stage.is_final:
+        has_key_seed = _has_key_seed(reached_nodes)
+        has_frugal_anchor = not use_shop_bkt or any(
+            sum(int(getattr(nd.state, "shop_counts", ())[c]) for c in esc_cids_stage if c < len(getattr(nd.state, "shop_counts", ()))) <= min_seed_buys
+            for nd in reached_nodes
+        )
+        if p_name in ("local_frugal_rescue", "local_frugal_climb") and reached_nodes and not run_stage.is_final and has_key_seed:
             continue
-        # Also skip aggressive floor-rush climber once clean frugal profiles already
-        # reached the stage with at least one key-positive seed.
-        if p_name == "local_frugal_climb" and reached_nodes and not run_stage.is_final:
-            has_key_seed = any(
-                sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) > 0
-                for nd in reached_nodes
-            )
-            if has_key_seed:
-                continue
+        if fast_stage and not run_stage.is_final and is_initial_stage and reached_nodes and has_key_seed:
+            break
         p_now = perf_counter()
         p_rem = deadline - p_now
         if p_rem <= 0.1:
             break
-        profiles_left = len(ordered_profiles) - p_idx
-        has_key_seed = any(
-            sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) > 0
-            for nd in reached_nodes
-        )
+        _skip_p = ("local_frugal_rescue", "local_frugal_climb") if (reached_nodes and not run_stage.is_final and has_key_seed) else ()
+        profiles_left = max(1, sum(1 for _pn, *_ in ordered_profiles[p_idx:] if _pn not in _skip_p))
         if not reached_nodes and profiles_left > 1:
-            p_budget = p_rem / profiles_left
+            p_budget = max(p_rem / profiles_left, min(p_rem * 0.45, 6.0)) if p_idx == 0 else (p_rem / profiles_left)
         elif not run_stage.is_final and reached_nodes and has_key_seed:
-            # Once the stage is already solved with at least one key-positive seed, cap
-            # secondary diversity profiles so surplus time rolls over to deeper stages,
-            # while giving key_saver enough time to produce a rare-key-preserving seed.
-            if p_name == "local_frugal_key_saver":
-                cap_sec = 12.0 if run_stage.max_floor >= 10 else 5.0
+            if fast_stage and is_initial_stage:
+                cap_sec = 0.45
+            elif p_name == "local_frugal_key_saver":
+                cap_sec = 12.0 if run_stage.max_floor >= 10 else 8.0
+            elif p_name == "local_def_heavy":
+                cap_sec = 8.5
             else:
                 cap_sec = 8.5 if len(reached_nodes) < 2 else 4.5
             p_budget = min(p_rem / profiles_left, cap_sec)
@@ -2115,13 +2087,13 @@ def _run_stage_profiles(
         p_deadline = min(deadline, p_now + p_budget)
         anchor_out: dict = {}
         # On intermediate stages, once an earlier profile already secured a fast hit, let the
-        # key_saver / diversity profile run briefly without stop_on_first so the Pareto frontier
-        # also includes rich high-HP / rare-key / crucial-item seeds (not just depth-1 stair rush).
+        # key_saver / def_heavy / diversity profile run briefly without stop_on_first so the
+        # Pareto frontier also includes rich high-HP / high-DEF / rare-key / crucial-item seeds.
         enrich_pass = (
             (not run_stage.is_final)
             and bool(reached_nodes)
             and (
-                p_name == "local_frugal_key_saver"
+                p_name in ("local_frugal_key_saver", "local_def_heavy")
                 or (not p_name.startswith("local_frugal_") and p_idx == 1)
             )
         )
@@ -2129,7 +2101,7 @@ def _run_stage_profiles(
             (not run_stage.is_final)
             or (p_name == "local_fast_climb" and not reached_nodes)
         )
-        p_width = width
+        p_width = min(width, 38) if (fast_stage and is_initial_stage and not run_stage.is_final) else width
         p_event_mask = run_stage.allowed_event_mask
         # Rolling frontier window mask for deep-floor climb/atk/rescue profiles:
         # On deep stages (max_floor >= 14), 100+ uncollected low-floor potions/gems
@@ -2140,7 +2112,7 @@ def _run_stage_profiles(
         # frontier combat/equipment gates cleanly without losing full-tower legality.
         if not run_stage.is_final and p_event_mask is not None and run_stage.max_floor >= 14:
             if p_name in ("local_frugal_climb", "local_fast_climb"):
-                if run_stage.max_floor >= 20:
+                if run_stage.max_floor >= 26:
                     _seed_min_fl = min((int(nd.state.at[0]) for nd in seeds), default=run_stage.max_floor)
                     _max_vis_fl = _seed_min_fl
                     for _nd_v in seeds[:8]:
@@ -2169,7 +2141,12 @@ def _run_stage_profiles(
                 "local_atk_focus",
                 "local_tool_saver",
             ):
-                p_event_mask = _frontier_window_mask(p_event_mask, 9)
+                _seed_low_yk = (not has_key_seed) or any(
+                    len(getattr(nd.state, "keys", ()) or ()) > 0 and int(nd.state.keys[0]) <= 1
+                    for nd in seeds
+                )
+                if not ((_seed_low_yk and run_stage.max_floor <= 16 and p_name == "local_frugal_key_saver") or (run_stage.max_floor <= 15 and p_name in ("local_frugal_strict", "local_frugal_key_saver"))):
+                    p_event_mask = _frontier_window_mask(p_event_mask, 9)
             elif p_name == "local_frugal_rescue" and not reached_nodes:
                 p_event_mask = _frontier_window_mask(p_event_mask, 9)
         eff_div_mode = 1 if (p_name == "local_frugal_atk" and not run_stage.is_final and run_stage.max_floor >= 14) else div_mode
@@ -2189,29 +2166,17 @@ def _run_stage_profiles(
                     if stage_beam_acc is None or stage_beam_acc(_it_nd.state):
                         reached_nodes.append(_it_nd)
                 p_seeds = non_target_seeds
+        if enrich_pass:
+            enrich_runs_done += 1
+        p_use_shop_bkt = use_shop_bkt
         sol_node, near_node, exp = bucketed_beam_search(
-            stage_tower,
-            stage_analysis,
-            width=p_width,
-            allowed_doors=all_doors,
-            priority_fn=prio_fn,
-            start_node=p_seeds[0],
-            start_nodes=p_seeds[1:] if len(p_seeds) > 1 else None,
-            accept_fn=stage_beam_acc,
-            deadline=p_deadline,
-            allowed_event_mask=p_event_mask,
-            target_comp=run_stage.target_comp,
-            stop_on_first=stop_flag,
-            allow_hp_buys=allow_hp,
-            diversity_mode=eff_div_mode,
-            anchor_pool_out=anchor_out,
-            shop_hoard_macro=(
-                not allow_hp
-                and eff_div_mode == 0
-                and p_name not in ("local_frugal_climb", "local_fast_climb")
-                and not (p_name == "local_frugal_atk" and run_stage.max_floor >= 14)
-            ),
-            defer_hp_mult_tools=(not run_stage.is_final),
+            stage_tower, stage_analysis, width=p_width, allowed_doors=all_doors, priority_fn=prio_fn,
+            start_node=p_seeds[0], start_nodes=p_seeds[1:] if len(p_seeds) > 1 else None,
+            accept_fn=stage_beam_acc, deadline=p_deadline, allowed_event_mask=p_event_mask,
+            target_comp=run_stage.target_comp, stop_on_first=stop_flag, allow_hp_buys=allow_hp,
+            diversity_mode=eff_div_mode, anchor_pool_out=None if (fast_stage and is_initial_stage and not run_stage.is_final) else anchor_out,
+            shop_hoard_macro=(not allow_hp and eff_div_mode == 0 and p_name not in ("local_frugal_climb", "local_fast_climb", "local_zero_buy") and not (p_name == "local_frugal_atk" and run_stage.max_floor >= 14)),
+            defer_hp_mult_tools=(not run_stage.is_final), shop_bucketing=p_use_shop_bkt, extra_solutions_out=reached_nodes,
         )
         expanded += exp
         if sol_node is not None:
@@ -2222,17 +2187,20 @@ def _run_stage_profiles(
             top_anchors = sorted(anchor_out.values(), key=lambda x: x[0], reverse=True)[:8]
             for _, cand in top_anchors:
                 fallback_pool.append(cand)
-    # Key-starvation recovery: if an intermediate stage only found 0-key seeds (which
+            if not run_stage.is_final and run_stage.target_comp is not None:
+                _tc_a = int(run_stage.target_comp)
+                _anc_hits = [
+                    cand for _, cand in anchor_out.values()
+                    if bool(stage_analysis.neighborhood(cand.state.done, cand.state.at)[1] & _tc_a)
+                    and (stage_beam_acc is None or stage_beam_acc(cand.state))
+                ]
+                if _anc_hits:
+                    reached_nodes.append(max(_anc_hits, key=lambda n: (int(n.state.keys[0]) if getattr(n.state, "keys", ()) else 0, sum(int(k) for k in (getattr(n.state, "keys", ()) or ())), int(n.state.hp))))
+    # Key-starvation recovery: if an intermediate stage only found key-starved seeds (which
     # frequently softlock on key-gated next floors), run a bounded key-preserving climb
-    # pass to secure at least one key-positive Pareto seed before advancing.
-    if (
-        not run_stage.is_final
-        and reached_nodes
-        and not any(
-            sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) > 0
-            for nd in reached_nodes
-        )
-    ):
+    # pass with explicit key-count acceptance and HP buys enabled.
+    min_rec_keys = 2 if run_stage.max_floor >= 12 else 1
+    if (not run_stage.is_final and reached_nodes and not _has_key_seed(reached_nodes, min_keys=min_rec_keys)):
         infl_r = _analyze_shared_counter_inflation(stage_tower, run_stage.max_floor)
         crucial_m = _crucial_item_event_mask(stage_tower)
         key_rec_prio = _stage_local_shop_priority(
@@ -2251,24 +2219,23 @@ def _run_stage_profiles(
             base_shop_counts=base_sc,
             rare_key_mode=True,
         )
-        rec_deadline = perf_counter() + 14.0
+        def _key_rec_acc(st) -> bool:
+            if sum(int(k) for k in (getattr(st, "keys", ()) or ())) < min_rec_keys:
+                return False
+            return stage_beam_acc is None or stage_beam_acc(st)
+        if stage_beam_acc is None or getattr(stage_beam_acc, "_rust_passthrough", False):
+            _key_rec_acc._rust_passthrough = True  # type: ignore[attr-defined]
+            _key_rec_acc._rust_min_keys = int(min_rec_keys)  # type: ignore[attr-defined]
+            _key_rec_acc._rust_require_vis_mask = int(getattr(stage_beam_acc, "_rust_require_vis_mask", 0) or 0)  # type: ignore[attr-defined]
+        rec_deadline = min(deadline, perf_counter() + (6.0 if (fast_stage and run_stage.max_floor >= 14) else (2.5 if fast_stage else 14.0)))
         rec_seeds = _select_profile_seed_cluster(seeds, key_rec_prio)
         sol_rec, near_rec, exp_rec = bucketed_beam_search(
-            stage_tower,
-            stage_analysis,
-            width=width,
-            allowed_doors=all_doors,
-            priority_fn=key_rec_prio,
-            start_node=rec_seeds[0],
-            start_nodes=rec_seeds[1:] if len(rec_seeds) > 1 else None,
-            deadline=rec_deadline,
-            allowed_event_mask=run_stage.allowed_event_mask,
-            target_comp=run_stage.target_comp,
-            stop_on_first=False,
-            allow_hp_buys=False,
-            diversity_mode=0,
-            shop_hoard_macro=True,
-            defer_hp_mult_tools=(not run_stage.is_final),
+            stage_tower, stage_analysis, width=width, allowed_doors=all_doors, priority_fn=key_rec_prio,
+            start_node=rec_seeds[0], start_nodes=rec_seeds[1:] if len(rec_seeds) > 1 else None,
+            accept_fn=_key_rec_acc, deadline=rec_deadline, allowed_event_mask=run_stage.allowed_event_mask,
+            target_comp=run_stage.target_comp, stop_on_first=False, allow_hp_buys=True, diversity_mode=0,
+            shop_hoard_macro=True, defer_hp_mult_tools=(not run_stage.is_final),
+            shop_bucketing=use_shop_bkt, extra_solutions_out=reached_nodes,
         )
         expanded += exp_rec
         if sol_rec is not None:
@@ -2375,7 +2342,6 @@ def _run_stage_profiles(
                 rare_key_mode=True,
                 rare_key_boost=2.0 if run_stage.max_floor >= 12 else 1.0,
             )
-
             def crucial_prio(node: Node, spares) -> float:
                 v = float(crucial_base_prio(node, spares))
                 s = node.state
@@ -2389,20 +2355,25 @@ def _run_stage_profiles(
                 if c_h2 and (c_need_atk == 0 or int(s.attack) >= c_need_atk):
                     v += 600.0 * (done & c_h2).bit_count()
                 return v
-
-            c_deadline = perf_counter() + pass_sec
+            if hasattr(crucial_base_prio, "_stage_heur_base"):
+                _cm_extra = (*(((1500.0, 0, 0, False, c_h1),) if c_h1 else ()), *(((600.0, 0, c_need_atk, False, c_h2),) if c_h2 else ()))
+                _c_sub = (c_need_atk, 2, 420.0, 2500.0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, False, (), False, 0, ()) if c_need_atk > 0 else None
+                crucial_prio._rust_heur_spec = _pack_stage_heur_spec(crucial_base_prio._stage_heur_base, _cm_extra, _c_sub)  # type: ignore[attr-defined]
+            c_deadline = min(deadline, perf_counter() + (3.5 if fast_stage else pass_sec))
             c_anchors: dict = {}
             c_seeds = _select_profile_seed_cluster(seeds, crucial_prio)
             c_escape_chk = _make_topological_escape_checker(
                 stage_tower, stage_analysis, run_stage.target_comp, stage_m, safe_seeds=c_seeds
             )
             c_beam_acc = getattr(c_escape_chk, "beam_accept", c_escape_chk)
-
             def _crucial_accept(st) -> bool:
                 if (int(st.done) & target_crucial) == 0:
                     return False
                 return True if c_beam_acc is None else bool(c_beam_acc(st))
-
+            if c_beam_acc is None or getattr(c_beam_acc, "_rust_passthrough", False):
+                _crucial_accept._rust_passthrough = True  # type: ignore[attr-defined]
+                _crucial_accept._rust_target_any_mask = int(target_crucial)  # type: ignore[attr-defined]
+                _crucial_accept._rust_require_vis_mask = int(getattr(c_beam_acc, "_rust_require_vis_mask", 0) or 0)  # type: ignore[attr-defined]
             sol_c, near_c, exp_c = bucketed_beam_search(
                 stage_tower,
                 stage_analysis,
@@ -2440,12 +2411,7 @@ def _run_stage_profiles(
                             return False
                         v_nd, _, _ = stage_analysis.init_reach(nd.state.done, nd.state.at)
                         return bool(v_nd & run_stage.target_comp)
-
-                    crucial_hits.sort(
-                        key=lambda nd: (
-                            _in_target_comp(nd),
-                            int(nd.state.hp),
-                        ),
+                    crucial_hits.sort(key=lambda nd: ( _in_target_comp(nd), int(nd.state.hp),),
                         reverse=True,
                     )
                     for cand in crucial_hits[:2]:
@@ -2473,7 +2439,6 @@ def _run_stage_profiles(
                             if walk_sol is not None:
                                 reached_nodes.append(walk_sol)
     return expanded
-
 
 def _compute_target_barrier_masks(
     tower: StaticTowerIR,
@@ -2506,7 +2471,6 @@ def _compute_target_barrier_masks(
             c = lsb.bit_length() - 1
             comp_to_evs.setdefault(c, []).append(ei)
             m ^= lsb
-
     comp_cp: dict[int, int] = {}
     for pos, pm in (getattr(tower, "cell_prereqs", None) or {}).items():
         pc = tower.parts.get(pos)
@@ -2534,7 +2498,6 @@ def _compute_target_barrier_masks(
         if cs is not None and cd is not None and cs != cd:
             if cs not in rev_edges.setdefault(cd, []):
                 rev_edges[cd].append(cs)
-
     ev_dist: dict[int, int] = {}
     comp_dist: dict[int, int] = {}
     q: deque[int] = deque()
@@ -2551,7 +2514,6 @@ def _compute_target_barrier_masks(
                 comp_dist[cc] = dist
                 q.append(cc)
             cm ^= cl
-
     seed_c = int(target_comp)
     for ei, ev in enumerate(tower.events):
         if not ((allowed_mask >> ei) & 1):
@@ -2565,7 +2527,6 @@ def _compute_target_barrier_masks(
                 lsb = pm & -pm
                 _add_ev(lsb.bit_length() - 1, 1)
                 pm ^= lsb
-
     tm = seed_c
     while tm:
         lsb = tm & -tm
@@ -2574,7 +2535,6 @@ def _compute_target_barrier_masks(
             comp_dist[c] = 0
             q.appendleft(c)
         tm ^= lsb
-
     while q:
         c = q.popleft()
         d = comp_dist[c]
@@ -2621,7 +2581,6 @@ def _compute_target_barrier_masks(
                         lsb = tm2 & -tm2
                         _add_ev(lsb.bit_length() - 1, d + 1)
                         tm2 ^= lsb
-
     hop1_mask = 0
     hop2_mask = 0
     hop1_mon_defs: list[int] = []
@@ -2629,11 +2588,7 @@ def _compute_target_barrier_masks(
         if d == 1:
             hop1_mask |= 1 << ei
             ev = tower.events[ei]
-            if (
-                ev.kind == "monster"
-                and isinstance(ev.value, tuple)
-                and len(ev.value) >= 3
-            ):
+            if (ev.kind == "monster" and isinstance(ev.value, tuple) and len(ev.value) >= 3):
                 hop1_mon_defs.append(int(ev.value[2]))
             elif ev.kind == "gauntlet" and isinstance(ev.value, tuple):
                 for g_en in ev.value:
@@ -2642,7 +2597,6 @@ def _compute_target_barrier_masks(
         elif d == 2:
             hop2_mask |= 1 << ei
     return hop1_mask, hop2_mask, hop1_mon_defs
-
 
 def _compute_geodesic_corridor_masks(
     tower: StaticTowerIR,
@@ -2667,7 +2621,6 @@ def _compute_geodesic_corridor_masks(
     active_m = int(allowed_mask) & ~int(done_mask)
     if not active_m:
         return (0, 0, 0) if return_tight_doors else (0, 0)
-
     n_groups = len(getattr(analysis, "_edges", ()) or ())
     edges_arr = getattr(analysis, "_edges", ()) or ()
     block_all_m = int(getattr(analysis, "_block_all", 0) or 0)
@@ -2678,7 +2631,6 @@ def _compute_geodesic_corridor_masks(
             pc = tower.parts.get(pos)
             if pc is not None:
                 comp_cp[pc] = comp_cp.get(pc, 0) | rem_pm
-
     ev_comps: dict[int, list[int]] = {}
     comp_barriers: dict[int, list[int]] = {}
     comp_key_pickups: dict[int, int] = {}
@@ -2727,7 +2679,6 @@ def _compute_geodesic_corridor_masks(
             clist.append(c2)
             comp_barriers.setdefault(c2, []).append(ei)
         ev_comps[ei] = clist
-
     # Build 0-cost free edges and 1-cost barrier transitions between components.
     free_adj: list[list[int]] = [[] for _ in range(n_groups)]
     cp_gate_evs: dict[int, list[int]] = {}
@@ -2756,7 +2707,6 @@ def _compute_geodesic_corridor_masks(
                     comp_barriers.setdefault(cp2, []).append(ei_p)
                 ev_comps[ei_p] = cl_p
         cp_gate_evs[c] = evs_c
-
     rev_free_adj: list[list[int]] = [[] for _ in range(n_groups)]
     cp_neighbors: dict[int, list[int]] = {}
 
@@ -2773,7 +2723,6 @@ def _compute_geodesic_corridor_masks(
             if v_c not in free_adj[u_c]:
                 free_adj[u_c].append(v_c)
                 rev_free_adj[v_c].append(u_c)
-
     for u in range(n_groups):
         em = int(edges_arr[u])
         while em:
@@ -2790,7 +2739,6 @@ def _compute_geodesic_corridor_masks(
         cd = tower.parts.get(p_dst)
         if cs is not None and cd is not None:
             _add_dir_comp_edge(cs, cd)
-
     seed_t = int(target_comp)
     tm_s = int(target_comp)
     while tm_s:
@@ -2809,7 +2757,6 @@ def _compute_geodesic_corridor_masks(
             if ei < len(analysis.adj_origins):
                 for cb, _p in analysis.adj_origins[ei]:
                     seed_t |= int(cb)
-
     INF = 10**6
     dist_f: dict[int, int] = {}
     ev_f: dict[int, int] = {}
@@ -2847,7 +2794,6 @@ def _compute_geodesic_corridor_masks(
             for ei_g in cp_gate_evs.get(v_cp, ()):
                 if nd < ev_f.get(ei_g, INF):
                     ev_f[ei_g] = nd
-
     best_d = INF
     tm_chk = seed_t
     while tm_chk:
@@ -2858,7 +2804,6 @@ def _compute_geodesic_corridor_masks(
             best_d = dist_f[ct]
     if best_d >= INF or best_d < int(min_best_d):
         return (0, 0, 0) if return_tight_doors else (0, 0)
-
     dist_b: dict[int, int] = {}
     ev_b: dict[int, int] = {}
     qb: deque[int] = deque()
@@ -2903,7 +2848,6 @@ def _compute_geodesic_corridor_masks(
                 if nd < dist_b.get(u_prev, INF):
                     dist_b[u_prev] = nd
                     qb.append(u_prev)
-
     geodesic_m = 0
     tight_doors_m = 0
     slack = best_d + 3
@@ -2951,7 +2895,6 @@ def _compute_geodesic_corridor_masks(
         return geodesic_m, (geodesic_m & rare_doors_all), tight_doors_m
     return geodesic_m, (geodesic_m & rare_doors_all)
 
-
 def _run_bottleneck_crucial_subgoals(
     stage_tower: StaticTowerIR,
     stage_analysis: TowerAnalysis,
@@ -2974,7 +2917,6 @@ def _run_bottleneck_crucial_subgoals(
     """
     if not seeds or run_stage.target_comp is None:
         return [], list(seeds), 0
-
     base_mask = (
         run_stage.allowed_event_mask
         if run_stage.allowed_event_mask is not None
@@ -3011,7 +2953,11 @@ def _run_bottleneck_crucial_subgoals(
             and any(int(k) >= 2 and int(q) > 0 for k, q in ev_rk.value[6])
         ):
             prereq_floors.add(int(ev_rk.at[0]))
-    if run_stage.max_floor >= 14:
+    _bn_low_yk = (not run_stage.is_final) and any(
+        len(getattr(nd.state, "keys", ()) or ()) > 0 and int(nd.state.keys[0]) <= 1
+        for nd in seeds
+    )
+    if run_stage.max_floor >= 14 and not _bn_low_yk:
         win_lo = max(1, int(run_stage.max_floor) - 9)
         win_mask = struct_prereq_m & base_mask
         for ei, ev in enumerate(stage_tower.events):
@@ -3041,16 +2987,11 @@ def _run_bottleneck_crucial_subgoals(
             win_mask = base_mask
     else:
         win_mask = base_mask
-
     cross_m = int(getattr(stage_tower, "cross_event_mask", 0) or 0) | int(
         getattr(stage_tower, "magic_immune_mask", 0) or 0
     )
-    has_red_key = any(
-        len(getattr(nd.state, "keys", ()) or ()) >= 3 and int(nd.state.keys[2]) > 0
-        for nd in seeds
-    )
+    has_red_key = any(len(getattr(nd.state, "keys", ()) or ()) >= 3 and int(nd.state.keys[2]) > 0 for nd in seeds)
     cur_atk = max(int(nd.state.attack) for nd in seeds)
-
     # Map group bit -> cell_prereqs mask so remote-switch gates expose their sentry barrier events.
     comp_cell_prereq: dict[int, int] = {}
     for c_pos, c_pm in (getattr(stage_tower, "cell_prereqs", None) or {}).items():
@@ -3072,15 +3013,10 @@ def _run_bottleneck_crucial_subgoals(
                 _q_pe |= _new_pe
         ev_prereq_map[int(_pe_k)] = _closed
     ev_forbid_map = getattr(stage_tower, "event_forbid_prereqs", None) or {}
-
     # Discover uncollected crucial assets on floors <= run_stage.max_floor.
     sp_map_bn = getattr(stage_tower, "spatial_tool_by_slot", None) or {}
     sp_slots = set(sp_map_bn.keys())
-    brk_slots_bn = {
-        int(sl)
-        for sl, spec in sp_map_bn.items()
-        if hasattr(spec, "target_filter")
-    }
+    brk_slots_bn = {int(sl) for sl, spec in sp_map_bn.items() if hasattr(spec, "target_filter")}
     fly_specs_bn = tuple(
         (int(sl), spec)
         for sl, spec in sp_map_bn.items()
@@ -3161,12 +3097,7 @@ def _run_bottleneck_crucial_subgoals(
             for nd in seed_pool
         )
         w_max_keys = tuple(
-            max(
-                (
-                    int(nd.state.keys[c])
-                    for nd in seed_pool
-                    if c < len(getattr(nd.state, "keys", ()) or ())
-                ),
+            max(( int(nd.state.keys[c]) for nd in seed_pool if c < len(getattr(nd.state, "keys", ()) or ())),
                 default=0,
             )
             for c in range(3)
@@ -3183,10 +3114,7 @@ def _run_bottleneck_crucial_subgoals(
         held_fly_modes = {
             spec.mode
             for sl, spec in fly_specs_bn
-            if any(
-                sl < len(getattr(nd.state, "tools", ()) or ()) and int(nd.state.tools[sl]) > 0
-                for nd in seed_pool
-            )
+            if any(sl < len(getattr(nd.state, "tools", ()) or ()) and int(nd.state.tools[sl]) > 0 for nd in seed_pool)
         }
         has_paired_fly = ("up" in held_fly_modes) and ("down" in held_fly_modes)
         fly_bypass_vis = 0
@@ -3203,9 +3131,7 @@ def _run_bottleneck_crucial_subgoals(
                         f_dgid = stage_tower.parts.get(f_dst)
                         if f_dgid is None or not ((base_vis_w >> f_dgid) & 1):
                             continue
-                        if (w_done_any & int(f_req)) == int(f_req) and (
-                            not f_any or (w_done_any & int(f_any)) != 0
-                        ):
+                        if (w_done_any & int(f_req)) == int(f_req) and (not f_any or (w_done_any & int(f_any)) != 0):
                             fly_return_gids |= 1 << f_sgid
                             break
             for c_pos, c_gid in stage_tower.parts.items():
@@ -3230,7 +3156,6 @@ def _run_bottleneck_crucial_subgoals(
                         vis_w |= v_land
                         rc_w |= rc_land
                         fly_bypass_vis |= (v_land & ~base_vis_w)
-
         w_done_skip = int(seed_pool[0].state.done) if (run_stage.is_final and seed_pool) else w_done_any
         w_cands: list[tuple[int, int, int, int, int, int]] = []
         for ei, ev in enumerate(stage_tower.events):
@@ -3279,11 +3204,7 @@ def _run_bottleneck_crucial_subgoals(
             if cid is not None:
                 t_comp = 1 << cid
             else:
-                adj_list = (
-                    stage_analysis.adj_origins[ei]
-                    if ei < len(stage_analysis.adj_origins)
-                    else ()
-                )
+                adj_list = (stage_analysis.adj_origins[ei] if ei < len(stage_analysis.adj_origins) else ())
                 t_comp = 0
                 for gbit, _orig in adj_list:
                     t_comp |= int(gbit)
@@ -3306,9 +3227,7 @@ def _run_bottleneck_crucial_subgoals(
                 rm_chk ^= lsb
                 rm_ev = stage_tower.events[rm_ei]
                 if rm_ev.kind == "monster" and isinstance(rm_ev.value, tuple) and len(rm_ev.value) >= 3:
-                    _bval, eff_def_h, cm_r, _cm_f = _achievable_monster_barrier(
-                        rm_ei, w_done_any, w_done_all
-                    )
+                    _bval, eff_def_h, cm_r, _cm_f = _achievable_monster_barrier(rm_ei, w_done_any, w_done_all)
                     rm_mult = max(1, int(_hero_atk_mult_vs(rm_ei, w_done_any)))
                     rm_def = eff_def_h // rm_mult
                     if rm_def > w_cur_atk + atk_margin:
@@ -3327,6 +3246,13 @@ def _run_bottleneck_crucial_subgoals(
                 tc_id = lsb.bit_length() - 1
                 tm ^= lsb
                 extra_h1 |= comp_cell_prereq.get(tc_id, 0)
+            if not extra_h1 and stage_tower.cell_prereqs:
+                _fl0, _x0, _y0 = ev.at
+                _nrs = [int(stage_tower.cell_prereqs.get(_np, 0)) | ((1 << stage_tower.event_at[_np]) if _np in stage_tower.event_at else 0) for _dx, _dy in ((1, 0), (-1, 0), (0, 1), (0, -1)) if (_np := (_fl0, _x0 + _dx, _y0 + _dy)) in stage_tower.parts]
+                if _nrs:
+                    _cnr = _nrs[0]
+                    for _nr in _nrs[1:]: _cnr &= _nr
+                    extra_h1 |= _cnr
             extra_h1 &= win_mask
             h1, _h2, _raw_h1_defs = _compute_target_barrier_masks(
                 stage_tower, stage_analysis, t_comp, win_mask, max_hops=2
@@ -3337,6 +3263,8 @@ def _run_bottleneck_crucial_subgoals(
             h1_defs: list[int] = []
             h1_mon_min_losses: list[int] = []
             req_hp_gated = False
+            req_severe_hp_gated = False
+            hard_req_m = raw_ev_req | extra_h1
             hm_d = h1 & ~w_done_skip
             while hm_d:
                 lsb = hm_d & -hm_d
@@ -3344,9 +3272,7 @@ def _run_bottleneck_crucial_subgoals(
                 hm_d ^= lsb
                 d_ev = stage_tower.events[d_ei]
                 if d_ev.kind == "monster" and isinstance(d_ev.value, tuple) and len(d_ev.value) >= 3:
-                    bv_d, ed_h, _cr_d, _cf_d = _achievable_monster_barrier(
-                        d_ei, w_done_any, w_done_all
-                    )
+                    bv_d, ed_h, _cr_d, _cf_d = _achievable_monster_barrier(d_ei, w_done_any, w_done_all)
                     d_mult = max(1, int(_hero_atk_mult_vs(d_ei, w_done_any)))
                     h1_defs.append(ed_h // d_mult)
                     best_d_loss: int | None = None
@@ -3365,8 +3291,11 @@ def _run_bottleneck_crucial_subgoals(
                             best_d_loss = int(dl)
                     if best_d_loss is not None:
                         h1_mon_min_losses.append(best_d_loss)
-                    if ((raw_ev_req >> d_ei) & 1) and (best_d_loss is None or best_d_loss >= w_cur_hp):
-                        req_hp_gated = True
+                    if (hard_req_m >> d_ei) & 1:
+                        if best_d_loss is None or best_d_loss >= w_cur_hp:
+                            req_hp_gated = True
+                        if best_d_loss is None or best_d_loss > max(w_cur_hp * 4, 2000):
+                            req_severe_hp_gated = True
             has_non_mon_h1 = bool(fly_bypass_vis & t_comp)
             hm_chk = h1 & ~w_done_any
             while hm_chk and not has_non_mon_h1:
@@ -3390,11 +3319,12 @@ def _run_bottleneck_crucial_subgoals(
                 and ev.value[0] == "gold"
                 and int(ev.value[1]) > w_cur_gold
             )
-            hp_gated = req_hp_gated or (
-                bool(h1_mon_min_losses)
-                and not has_non_mon_h1
-                and min(h1_mon_min_losses) >= w_cur_hp
+            min_h1_loss = min(h1_mon_min_losses) if h1_mon_min_losses else 0
+            hp_gated = req_hp_gated or (bool(h1_mon_min_losses) and not has_non_mon_h1 and min_h1_loss >= w_cur_hp)
+            severe_hp_gated = req_severe_hp_gated or (
+                bool(h1_mon_min_losses) and not has_non_mon_h1 and min_h1_loss > max(w_cur_hp * 4, 2000)
             )
+            loss_gap = max(0, min_h1_loss - w_cur_hp) if (bool(h1_mon_min_losses) and not has_non_mon_h1) else 0
             h1_rem = h1 & ~w_done_any
             rare_door_gated = False
             if h1_rem and not bool(fly_bypass_vis & t_comp):
@@ -3418,7 +3348,7 @@ def _run_bottleneck_crucial_subgoals(
                     rare_door_gated = True
             gate_rank = (
                 3
-                if (need_atk > w_cur_atk or rare_door_gated)
+                if (need_atk > w_cur_atk or rare_door_gated or severe_hp_gated)
                 else (2 if gold_gated else (1 if hp_gated else 0))
             )
             req_cnt = int(raw_ev_req).bit_count() if raw_ev_req else 0
@@ -3432,28 +3362,23 @@ def _run_bottleneck_crucial_subgoals(
             else:
                 immediate_rank = 3
             kind_rank = 0 if (is_equip or is_spatial_tool) else (1 if (is_cross or is_prereq) else 2)
-            w_cands.append((gate_rank * 4 + immediate_rank, need_atk, kind_rank, ei, t_comp, extra_h1))
-
+            w_cands.append((gate_rank * 4 + immediate_rank, need_atk, loss_gap, kind_rank, ei, t_comp, extra_h1))
         w_cands.sort()
         dedup_w: list[tuple[int, int, int, int, int, int]] = []
         seen_fl_k: set[tuple[int, int]] = set()
-        for ct in w_cands:
-            c_ei = ct[3]
-            fl_kr = (int(stage_tower.events[c_ei].at[0]), ct[2])
-            if ct[2] == 2 and fl_kr in seen_fl_k:
+        for g_r, na_r, _lg_r, kr_r, c_ei, tc_r, eh_r in w_cands:
+            fl_kr = (int(stage_tower.events[c_ei].at[0]), kr_r)
+            if kr_r == 2 and fl_kr in seen_fl_k:
                 continue
             seen_fl_k.add(fl_kr)
-            dedup_w.append(ct)
+            dedup_w.append((g_r, na_r, kr_r, c_ei, tc_r, eh_r))
         return dedup_w
-
     candidates = _discover_wave_candidates(seeds)
     infl_r = _analyze_shared_counter_inflation(stage_tower, run_stage.max_floor)
     bn_max_ratio = max((r for r, _ in infl_r.values()), default=1.0)
-    bn_abs_cap: int | None = (
-        None
-        if run_stage.is_final
-        else (3 if bn_max_ratio >= 3.5 else (7 if bn_max_ratio >= 2.0 else None))
-    )
+    base_bn_cap = 3 if bn_max_ratio >= 3.5 else (7 if bn_max_ratio >= 2.0 else None)
+    min_seed_sc = min((sum(int(c) for c in (getattr(nd.state, "shop_counts", ()) or ())) for nd in seeds), default=0)
+    bn_abs_cap: int | None = None if (run_stage.is_final or base_bn_cap is None) else max(base_bn_cap, (min_seed_sc + 3) if bn_max_ratio >= 3.5 else (min_seed_sc + 4))
     crucial_m = _crucial_item_event_mask(stage_tower) | struct_prereq_m
     escape_check = _make_topological_escape_checker(
         stage_tower, stage_analysis, run_stage.target_comp, base_mask, safe_seeds=seeds
@@ -3475,6 +3400,7 @@ def _run_bottleneck_crucial_subgoals(
         abs_buy_cap: int | None = None,
         extra_h1: int = 0,
         target_ei: int | None = None,
+        min_keys: int = 0,
     ) -> Node | None:
         nonlocal expanded
         now = perf_counter()
@@ -3564,14 +3490,11 @@ def _run_bottleneck_crucial_subgoals(
             hm_bd ^= lsb_bd
             bd_ev = stage_tower.events[bd_ei]
             if bd_ev.kind == "monster" and isinstance(bd_ev.value, tuple) and len(bd_ev.value) >= 3:
-                _bv_bd, ed_bd, _cr_bd, _cf_bd = _achievable_monster_barrier(
-                    bd_ei, cur_done_any, cur_done_inter_pre
-                )
+                _bv_bd, ed_bd, _cr_bd, _cf_bd = _achievable_monster_barrier(bd_ei, cur_done_any, cur_done_inter_pre)
                 bd_mult = max(1, int(_hero_atk_mult_vs(bd_ei, cur_done_any)))
                 h1_defs.append(ed_bd // bd_mult)
         unk = [d for d in h1_defs if d >= c_atk and d <= c_atk + 35]
         need_atk = (min(unk) + 1) if unk else 0
-
         def _seed_ev_loss(s, hm_ei: int) -> int | None:
             hm_ev = stage_tower.events[hm_ei]
             s_atk = int(s.attack)
@@ -3599,9 +3522,7 @@ def _run_bottleneck_crucial_subgoals(
             if hm_ev.kind == "monster" and isinstance(hm_ev.value, tuple):
                 cm_extra_loss = 0
                 if stage_tower.conditional_enemy_mutations and hm_ei in cmut_map_bn:
-                    m_val, _ed_l, cm_r_l, cm_f_l = _achievable_monster_barrier(
-                        hm_ei, s_done | cur_done_any, s_done
-                    )
+                    m_val, _ed_l, cm_r_l, cm_f_l = _achievable_monster_barrier(hm_ei, s_done | cur_done_any, s_done)
                     if cm_r_l and (s_done & cm_f_l) == 0:
                         rem_cm = cm_r_l & ~s_done
                         while rem_cm:
@@ -3627,18 +3548,13 @@ def _run_bottleneck_crucial_subgoals(
                 )
                 return (int(ml) + cm_extra_loss) if ml is not None else None
             return None
-
         max_h1_loss = 0
         h1_hp_mask = 0
         has_low_loss_combat_h1 = False
         has_gauntlet_high_loss = False
         hm_hp = h1 & ~cur_done_any
         is_final_goal_pass = bool(run_stage.is_final and target_ei is None)
-        hp_loss_cap = (
-            max(max_cur_hp * 18, 65000)
-            if is_final_goal_pass
-            else max(max_cur_hp * 6, 12000)
-        )
+        hp_loss_cap = (max(max_cur_hp * 18, 65000) if is_final_goal_pass else max(max_cur_hp * 6, 12000))
         while hm_hp:
             lsb = hm_hp & -hm_hp
             hm_ei = lsb.bit_length() - 1
@@ -3646,11 +3562,7 @@ def _run_bottleneck_crucial_subgoals(
             hm_ev = stage_tower.events[hm_ei]
             if hm_ev.kind not in ("gauntlet", "monster"):
                 continue
-            ev_losses = [
-                lv
-                for lv in (_seed_ev_loss(nd.state, hm_ei) for nd in pass_seeds)
-                if lv is not None
-            ]
+            ev_losses = [lv for lv in (_seed_ev_loss(nd.state, hm_ei) for nd in pass_seeds) if lv is not None]
             if not ev_losses:
                 continue
             min_lv = min(ev_losses)
@@ -3685,52 +3597,47 @@ def _run_bottleneck_crucial_subgoals(
                 for _nd_rh in pass_seeds:
                     _st_rh = _nd_rh.state
                     _tot_r_loss = 0
-                    _ok_r = True
                     for _rei in _req_mon_eis:
                         if (int(_st_rh.done) >> _rei) & 1:
                             continue
                         _lv_r = _seed_ev_loss(_st_rh, _rei)
                         if _lv_r is None:
-                            _ok_r = False
-                            break
+                            continue
                         _tot_r_loss += int(_lv_r)
-                    if _ok_r and _tot_r_loss >= int(_st_rh.hp) and _tot_r_loss <= hp_loss_cap:
+                    if _tot_r_loss >= int(_st_rh.hp) and _tot_r_loss <= hp_loss_cap:
                         need_hp = max(need_hp, _tot_r_loss + 1)
-        hp_shop_gold_need = 0
-        if need_hp > 0 and allow_hp and getattr(stage_tower, "shops", None):
-            _hp_sh_costs: list[int] = []
+        def _next_shop_gold_cost(attr_name: str, need_v: int, cur_fn, multi: bool = False) -> int:
+            if need_v <= 0 or not getattr(stage_tower, "shops", None):
+                return 0
+            costs: list[int] = []
             for _nd_sh in pass_seeds:
-                if int(_nd_sh.state.hp) >= need_hp:
+                _cur_v = int(cur_fn(_nd_sh.state))
+                if _cur_v >= need_v:
                     continue
                 _sc_sh = getattr(_nd_sh.state, "shop_counts", ()) or ()
                 for _sh_h in stage_tower.shops:
-                    if getattr(_sh_h, "currency", "") != "gold":
+                    if getattr(_sh_h, "currency", "") != "gold" or int(getattr(_sh_h, "at", (0,))[0]) > run_stage.max_floor:
                         continue
-                    if not any(int(getattr(_o_h, "hp", 0)) > 0 for _o_h in (getattr(_sh_h, "options", ()) or ())):
+                    _opts = [o for o in (getattr(_sh_h, "options", ()) or ()) if int(getattr(o, attr_name, 0)) > 0]
+                    if not _opts:
                         continue
+                    _g_max = max(int(getattr(o, attr_name, 0)) for o in _opts)
+                    _nb = min(4, max(1, (need_v - _cur_v + _g_max - 1) // _g_max)) if multi else 1
                     _pr_h = getattr(_sh_h, "pricing", ()) or ()
                     _cid_h = int(getattr(_sh_h, "counter_id", -1))
                     _cnt_h = int(_sc_sh[_cid_h]) if (0 <= _cid_h < len(_sc_sh)) else 0
                     if _pr_h and _pr_h[0] == "quadratic" and len(_pr_h) >= 3:
-                        _c_h = int(_pr_h[1]) + int(_pr_h[2]) * _cnt_h * (_cnt_h + 1) // 2
+                        _c_h = sum(int(_pr_h[1]) + int(_pr_h[2]) * _k * (_k + 1) // 2 for _k in range(_cnt_h, _cnt_h + _nb))
                     elif _pr_h and _pr_h[0] == "linear" and len(_pr_h) >= 3:
-                        _c_h = int(_pr_h[1]) + int(_pr_h[2]) * _cnt_h
+                        _c_h = sum(int(_pr_h[1]) + int(_pr_h[2]) * _k for _k in range(_cnt_h, _cnt_h + _nb))
                     else:
-                        _opts_c = [
-                            int(getattr(_o_h, "cost", 0))
-                            for _o_h in (getattr(_sh_h, "options", ()) or ())
-                            if int(getattr(_o_h, "hp", 0)) > 0 and getattr(_o_h, "cost", None) is not None
-                        ]
-                        _c_h = min(_opts_c) if _opts_c else 0
+                        _oc = [int(getattr(o, "cost", 0)) for o in _opts if getattr(o, "cost", None) is not None]
+                        _c_h = (min(_oc) * _nb) if _oc else 0
                     if _c_h > 0:
-                        _hp_sh_costs.append(_c_h)
-            if _hp_sh_costs:
-                hp_shop_gold_need = min(_hp_sh_costs)
-        target_fl_bn = (
-            int(stage_tower.events[int(target_ei)].at[0])
-            if target_ei is not None
-            else None
-        )
+                        costs.append(_c_h)
+            return min(costs) if costs else 0
+        hp_shop_gold_need = _next_shop_gold_cost("hp", need_hp if allow_hp else 0, lambda s: int(s.hp))
+        target_fl_bn = int(stage_tower.events[int(target_ei)].at[0]) if target_ei is not None else None
         held_brk_full, held_brk_scoped = _held_breakable_masks(pass_seeds, target_fl=target_fl_bn)
         brk_m = int(getattr(stage_tower, "breakable_mask", 0) or 0)
         unheld_brk_full = brk_m & ~held_brk_full
@@ -3753,9 +3660,66 @@ def _run_bottleneck_crucial_subgoals(
             cur_done_inter,
             return_tight_doors=True,
         )
-        req_unmet_m = (req_target_m & ~cur_done_any) & ~(
-            (1 << int(target_ei)) if target_ei is not None else 0
+        geo_defs = (
+            [
+                _achievable_monster_barrier(gi, cur_done_any, cur_done_inter)[1] // max(1, int(_hero_atk_mult_vs(gi, cur_done_any)))
+                for gi in range(len(stage_tower.events))
+                if ((geodesic_m >> gi) & 1) and not ((cur_done_any >> gi) & 1) and stage_tower.events[gi].kind == "monster"
+            ]
+            if target_ei is not None
+            else []
         )
+        if geo_defs and max(geo_defs) >= c_atk and max(geo_defs) <= c_atk + 25:
+            need_atk = max(need_atk, max(geo_defs) + 1)
+            atk_mult = max(atk_mult, 3.8)
+            def_mult = min(def_mult, 1.4)
+            need_atk_w = max(need_atk_w, 1000.0)
+        _free_atk_cache: dict[tuple[int, object, int, int, int], int] = {}
+        _tl_trigs_bn = int(getattr(stage_tower, "temp_lock_trigger_mask", 0) or 0)
+        _ev_dests_bn = getattr(stage_tower, "event_dests", None) or {}
+        def _reachable_unpicked_atk(st) -> int:
+            ck = (int(st.done), st.at, int(st.attack), int(st.defense), int(st.ward))
+            if ck in _free_atk_cache:
+                return _free_atk_cache[ck]
+            d_cur, cur_a, cur_d, cur_w, gain_a = ck[0], ck[2], ck[3], ck[4], 0
+            while True:
+                _, rc_f, _ = stage_analysis.init_reach(d_cur, st.at)
+                cand_f, add_d = int(rc_f) & no_brk_allowed & ~d_cur, 0
+                while cand_f:
+                    lsb_f = cand_f & -cand_f
+                    cand_f ^= lsb_f
+                    f_ei = lsb_f.bit_length() - 1
+                    if (int(ev_prereq_map.get(f_ei, 0)) & ~d_cur) != 0:
+                        continue
+                    f_ev = stage_tower.events[f_ei]
+                    if f_ev.kind == "stat" and isinstance(f_ev.value, tuple) and f_ev.value:
+                        pairs_f = ((f_ev.value[0], f_ev.value[1]),) if isinstance(f_ev.value[0], int) and len(f_ev.value) >= 2 else (f_ev.value if isinstance(f_ev.value[0], tuple) else ())
+                        for sk_f, sd_f in pairs_f:
+                            if int(sk_f) == 2 and int(sd_f) > 0:
+                                gain_a += int(sd_f)
+                                cur_a += int(sd_f)
+                            elif int(sk_f) == 3 and int(sd_f) > 0:
+                                cur_d += int(sd_f)
+                        add_d |= lsb_f
+                    elif f_ev.kind == "equip" and isinstance(f_ev.value, tuple) and len(f_ev.value) >= 4:
+                        if int(f_ev.value[1]) > 0:
+                            gain_a += int(f_ev.value[1])
+                            cur_a += int(f_ev.value[1])
+                        add_d |= lsb_f
+                    elif f_ev.kind in ("hp", "gold", "key", "item", "talk") and not ((_tl_trigs_bn >> f_ei) & 1) and f_ei not in _ev_dests_bn:
+                        add_d |= lsb_f
+                    elif f_ev.kind == "monster":
+                        m_vf = stage_tower.effective_enemy(f_ei, d_cur) if getattr(stage_tower, "enemy_mutations", None) else f_ev.value
+                        if _tower_battle_loss(stage_tower, m_vf, cur_a * _hero_atk_mult_vs(f_ei, d_cur), cur_d, cur_w, int(st.hp)) == 0:
+                            add_d |= lsb_f
+                if not add_d:
+                    break
+                d_cur |= add_d
+            _free_atk_cache[ck] = gain_a
+            return gain_a
+        eff_c_atk = max((int(nd.state.attack) + _reachable_unpicked_atk(nd.state) for nd in pass_seeds), default=c_atk)
+        atk_shop_gold_need = _next_shop_gold_cost("attack", need_atk if (target_ei is not None and need_atk > eff_c_atk) else 0, lambda s: int(s.attack) + _reachable_unpicked_atk(s), multi=True)
+        req_unmet_m = (req_target_m & ~cur_done_any) & ~((1 << int(target_ei)) if target_ei is not None else 0)
         if req_unmet_m:
             req_comp = 0
             rm_g = req_unmet_m
@@ -3786,7 +3750,6 @@ def _run_bottleneck_crucial_subgoals(
                 tight_geo_doors |= td_req
         if tight_geo_doors and need_hp == 0:
             h1 |= tight_geo_doors
-
         raw_doors_by_color: dict[int, int] = {}
         hm_all = (h1 | h2) & ~cur_done_any
         while hm_all:
@@ -3800,17 +3763,12 @@ def _run_bottleneck_crucial_subgoals(
         door_masks_by_color: dict[int, int] = {}
         for k_c, kc_dmask in raw_doors_by_color.items():
             max_held = max(
-                (
-                    int(nd.state.keys[k_c])
-                    for nd in pass_seeds
-                    if k_c < len(getattr(nd.state, "keys", ()) or ())
-                ),
+                (int(nd.state.keys[k_c]) for nd in pass_seeds if k_c < len(getattr(nd.state, "keys", ()) or ())),
                 default=0,
             )
             needed_kc = max(1, (kc_dmask & tight_geo_doors).bit_count())
             if max_held < needed_kc:
                 door_masks_by_color[k_c] = kc_dmask
-
         need_gold = 0
         key_trade_mask = 0
         key_trade_color_mask = 0
@@ -3892,7 +3850,6 @@ def _run_bottleneck_crucial_subgoals(
                     min_tc = min(c for c, _ in trade_costs_kc)
                     if min_tc > max_cur_gold:
                         need_gold = max(need_gold, min_tc)
-
         h1_ydoor_mask = 0
         hm_yd = (req_target_m | eh_h1_mask | h1 | geodesic_m) & ~cur_done_any
         while hm_yd:
@@ -3904,11 +3861,7 @@ def _run_bottleneck_crucial_subgoals(
                 h1_ydoor_mask |= lsb
         h1_ydoors_need = min(h1_ydoor_mask.bit_count(), 6)
         max_held_yk = max(
-            (
-                int(nd.state.keys[0])
-                for nd in pass_seeds
-                if len(getattr(nd.state, "keys", ()) or ()) >= 1
-            ),
+            (int(nd.state.keys[0]) for nd in pass_seeds if len(getattr(nd.state, "keys", ()) or ()) >= 1),
             default=0,
         )
         anchor_yk = (
@@ -3960,11 +3913,7 @@ def _run_bottleneck_crucial_subgoals(
                     for _opt in getattr(_sh, "options", ()) or ():
                         _oc = getattr(_opt, "cost", None)
                         _ok = getattr(_opt, "keys", ()) or ()
-                        if (
-                            _oc is not None
-                            and int(_oc) > 0
-                            and any(int(ck) == 0 and int(cq) > 0 for ck, cq in _ok)
-                        ):
+                        if (_oc is not None and int(_oc) > 0 and any(int(ck) == 0 and int(cq) > 0 for ck, cq in _ok)):
                             _yk_shop_costs.append(int(_oc))
                 if _yk_shop_costs:
                     _min_yk_c = min(_yk_shop_costs)
@@ -3975,10 +3924,7 @@ def _run_bottleneck_crucial_subgoals(
         req_key_doors: tuple[tuple[int, int], ...] = tuple(door_masks_by_color.items())
         sc0 = getattr(pass_seeds[0].state, "shop_counts", ()) or ()
         base_sc = (
-            tuple(
-                min(int(getattr(nd.state, "shop_counts", sc0)[i]) for nd in pass_seeds)
-                for i in range(len(sc0))
-            )
+            tuple(min(int(getattr(nd.state, "shop_counts", sc0)[i]) for nd in pass_seeds) for i in range(len(sc0)))
             if sc0
             else None
         )
@@ -3989,7 +3935,7 @@ def _run_bottleneck_crucial_subgoals(
             atk_mult=atk_mult,
             def_mult=def_mult,
             key_cost_scale=0.85,
-            gold_mult=0.0 if (need_hp > 0 and allow_hp) else 1.0,
+            gold_mult=0.0 if ((need_hp > 0 and allow_hp) or atk_shop_gold_need > 0) else 1.0,
             floor_w=10.0,
             tool_w=450.0,
             inflation_ratios=infl_r,
@@ -4001,14 +3947,12 @@ def _run_bottleneck_crucial_subgoals(
             rare_key_mode=True,
             rare_key_boost=2.0 if run_stage.max_floor >= 12 else 1.0,
         )
-
         single_hp_boss_ei = (
             (h1_hp_mask.bit_length() - 1)
             if (is_final_goal_pass and h1_hp_mask and h1_hp_mask.bit_count() == 1)
             else None
         )
         corr_pot_doors_m = 0
-
         def _gp(node: Node, spares) -> float:
             v = float(bp(node, spares))
             s = node.state
@@ -4016,9 +3960,11 @@ def _run_bottleneck_crucial_subgoals(
             if target_ei is not None and ((done >> int(target_ei)) & 1):
                 return v + 50000.0
             if need_atk > 0:
-                v += need_atk_w * min(int(s.attack), need_atk + 2)
+                v += need_atk_w * min(int(s.attack), need_atk + 4)
                 if int(s.attack) >= need_atk:
-                    v += 2500.0
+                    v += 2500.0 + (5.0 * atk_shop_gold_need if atk_shop_gold_need > 0 else 0.0)
+                elif atk_shop_gold_need > 0:
+                    v += 5.0 * min(int(getattr(s, "gold", 0)), atk_shop_gold_need)
             if need_hp > 0:
                 if h1_hp_mask and (done & h1_hp_mask):
                     v += 5.5 * (need_hp + 200) + 5000.0
@@ -4043,10 +3989,7 @@ def _run_bottleneck_crucial_subgoals(
                     or (
                         yk_shop_need_gold > 0
                         and h1_ydoors_need > 0
-                        and (
-                            (done & h1_ydoor_mask).bit_count()
-                            + (int(s.keys[0]) if s.keys else 0)
-                        )
+                        and ((done & h1_ydoor_mask).bit_count() + (int(s.keys[0]) if s.keys else 0))
                         >= min(h1_ydoors_need, anchor_yk + 1)
                     )
                     or (
@@ -4064,13 +4007,15 @@ def _run_bottleneck_crucial_subgoals(
                     v += 6.0 * min(int(getattr(s, "gold", 0)), need_gold)
                     if int(getattr(s, "gold", 0)) >= need_gold:
                         v += 1500.0
-                    if base_sc is not None:
+                    if base_sc is not None and not (need_atk > int(s.attack) or (allow_hp and (need_hp > int(s.hp) or max_cur_hp < 800))):
                         s_sc = getattr(s, "shop_counts", ()) or ()
                         if any(i < len(s_sc) and int(s_sc[i]) > int(base_sc[i]) for i in range(len(base_sc))):
                             v -= 50000.0
             if need_extra_yk:
                 yk_prog = (done & (h1_ydoor_mask | corr_pot_doors_m)).bit_count() + (int(s.keys[0]) if s.keys else 0)
                 v += 2500.0 * min(yk_prog, h1_ydoors_need)
+            if min_keys > 0:
+                v += 1800.0 * min(int(s.keys[0]) if s.keys else 0, min_keys + 1)
             if req_target_m:
                 v += 1500.0 * (done & req_target_m).bit_count()
             h1_or = h1 & ~req_target_m
@@ -4092,15 +4037,32 @@ def _run_bottleneck_crucial_subgoals(
                     if k_prog > 0:
                         v += 1600.0 * min(k_prog, d_need_cnt)
             return v
-
+        def _sync_gp_rust_spec() -> None:
+            if not hasattr(bp, "_stage_heur_base") or single_hp_boss_ei is not None:
+                return
+            h1_or_m, h2_or_m = h1 & ~req_target_m, h2 & ~req_target_m
+            gp_masks = tuple(x for x in (
+                (50000.0, 1, 0, True, 1 << int(target_ei)) if target_ei is not None else None,
+                (1500.0, 0, 0, False, req_target_m) if req_target_m else None,
+                (1500.0, 1, 0, False, h1_or_m) if h1_or_m else None,
+                (220.0, 2, need_atk, False, h2_or_m) if h2_or_m else None,
+                (350.0, 0, need_atk, False, geodesic_m) if geodesic_m else None,
+                (1800.0, 0, 0, False, geodesic_rare_doors) if geodesic_rare_doors else None,
+            ) if x is not None)
+            rkd_pack = tuple((kc, max(1, dm.bit_count()), dm) for kc, dm in req_key_doors)
+            gp_sub = (
+                need_atk, 4, need_atk_w, 2500.0, atk_shop_gold_need, need_hp, hp_shop_gold_need, h1_hp_mask,
+                need_gold, yk_shop_need_gold, h1_ydoors_need, anchor_yk,
+                key_trade_mask, h1_ydoor_mask | corr_pot_doors_m, key_trade_color_mask,
+                bool(base_sc is not None and not (need_atk > 0 or (allow_hp and (need_hp > 0 or max_cur_hp < 800)))),
+                base_sc or (), need_extra_yk, min_keys, rkd_pack,
+            )
+            _gp._rust_heur_spec = _pack_stage_heur_spec(bp._stage_heur_base, gp_masks, gp_sub)  # type: ignore[attr-defined]
+        _sync_gp_rust_spec()
         need_extra_rk = any(
             d_mask.bit_count()
             > max(
-                (
-                    int(nd.state.keys[k_col])
-                    for nd in pass_seeds
-                    if k_col < len(getattr(nd.state, "keys", ()) or ())
-                ),
+                (int(nd.state.keys[k_col]) for nd in pass_seeds if k_col < len(getattr(nd.state, "keys", ()) or ())),
                 default=0,
             )
             for k_col, d_mask in req_key_doors
@@ -4116,22 +4078,28 @@ def _run_bottleneck_crucial_subgoals(
         ):
             pass_mask = int(base_mask) & ~unheld_brk_wide
         elif need_atk > c_atk and pass_mask != base_mask:
-            # When an ATK threshold must be crossed, also include all ATK gems on lower floors.
+            # When an ATK threshold must be crossed, include lower floors holding uncollected ATK gems
+            # so their guarding doors/monsters/potions are reachable too.
+            atk_gem_fls: set[int] = set()
             for ei, ev in enumerate(stage_tower.events):
                 if (
                     ((base_mask >> ei) & 1)
                     and not ((pass_mask >> ei) & 1)
+                    and not ((cur_done_any >> ei) & 1)
                     and ev.kind == "stat"
                     and isinstance(ev.value, tuple)
                     and len(ev.value) >= 2
                     and int(ev.value[0]) == 2
                     and int(ev.value[1]) > 0
                 ):
-                    pass_mask |= 1 << ei
+                    atk_gem_fls.add(int(ev.at[0]))
+            if atk_gem_fls:
+                for ei, ev in enumerate(stage_tower.events):
+                    if ((base_mask >> ei) & 1) and int(ev.at[0]) in atk_gem_fls:
+                        pass_mask |= 1 << ei
             pass_mask &= ~unheld_brk_full
         elif brk_m and (pass_mask & unheld_brk_full):
             pass_mask = int(pass_mask) & ~unheld_brk_full
-
         if target_ei is not None and pass_mask != base_mask:
             tgt_fl = int(stage_tower.events[target_ei].at[0])
             pass_mask |= (h1 | h2 | geodesic_m | extra_h1 | req_target_m | (1 << target_ei)) & int(base_mask)
@@ -4140,21 +4108,36 @@ def _run_bottleneck_crucial_subgoals(
                     pass_mask |= 1 << ei_tf
             if brk_m and (pass_mask & unheld_brk_full):
                 pass_mask = int(pass_mask) & ~unheld_brk_full
-
+        if target_ei is not None and req_key_doors and not need_extra_rk:
+            for k_col, d_mask in req_key_doors:
+                if k_col < 1 or not d_mask:
+                    continue
+                max_held_k = max(
+                    (
+                        int(nd.state.keys[k_col])
+                        for nd in pass_seeds
+                        if k_col < len(getattr(nd.state, "keys", ()) or ())
+                    ),
+                    default=0,
+                )
+                if 0 < max_held_k <= d_mask.bit_count():
+                    for ei_d, ev_d in enumerate(stage_tower.events):
+                        if (
+                            ((pass_mask >> ei_d) & 1)
+                            and not ((d_mask >> ei_d) & 1)
+                            and ev_d.kind == "door"
+                            and int(ev_d.value) == k_col
+                        ):
+                            pass_mask &= ~(1 << ei_d)
         if forb_target_m:
             pass_mask &= ~forb_target_m
-
-        bn_seeds_filt = [
-            nd for nd in pass_seeds
-            if (not forb_target_m or (int(nd.state.done) & forb_target_m) == 0)
-        ]
+        bn_seeds_filt = [nd for nd in pass_seeds if (not forb_target_m or (int(nd.state.done) & forb_target_m) == 0)]
         if not bn_seeds_filt:
             return None
         def _append_unique(dst: list[Node], nd: Node, seen: set[int]) -> None:
             if id(nd) not in seen:
                 dst.append(nd)
                 seen.add(id(nd))
-
         bn_seeds = _select_profile_seed_cluster(bn_seeds_filt, _gp)
         if run_stage.is_final and bn_seeds_filt[0] not in bn_seeds:
             bn_seeds = [bn_seeds_filt[0]] + list(bn_seeds)
@@ -4204,16 +4187,14 @@ def _run_bottleneck_crucial_subgoals(
                         max(yk_holders, key=lambda nd: (int(nd.state.keys[0]), _gp(nd, ()))),
                         seen_bn,
                     )
-
         if is_final_goal_pass:
             sub_width = max(width, 90)
         elif len(stage_tower.events) >= 1500:
-            sub_width = min(width, 28) if (need_atk > c_atk or need_hp > 0) else min(width, 24)
+            sub_width = min(width, 40) if (need_atk > c_atk or need_hp > 0) else min(width, 28)
         elif need_atk > c_atk or need_hp > 0:
             sub_width = max(width, 90)
         else:
             sub_width = width
-
         def _low_loss_gold_monsters(seeds_in: Sequence[Node], need_g: int, limit: int = 4) -> int:
             cands_g: list[tuple[int, int, int]] = []
             mon_m = int(getattr(stage_analysis, "monster_mask", 0))
@@ -4255,71 +4236,40 @@ def _run_bottleneck_crucial_subgoals(
                     if len(seen_g) >= limit:
                         break
             return out_m
-
-        def _exec_beam(
-            ev_mask: int,
-            w_val: int,
-            dl_val: float,
-            stop_f: bool,
-            *,
-            is_corridor: bool = False,
-        ) -> Node | None:
+        def _exec_beam(ev_mask: int, w_val: int, dl_val: float, stop_f: bool, *, is_corridor: bool = False) -> Node | None:
             nonlocal expanded
+            _sync_gp_rust_spec()
             t_comp_arg = None if is_final_goal_pass else target_comp
             t_req_arg = 0 if is_final_goal_pass else req_target_m
             defer_hp_m = not is_final_goal_pass
+            key_acc = (lambda st: bool(st.keys) and int(st.keys[0]) >= min_keys) if min_keys > 0 else None
+            if key_acc is not None and len(getattr(stage_tower.initial, "keys", ())) <= 1:
+                key_acc._rust_passthrough = True  # type: ignore[attr-defined]
+                key_acc._rust_min_keys = int(min_keys)  # type: ignore[attr-defined]
+            use_sb_bn = False
             sol_x, _, exp_x = bucketed_beam_search(
-                stage_tower,
-                stage_analysis,
-                width=w_val,
-                allowed_doors=all_doors,
-                priority_fn=_gp,
-                start_node=bn_seeds[0],
-                start_nodes=bn_seeds[1:] if len(bn_seeds) > 1 else None,
-                accept_fn=None,
-                deadline=dl_val,
-                allowed_event_mask=ev_mask,
-                target_comp=t_comp_arg,
-                stop_on_first=stop_f,
-                allow_hp_buys=allow_hp,
-                diversity_mode=div_mode,
-                shop_hoard_macro=False,
-                target_req_mask=t_req_arg,
-                defer_hp_mult_tools=defer_hp_m,
+                stage_tower, stage_analysis, width=w_val, allowed_doors=all_doors, priority_fn=_gp,
+                start_node=bn_seeds[0], start_nodes=bn_seeds[1:] if len(bn_seeds) > 1 else None,
+                accept_fn=key_acc, deadline=dl_val, allowed_event_mask=ev_mask, target_comp=t_comp_arg,
+                stop_on_first=stop_f, allow_hp_buys=allow_hp, diversity_mode=div_mode,
+                shop_hoard_macro=False, target_req_mask=t_req_arg, defer_hp_mult_tools=defer_hp_m, shop_bucketing=use_sb_bn,
             )
             expanded += exp_x
             if sol_x is not None and (is_final_goal_pass or escape_check is None or escape_check(sol_x.state)):
                 return sol_x
-            if (
-                sol_x is not None
-                and not is_final_goal_pass
-                and beam_escape_acc is not None
-                and (pass_deadline - perf_counter()) > 1.5
-            ):
+            if sol_x is not None and not is_final_goal_pass and beam_escape_acc is not None and (pass_deadline - perf_counter()) > 1.5:
                 dl2 = min(pass_deadline, perf_counter() + 5.0) if is_corridor else pass_deadline
+                acc2 = (lambda st: bool(key_acc(st)) and bool(beam_escape_acc(st))) if key_acc is not None else beam_escape_acc
                 sol_x2, _, exp_x2 = bucketed_beam_search(
-                    stage_tower,
-                    stage_analysis,
-                    width=w_val,
-                    allowed_doors=all_doors,
-                    priority_fn=_gp,
-                    start_node=bn_seeds[0],
-                    start_nodes=bn_seeds[1:] if len(bn_seeds) > 1 else None,
-                    accept_fn=beam_escape_acc,
-                    deadline=dl2,
-                    allowed_event_mask=ev_mask,
-                    target_comp=target_comp,
-                    stop_on_first=stop_first,
-                    allow_hp_buys=allow_hp,
-                    diversity_mode=div_mode,
-                    shop_hoard_macro=False,
-                    target_req_mask=req_target_m,
-                    defer_hp_mult_tools=defer_hp_m,
+                    stage_tower, stage_analysis, width=w_val, allowed_doors=all_doors, priority_fn=_gp,
+                    start_node=bn_seeds[0], start_nodes=bn_seeds[1:] if len(bn_seeds) > 1 else None,
+                    accept_fn=acc2, deadline=dl2, allowed_event_mask=ev_mask, target_comp=target_comp,
+                    stop_on_first=stop_first, allow_hp_buys=allow_hp, diversity_mode=div_mode,
+                    shop_hoard_macro=False, target_req_mask=req_target_m, defer_hp_mult_tools=defer_hp_m,
                 )
                 expanded += exp_x2
                 return sol_x2
             return None if is_corridor else sol_x
-
         if (
             target_ei is not None
             and not is_final_goal_pass
@@ -4331,12 +4281,13 @@ def _run_bottleneck_crucial_subgoals(
             for ei_cm, ev_cm in enumerate(stage_tower.events):
                 if ((pass_mask >> ei_cm) & 1) and int(ev_cm.at[0]) == tgt_fl_c:
                     tgt_fl_mask |= 1 << ei_cm
-            corr_mask = (tgt_fl_mask | h1 | h2 | geodesic_m | extra_h1 | req_target_m | (1 << int(target_ei))) & pass_mask
+            corr_mask = (tgt_fl_mask | h1 | h2 | geodesic_m | extra_h1 | req_target_m | key_trade_mask | (1 << int(target_ei))) & pass_mask
             if any(len(getattr(nd_c.state, "keys", ()) or ()) > 0 and int(nd_c.state.keys[0]) < 4 for nd_c in bn_seeds):
                 fk_m = 0
                 for nd_c in bn_seeds:
-                    d_c = int(nd_c.state.done)
-                    _, rc_c, _ = stage_analysis.init_reach(d_c, nd_c.state.at, getattr(nd_c.state, "snipe_pos", ()))
+                    st_k = nd_c.state
+                    d_c = int(st_k.done)
+                    _, rc_c, _ = stage_analysis.init_reach(d_c, st_k.at, getattr(st_k, "snipe_pos", ()))
                     cand_yk = int(rc_c) & ~d_c & pass_mask
                     while cand_yk and fk_m.bit_count() < 6:
                         lsb = cand_yk & -cand_yk
@@ -4350,7 +4301,8 @@ def _run_bottleneck_crucial_subgoals(
                             and (int(ev_prereq_map.get(yk_ei, 0)) & ~d_c) == 0
                         ):
                             fk_m |= lsb
-                corr_mask |= fk_m
+                if fk_m:
+                    corr_mask |= fk_m
             if yk_shop_need_gold > 0:
                 corr_mask |= _low_loss_gold_monsters(bn_seeds, yk_shop_need_gold, limit=4)
             min_bn_hp = min((int(nd_c.state.hp) for nd_c in bn_seeds), default=0)
@@ -4397,11 +4349,28 @@ def _run_bottleneck_crucial_subgoals(
                 and not ((cur_done_any >> ei_cm) & 1)
                 and stage_tower.events[ei_cm].kind == "hp"
             )
-            corr_hp_ok = (not run_stage.is_final) or (need_hp <= 3000) or (max_bn_hp + corr_pot_hp + corr_fl_hp >= need_hp)
+            corr_hp_ok = (need_hp <= 0) or (max_bn_hp + corr_pot_hp + corr_fl_hp >= need_hp)
+            corr_yk_avail = max_held_yk + sum(
+                1
+                for ei_cm in range(len(stage_tower.events))
+                if ((corr_mask >> ei_cm) & 1)
+                and not ((cur_done_any >> ei_cm) & 1)
+                and stage_tower.events[ei_cm].kind == "key"
+                and stage_tower.events[ei_cm].value == 0
+            )
+            corr_yk_ok = (h1_ydoors_need <= max_held_yk) or (yk_shop_need_gold > 0) or (corr_yk_avail >= h1_ydoors_need)
             corr_rem = pass_deadline - perf_counter()
             corr_cap = min(12.0 if req_target_m.bit_count() >= 4 else 7.0, corr_rem * 0.75)
-            corr_w = min(sub_width, 12 if len(stage_tower.events) >= 1500 else 24)
-            if corr_hp_ok and corr_rem > 2.5 and corr_mask.bit_count() * 2 < pass_mask.bit_count():
+            corr_w = min(sub_width, 24)
+            corr_has_bk = bool((key_trade_color_mask >> 1) & 1) or any(
+                ((corr_mask >> ei_cm) & 1) and not ((cur_done_any >> ei_cm) & 1)
+                and stage_tower.events[ei_cm].kind == "key" and stage_tower.events[ei_cm].value == 1
+                for ei_cm in range(len(stage_tower.events))
+            )
+            corr_key_atk_ok = (need_atk <= c_atk + 4) and not any(
+                kc_r == 2 or (kc_r == 1 and not corr_has_bk) for kc_r in door_masks_by_color
+            )
+            if corr_hp_ok and corr_yk_ok and corr_key_atk_ok and corr_rem > 2.5 and corr_mask.bit_count() * 2 < pass_mask.bit_count():
                 sol_c = _exec_beam(
                     corr_mask,
                     corr_w,
@@ -4411,7 +4380,7 @@ def _run_bottleneck_crucial_subgoals(
                 )
                 if sol_c is not None:
                     return sol_c
-        return _exec_beam(pass_mask, sub_width, pass_deadline, stop_first, is_corridor=False)
+        return _exec_beam(pass_mask, max(sub_width, 36) if need_atk > c_atk else sub_width, pass_deadline, stop_first, is_corridor=False)
 
     def _node_sig(nd: Node) -> tuple:
         st = nd.state
@@ -4447,17 +4416,18 @@ def _run_bottleneck_crucial_subgoals(
             ]
             return [new_nd] + rest[: max_seeds - 1]
         return extract_pareto_seeds([new_nd] + pool, max_seeds=max_seeds, tower=stage_tower)
-
     # Acquire uncollected crucial assets across iterative unlocking waves (up to 6 waves on
     # final endgame stages, 2 waves on intermediate bottleneck stages).
     acquired_powerup: Node | None = None
     acquired_powerups: list[Node] = []
     acquired_rare_key: Node | None = None
+    hit_relic = False
     missed_powerups: list[tuple[int, int, int, int, int]] = []
     tried_with_powerup: set[int] = set()
     max_subgoal_waves = 8 if run_stage.is_final else 2
-    reserve_final_sec = 28.0 if run_stage.is_final else 16.0
+    reserve_final_sec = 28.0 if run_stage.is_final else min(16.0, max(5.0, (deadline - perf_counter()) * 0.35))
     tried_failed_final: set[tuple[int, int]] = set()
+    failed_ei_nonfinal: dict[int, int] = {}
     for wave_idx in range(max_subgoal_waves):
         if deadline - perf_counter() <= reserve_final_sec:
             break
@@ -4465,6 +4435,11 @@ def _run_bottleneck_crucial_subgoals(
             candidates = _discover_wave_candidates(cur_seeds)
             if not candidates:
                 break
+            if not run_stage.is_final and failed_ei_nonfinal:
+                candidates = sorted(
+                    candidates,
+                    key=lambda c: (1 if c[0] >= 12 else 0, 1 if (c[3] in failed_ei_nonfinal and c[0] >= failed_ei_nonfinal[c[3]]) else 0),
+                )
         wave_hit = False
         wave_cap = 8 if run_stage.is_final else 4
         if verbose:
@@ -4472,10 +4447,7 @@ def _run_bottleneck_crucial_subgoals(
                 (g, na, kr, e_i, stage_tower.events[e_i].kind, stage_tower.events[e_i].at)
                 for g, na, kr, e_i, _tc, _eh in candidates[:wave_cap]
             ]
-            print(
-                f"[staged_relay] bottleneck wave={wave_idx} cands={len(candidates)} top={_cand_dbg}",
-                flush=True,
-            )
+            print(f"[staged_relay] bottleneck wave={wave_idx} cands={len(candidates)} top={_cand_dbg}", flush=True,)
         cur_sig_h = hash(_node_sig(cur_seeds[0])) if cur_seeds else 0
         for _gated, need_atk, kind_rank, ei, t_comp, extra_h1 in candidates[:wave_cap]:
             if deadline - perf_counter() <= reserve_final_sec:
@@ -4491,13 +4463,10 @@ def _run_bottleneck_crucial_subgoals(
             if acquired_powerup is not None and kind_rank == 2:
                 tried_with_powerup.add(ei)
             ev = stage_tower.events[ei]
-            sub_budget = (
-                (16.0 if need_atk > 0 else 10.0)
-                if run_stage.is_final
-                else (30.0 if need_atk > 0 else 16.0)
-            )
-            atk_m = 4.0 if need_atk > 0 else (2.4 if kind_rank == 1 else 2.0)
-            def_m = 1.4 if need_atk > 0 else 2.2
+            sub_budget = (16.0 if need_atk > 0 else 10.0) if run_stage.is_final else (20.0 if need_atk > 0 else (10.0 if kind_rank == 1 else 9.0))
+            _def_over = any(int(nd.state.defense) >= int(nd.state.attack) + 10 for nd in cur_seeds)
+            atk_m = 4.0 if need_atk > 0 else (3.6 if _def_over else (2.4 if kind_rank == 1 else 2.0))
+            def_m = 1.2 if need_atk > 0 else (1.2 if _def_over else 2.2)
             _saved_wave_seeds = cur_seeds
             if run_stage.is_final and acquired_powerups and len(cur_seeds) > 1:
                 _anc_s = cur_seeds[0].state
@@ -4506,31 +4475,30 @@ def _run_bottleneck_crucial_subgoals(
                     if nd is cur_seeds[0]
                     or (int(nd.state.attack) >= int(_anc_s.attack) and int(nd.state.defense) >= int(_anc_s.defense))
                 ] or [cur_seeds[0]]
+            _low_hp = (
+                max((int(nd.state.hp) for nd in cur_seeds), default=0) < 200
+                and (run_stage.is_final or not _escalating_counter_ids(stage_tower))
+            )
             sol_sub = _run_barrier_pass(
-                t_comp,
-                sub_budget,
-                atk_mult=atk_m,
-                def_mult=def_m,
-                div_mode=1 if (need_atk > 0 or kind_rank == 1) else 0,
-                allow_hp=False,
-                stop_first=True,
-                abs_buy_cap=bn_abs_cap,
-                extra_h1=extra_h1,
-                target_ei=ei,
+                t_comp, sub_budget, atk_mult=atk_m, def_mult=def_m,
+                div_mode=1 if need_atk > 0 else 0,
+                allow_hp=_low_hp, stop_first=True, abs_buy_cap=bn_abs_cap,
+                extra_h1=extra_h1, target_ei=ei,
             )
             cur_seeds = _saved_wave_seeds
-            if sol_sub is None and kind_rank in (0, 1, 2) and (deadline - perf_counter()) > reserve_final_sec + 2.0:
+            if sol_sub is None and kind_rank in (0, 1, 2) and not (_low_hp and bn_abs_cap is None and kind_rank == 2) and (deadline - perf_counter()) > reserve_final_sec + 2.0:
+                _sub_low_hp = max((int(nd.state.hp) for nd in cur_seeds), default=0) < 300
+                _p2_cap = (
+                    (bn_abs_cap + 2)
+                    if (bn_abs_cap is not None and not run_stage.is_final and _escalating_counter_ids(stage_tower))
+                    else None
+                )
                 sol_sub = _run_barrier_pass(
-                    t_comp,
-                    16.0 if (extra_h1 and extra_h1.bit_count() >= 4) else min(sub_budget, 10.0),
-                    atk_mult=atk_m,
-                    def_mult=def_m,
-                    div_mode=1,
-                    allow_hp=True,
-                    stop_first=True,
-                    abs_buy_cap=None,
-                    extra_h1=extra_h1,
-                    target_ei=ei,
+                    t_comp, 14.0 if (kind_rank == 1 and not run_stage.is_final) or (extra_h1 and extra_h1.bit_count() >= 4) else min(sub_budget, 8.0 if not run_stage.is_final else 10.0),
+                    atk_mult=max(atk_m, 3.8) if kind_rank in (0, 1) else atk_m, def_mult=1.2 if kind_rank in (0, 1) else def_m,
+                    div_mode=1, allow_hp=bool(run_stage.is_final or _sub_low_hp or not _escalating_counter_ids(stage_tower)), stop_first=True,
+                    abs_buy_cap=_p2_cap,
+                    extra_h1=extra_h1, target_ei=ei,
                 )
             sol_sub = _finalize_subgoal(sol_sub, ei)
             if sol_sub is not None and any(_node_sig(nd) == _node_sig(sol_sub) for nd in cur_seeds):
@@ -4546,20 +4514,23 @@ def _run_bottleneck_crucial_subgoals(
                     )
                 if kind_rank in (0, 1):
                     acquired_powerup = sol_sub
+                    if kind_rank == 1:
+                        hit_relic = True
                 else:
                     acquired_rare_key = sol_sub
                 acquired_powerups.append(sol_sub)
                 cur_seeds = _merge_anchor_seeds(sol_sub, cur_seeds)
-                if run_stage.is_final:
+                if run_stage.is_final or kind_rank in (0, 1, 2):
                     break
             else:
                 if run_stage.is_final:
                     tried_failed_final.add((ei, cur_sig_h))
+                else:
+                    failed_ei_nonfinal[ei] = min(failed_ei_nonfinal.get(ei, _gated), _gated)
                 if kind_rank in (0, 1) and wave_idx == 0:
                     missed_powerups.append((need_atk, kind_rank, ei, t_comp, extra_h1))
-        if not wave_hit:
+        if not wave_hit or hit_relic:
             break
-
     # Chain-retry missed power-ups from newly acquired rare-key seed, or vice versa.
     if acquired_rare_key is not None and missed_powerups and (deadline - perf_counter()) > 8.0:
         for _m_na, _m_kr, m_ei, m_tc, m_eh in missed_powerups[:2]:
@@ -4567,10 +4538,14 @@ def _run_bottleneck_crucial_subgoals(
                 continue
             saved_seeds_m = cur_seeds
             cur_seeds = [acquired_rare_key]
+            _rk_s = acquired_rare_key.state
+            _rk_def_over = int(_rk_s.defense) >= int(_rk_s.attack) + 12
+            _rk_sc = sum(int(c) for c in (getattr(_rk_s, "shop_counts", ()) or ()))
             sol_m = _finalize_subgoal(
                 _run_barrier_pass(
-                    m_tc, 10.0, atk_mult=2.2, def_mult=2.4, div_mode=0,
-                    allow_hp=False, stop_first=True, abs_buy_cap=bn_abs_cap,
+                    m_tc, 12.0, atk_mult=3.8 if _rk_def_over else 2.6, def_mult=1.2 if _rk_def_over else 2.0, div_mode=0,
+                    allow_hp=all(int(nd.state.hp) < 300 for nd in cur_seeds), stop_first=True,
+                    abs_buy_cap=None if bn_abs_cap is None else max(bn_abs_cap, _rk_sc + 3),
                     extra_h1=m_eh, target_ei=m_ei,
                 ),
                 m_ei,
@@ -4580,8 +4555,7 @@ def _run_bottleneck_crucial_subgoals(
                 acquired_powerup = sol_m
                 acquired_powerups.append(sol_m)
                 cur_seeds = extract_pareto_seeds([sol_m] + cur_seeds, max_seeds=max_seeds, tower=stage_tower)
-
-    if acquired_powerup is not None and (deadline - perf_counter()) > 10.0:
+    if acquired_powerup is not None and (deadline - perf_counter()) > 6.0:
         ap_s = acquired_powerup.state
         ap_has_red = len(getattr(ap_s, "keys", ()) or ()) >= 3 and int(ap_s.keys[2]) > 0
         if not ap_has_red:
@@ -4592,8 +4566,9 @@ def _run_bottleneck_crucial_subgoals(
                 cur_seeds = [acquired_powerup]
                 sol_k = _finalize_subgoal(
                     _run_barrier_pass(
-                        tc_k, 12.0, atk_mult=2.2, def_mult=2.0, div_mode=0,
-                        allow_hp=False, stop_first=True, extra_h1=eh_k, target_ei=ei_k,
+                        tc_k, min(8.0, max(3.0, (deadline - perf_counter()) * 0.45)), atk_mult=2.6 if int(ap_s.defense) >= int(ap_s.attack) + 12 else 2.2,
+                        def_mult=1.8 if int(ap_s.defense) >= int(ap_s.attack) + 12 else 2.0, div_mode=0,
+                        allow_hp=all(int(nd.state.hp) < 500 for nd in cur_seeds), stop_first=True, extra_h1=eh_k, target_ei=ei_k,
                     ),
                     ei_k,
                 )
@@ -4602,49 +4577,52 @@ def _run_bottleneck_crucial_subgoals(
                     acquired_powerups.append(sol_k)
                     cur_seeds = extract_pareto_seeds([sol_k] + cur_seeds, max_seeds=max_seeds, tower=stage_tower)
                 break
-
     # Final barrier-guided attempt(s) toward run_stage.target_comp.
     reached: list[Node] = []
+    saved_all_seeds: list[Node] | None = None
     if acquired_powerups and (deadline - perf_counter()) > 2.0:
         saved_all_seeds = cur_seeds
-        cur_seeds = _merge_anchor_seeds(acquired_powerups[-1], acquired_powerups)
+        best_pu = max(acquired_powerups, key=lambda n: (int(n.state.attack) + int(n.state.defense), int(n.state.keys[2]) if len(getattr(n.state, "keys", ()) or ()) >= 3 else 0, int(n.state.hp)))
+        pu_anchor_yk = int(best_pu.state.keys[0]) if getattr(best_pu.state, "keys", ()) else 0
+        _init_stat = max((int(n.state.attack) + int(n.state.defense) for n in seeds), default=0)
+        _best_stat = int(best_pu.state.attack) + int(best_pu.state.defense)
+        _strong_pus = [n for n in acquired_powerups if _best_stat > _init_stat and (int(n.state.attack) + int(n.state.defense)) >= _best_stat - 12]
+        _pu_stronger = bool(_strong_pus)
+        cur_seeds = _merge_anchor_seeds(acquired_powerups[-1], acquired_powerups) if run_stage.is_final else (extract_pareto_seeds(_strong_pus, max_seeds=max_seeds, tower=stage_tower) if _pu_stronger else _merge_anchor_seeds(best_pu, cur_seeds))
+        _pu_low_hp = not run_stage.is_final and int(best_pu.state.hp) < 800
         sol_pu = _run_barrier_pass(
-            run_stage.target_comp,
-            24.0 if run_stage.is_final else 14.0,
-            atk_mult=2.6,
-            def_mult=2.1,
-            div_mode=1,
-            allow_hp=bool(run_stage.is_final),
-            stop_first=True,
-            abs_buy_cap=None if run_stage.is_final else bn_abs_cap,
+            run_stage.target_comp, 24.0 if run_stage.is_final else 18.0,
+            atk_mult=1.4 if _pu_low_hp else 2.6, def_mult=1.4 if _pu_low_hp else (1.9 if int(best_pu.state.defense) >= int(best_pu.state.attack) + 12 else 2.1),
+            div_mode=0 if _pu_low_hp else 1, allow_hp=bool(run_stage.is_final or _pu_low_hp),
+            stop_first=True, abs_buy_cap=None if (run_stage.is_final or pu_anchor_yk == 0 or _pu_low_hp) else bn_abs_cap,
         )
-        cur_seeds = saved_all_seeds
         if sol_pu is not None:
             reached.append(sol_pu)
+        if run_stage.is_final or not (_pu_stronger and sol_pu is not None):
+            cur_seeds = saved_all_seeds
+            saved_all_seeds = None
+    _def_over_t = any(int(nd.state.defense) >= int(nd.state.attack) + 10 for nd in cur_seeds)
+    _has_esc_t = bool(not run_stage.is_final and _escalating_counter_ids(stage_tower))
     for atk_m, def_m, allow_hp, div_m, sec, cap_i in (
-        (2.8, 2.0, False, 1, 22.0, bn_abs_cap),
-        (2.4, 2.2, True, 1, 16.0, None),
+        ((3.4, 1.2, False, 1, 14.0, bn_abs_cap) if _def_over_t else (2.2, 2.0, False, 1, 14.0, bn_abs_cap)),
+        (3.6, 1.2, False, 1, 16.0, bn_abs_cap),
+        (2.8, 1.6, (not _has_esc_t) or max((int(nd.state.hp) for nd in cur_seeds), default=0) < 400, 1, 14.0, bn_abs_cap if _has_esc_t else None),
     ):
-        has_key_reached = any(
-            sum(int(k) for k in (getattr(nd.state, "keys", ()) or ())) > 0
-            for nd in reached
-        )
-        if (reached and (run_stage.is_final or has_key_reached)) or (deadline - perf_counter()) <= 1.0:
+        _has_yk = any(getattr(nd.state, "keys", ()) and int(nd.state.keys[0]) > 0 for nd in reached)
+        _has_hp = any(int(nd.state.hp) >= 200 for nd in reached)
+        if (reached and (run_stage.is_final or (_has_yk and _has_hp))) or (deadline - perf_counter()) <= 1.0:
             break
         sol_t = _run_barrier_pass(
-            run_stage.target_comp,
-            min(sec, 10.0) if reached else sec,
-            atk_mult=atk_m,
-            def_mult=def_m,
-            div_mode=div_m,
-            allow_hp=allow_hp,
-            stop_first=True,
-            abs_buy_cap=cap_i,
+            run_stage.target_comp, min(sec, 8.0) if reached else sec,
+            atk_mult=atk_m, def_mult=def_m, div_mode=div_m, allow_hp=(allow_hp or (bool(reached) and not _has_hp)),
+            stop_first=(not reached or not _has_yk), abs_buy_cap=cap_i,
+            min_keys=1 if (reached and not run_stage.is_final and not _has_yk) else 0,
         )
         if sol_t is not None:
             reached.append(sol_t)
+    if saved_all_seeds is not None:
+        cur_seeds = saved_all_seeds
     return reached, cur_seeds, expanded
-
 
 def solve_staged_relay(
     tower: StaticTowerIR,
@@ -4674,7 +4652,6 @@ def solve_staged_relay(
     global_deadline = t0 + max(1.0, float(total_seconds))
     analysis = TowerAnalysis(tower)
     all_doors = frozenset(analysis.door_indices)
-
     plan = (
         list(milestones)
         if milestones is not None
@@ -4698,7 +4675,6 @@ def solve_staged_relay(
             total_expanded=0,
             elapsed_sec=perf_counter() - t0,
         )
-
     seeds: list[Node] = list(initial_seeds) if initial_seeds else [Node(tower.initial)]
     summaries: list[StageRunSummary] = []
     total_expanded = 0
@@ -4706,7 +4682,6 @@ def solve_staged_relay(
     deepest_floor = max((_node_max_floor(nd) for nd in seeds), default=int(tower.initial.at[0]))
     deepest_node: Node | None = seeds[0] if initial_seeds else None
     full_solved = False
-
     floors_seq = _floor_sequence(tower)
     floor_idx_map = {f: i for i, f in enumerate(floors_seq)}
     exit_floor = int(tower.exit_at[0])
@@ -4720,7 +4695,6 @@ def solve_staged_relay(
     seed_history: list[list[Node]] = []
     bottleneck_tried: set[tuple[int, int | None]] = set()
     rollback_tried: set[tuple[int, int | None]] = set()
-
     while pending:
         stage, b_depth = pending.pop(0)
         idx = len(executed_plan)
@@ -4742,24 +4716,27 @@ def solve_staged_relay(
             else:
                 stage_budget = rem_total
         elif b_depth == 0 and span_floors >= 5:
-            stage_budget = min(rem_total, max(min(base_budget, 14.0), min(14.0, rem_total * 0.12)))
+            _cap0 = 10.0 if len(floors_seq) >= 25 else 14.0
+            stage_budget = min(rem_total, max(min(base_budget, _cap0), min(_cap0, rem_total * 0.10)))
         elif b_depth == 0 and span_floors >= 4:
-            stage_budget = min(rem_total, max(min(base_budget, 20.0), min(20.0, rem_total * 0.16)))
-        elif b_depth >= 1 and len(floors_seq) >= 25 and stage_prog >= 0.5 and span_floors >= 3:
-            stage_budget = min(rem_total, 14.0)
+            _cap1 = 14.0 if len(floors_seq) >= 25 else 20.0
+            stage_budget = min(rem_total, max(min(base_budget, _cap1), min(_cap1, rem_total * 0.14)))
+        elif b_depth >= 1 and len(floors_seq) >= 25 and span_floors >= 3:
+            stage_budget = min(rem_total, 10.0)
         elif b_depth >= 1 and len(floors_seq) >= 25 and stage_prog >= 0.5 and span_floors >= 2:
             stage_budget = min(rem_total, 18.0)
         elif b_depth >= 1 and len(floors_seq) >= 25 and stage_prog >= 0.5:
             stage_budget = min(rem_total, 20.0)
+        elif b_depth >= 1 and len(floors_seq) >= 25:
+            stage_budget = min(rem_total, 20.0 if (b_depth == 1 and span_floors >= 2) else 10.0)
         elif b_depth >= 1:
-            stage_budget = min(rem_total, min(36.0, max(base_budget, min(36.0, rem_total * 0.24))))
+            stage_budget = min(rem_total, min(30.0, max(base_budget, min(30.0, rem_total * 0.20))))
         elif len(floors_seq) >= 25 and stage_prog >= 0.5:
             stage_budget = min(rem_total, min(24.0, max(base_budget, min(24.0, rem_total * 0.18))))
         else:
             stage_budget = min(rem_total, min(48.0, max(base_budget, min(48.0, rem_total * 0.28))))
         stage_start = perf_counter()
         stage_deadline = min(global_deadline, stage_start + stage_budget)
-
         # If breakable walls are present in this stage's mask, check in O(1) whether the
         # stage target is topologically reachable without breaking any wall; if so, prefer
         # the lean no-breakable mask first to avoid branching on hundreds of redundant walls.
@@ -4770,11 +4747,7 @@ def solve_staged_relay(
             full_base = base_mask if base_mask is not None else analysis.all_events_mask
             cand_no_brk = full_base & ~brk_mask
             exit_cid = getattr(tower, "parts", {}).get(tower.exit_at)
-            boss_idx_chk = next(
-                (i for i, e in enumerate(tower.events) if e.at == tower.boss_at),
-                -1,
-            )
-
+            boss_idx_chk = next((i for i, e in enumerate(tower.events) if e.at == tower.boss_at), -1,)
             def _reaches_stage_goal(test_mask: int) -> bool:
                 if not getattr(tower, "cell_prereqs", None):
                     vis_chk, _, _ = analysis.init_reach(test_mask, seeds[0].state.at)
@@ -4795,7 +4768,6 @@ def solve_staged_relay(
                     if not add_m:
                         return False
                     cur_m |= add_m
-
             if cand_no_brk != full_base and _reaches_stage_goal(cand_no_brk):
                 eff_mask = (base_mask & ~brk_mask) if base_mask is not None else cand_no_brk
             else:
@@ -4809,7 +4781,6 @@ def solve_staged_relay(
                         stripped_bits |= int(flt_m)
                 if stripped_bits:
                     eff_mask = (base_mask & ~stripped_bits) if base_mask is not None else cur_full
-
         skipped_brk = eff_mask != base_mask
         eff_stage = (
             StageMilestone(
@@ -4824,7 +4795,6 @@ def solve_staged_relay(
             if skipped_brk
             else stage
         )
-
         stage_tower, stage_analysis = _scope_stage_view(tower, analysis, eff_stage, seeds=seeds)
         reached_nodes: list[Node] = []
         fallback_pool: list[Node] = []
@@ -4845,11 +4815,7 @@ def solve_staged_relay(
         )
         # Only reserve budget upfront for bonus breakable-wall enrichment when a seed already
         # holds a break tool; completeness fallback when lean fails still uses has_brk_tool.
-        lean_deadline = (
-            min(stage_deadline, stage_start + stage_budget * 0.65)
-            if has_brk_tool
-            else stage_deadline
-        )
+        lean_deadline = (min(stage_deadline, stage_start + stage_budget * 0.65) if has_brk_tool else stage_deadline)
         stage_expanded = _run_stage_profiles(
             stage_tower,
             stage_analysis,
@@ -4861,7 +4827,6 @@ def solve_staged_relay(
             reached_nodes=reached_nodes,
             fallback_pool=fallback_pool,
         )
-
         # Completeness fallback & cross-stage breakable-resource preservation:
         # 1) If the lean no-breakable pass failed to reach the stage target (and a break
         #    tool exists), always fall back to the full base_mask (with breakable walls).
@@ -4883,12 +4848,7 @@ def solve_staged_relay(
                     reached_nodes=reached_nodes,
                     fallback_pool=fallback_pool,
                 )
-            elif (
-                held_brk_tool
-                and reached_nodes
-                and not stage.is_final
-                and rem_after_lean > 0.15
-            ):
+            elif (held_brk_tool and reached_nodes and not stage.is_final and rem_after_lean > 0.15):
                 stage_brk_count = (
                     (base_mask & brk_mask).bit_count()
                     if base_mask is not None
@@ -4910,18 +4870,13 @@ def solve_staged_relay(
                     max_profiles=2,
                     force_no_stop_on_first=(stage_brk_count <= 32),
                 )
-
         total_expanded += stage_expanded
         stage_elapsed = perf_counter() - stage_start
         reached = bool(reached_nodes)
-
         if reached:
             next_seeds = extract_pareto_seeds(reached_nodes, max_seeds=max_seeds, tower=tower)
             if stage.is_final:
-                best_stage_node = max(
-                    next_seeds,
-                    key=lambda n: (n.state.at == tower.exit_at, int(n.state.hp)),
-                )
+                best_stage_node = max(next_seeds, key=lambda n: (n.state.at == tower.exit_at, int(n.state.hp)),)
             else:
                 best_stage_node = next_seeds[0]
             deepest_stage_idx = idx
@@ -4936,7 +4891,6 @@ def solve_staged_relay(
         else:
             next_seeds = []
             best_stage_node = None
-
         summaries.append(
             StageRunSummary(
                 stage_index=idx,
@@ -4969,24 +4923,17 @@ def solve_staged_relay(
                 f"def={summaries[-1].best_def} exp={stage_expanded} t={stage_elapsed:.2f}s",
                 flush=True,
             )
-
         executed_plan.append(stage)
         if not reached:
             lo_i = floor_idx_map.get(prev_reached_floor, 0)
             hi_i = floor_idx_map.get(stage.max_floor, len(floors_seq) - 1)
-            if (
-                (
-                    (b_depth < 3 and (hi_i - lo_i) >= 2)
-                    or (b_depth <= 3 and (hi_i - lo_i) == 1 and lo_i > 0)
-                )
+            if (( (b_depth < 3 and (hi_i - lo_i) >= 2) or (b_depth <= 3 and (hi_i - lo_i) == 1 and lo_i > 0))
                 and (global_deadline - perf_counter()) > 8.0
             ):
                 mid_i = (lo_i + hi_i) // 2
                 mid_f = floors_seq[mid_i]
                 nxt_f = floors_seq[mid_i + 1] if mid_i + 1 < len(floors_seq) else None
-                already_tried_mid = any(
-                    s.max_floor == mid_f and s.next_floor == nxt_f for s in executed_plan
-                )
+                already_tried_mid = any(s.max_floor == mid_f and s.next_floor == nxt_f for s in executed_plan)
                 t_comp = (
                     0
                     if (mid_f >= stage.max_floor or already_tried_mid)
@@ -5022,11 +4969,7 @@ def solve_staged_relay(
             )
             bn_key = (int(stage.max_floor), bn_target_comp)
             rem_bn = global_deadline - perf_counter()
-            if (
-                bn_target_comp is not None
-                and bn_key not in bottleneck_tried
-                and rem_bn > 12.0
-            ):
+            if (bn_target_comp is not None and bn_key not in bottleneck_tried and rem_bn > 12.0):
                 bottleneck_tried.add(bn_key)
                 has_rb_fallback = bool(seed_history and bn_key not in rollback_tried)
                 if stage.is_final and not pending:
@@ -5045,50 +4988,22 @@ def solve_staged_relay(
                 use_full_bn = bool(skipped_brk and _stage_has_break_tool(tower, base_mask, seeds))
                 if use_full_bn:
                     bn_tower, bn_analysis = _scope_stage_view(tower, analysis, stage, seeds=seeds)
-                    bn_run_stage = (
-                        stage
-                        if stage.target_comp is not None
-                        else StageMilestone(
-                            index=stage.index,
-                            max_floor=stage.max_floor,
-                            next_floor=stage.next_floor,
-                            target_comp=bn_target_comp,
-                            allowed_event_mask=stage.allowed_event_mask,
-                            reasons=stage.reasons,
-                            is_final=stage.is_final,
-                        )
-                    )
+                    bn_src = stage
                 else:
                     bn_tower, bn_analysis = stage_tower, stage_analysis
-                    bn_run_stage = (
-                        eff_stage
-                        if eff_stage.target_comp is not None
-                        else StageMilestone(
-                            index=eff_stage.index,
-                            max_floor=eff_stage.max_floor,
-                            next_floor=eff_stage.next_floor,
-                            target_comp=bn_target_comp,
-                            allowed_event_mask=eff_stage.allowed_event_mask,
-                            reasons=eff_stage.reasons,
-                            is_final=eff_stage.is_final,
-                        )
-                    )
+                    bn_src = eff_stage
+                bn_run_stage = bn_src if bn_src.target_comp is not None else StageMilestone(
+                    index=bn_src.index, max_floor=bn_src.max_floor, next_floor=bn_src.next_floor,
+                    target_comp=bn_target_comp, allowed_event_mask=bn_src.allowed_event_mask,
+                    reasons=bn_src.reasons, is_final=bn_src.is_final,
+                )
                 bn_reached, bn_seeds, bn_exp = _run_bottleneck_crucial_subgoals(
-                    bn_tower,
-                    bn_analysis,
-                    bn_run_stage,
-                    width=width,
-                    all_doors=all_doors,
-                    seeds=seeds,
-                    deadline=bn_start + bn_budget,
-                    max_seeds=max_seeds,
-                    verbose=verbose,
+                    bn_tower, bn_analysis, bn_run_stage, width=width, all_doors=all_doors,
+                    seeds=seeds, deadline=bn_start + bn_budget, max_seeds=max_seeds, verbose=verbose,
                 )
                 total_expanded += bn_exp
                 if bn_reached:
-                    next_seeds = extract_pareto_seeds(
-                        bn_reached, max_seeds=max_seeds, tower=tower
-                    )
+                    next_seeds = extract_pareto_seeds(bn_reached, max_seeds=max_seeds, tower=tower)
                     if stage.is_final:
                         best_stage_node = max(
                             next_seeds,
@@ -5123,61 +5038,70 @@ def solve_staged_relay(
                     and (global_deadline - perf_counter()) > 15.0
                 ):
                     rollback_tried.add(bn_key)
-                    rb_seeds = seed_history.pop()
-                    rb_start = perf_counter()
-                    rb_rem = global_deadline - rb_start
-                    rb_budget = (
-                        max(12.0, rb_rem - 1.0)
-                        if (stage.is_final and not pending)
-                        else min(rb_rem - 1.0, 90.0)
-                    )
-                    if verbose:
-                        print(
-                            f"[staged_relay] dead-end rollback retry max_f={stage.max_floor}->{stage.next_floor} "
-                            f"using prev_seeds={len(rb_seeds)} budget={rb_budget:.1f}s",
-                            flush=True,
-                        )
-                    rb_reached, _rb_out, rb_exp = _run_bottleneck_crucial_subgoals(
-                        bn_tower,
-                        bn_analysis,
-                        bn_run_stage,
-                        width=width,
-                        all_doors=all_doors,
-                        seeds=rb_seeds,
-                        deadline=rb_start + rb_budget,
-                        max_seeds=max_seeds,
-                        verbose=verbose,
-                    )
-                    total_expanded += rb_exp
-                    if rb_reached:
-                        next_seeds = extract_pareto_seeds(
-                            rb_reached, max_seeds=max_seeds, tower=tower
-                        )
-                        if stage.is_final:
-                            best_stage_node = max(
-                                next_seeds,
-                                key=lambda n: (n.state.at == tower.exit_at, int(n.state.hp)),
-                            )
-                            if best_stage_node.state.at == tower.exit_at:
-                                full_solved = True
+                    rb_recovered = False
+                    rb_loop_deadline = perf_counter() + 75.0
+                    rb_step_caps = (40.0, 20.0, 15.0)
+                    for _rb_step, _step_cap in enumerate(rb_step_caps):
+                        if not seed_history or (global_deadline - perf_counter()) <= 15.0:
+                            break
+                        rb_start = perf_counter()
+                        rb_rem = global_deadline - rb_start
+                        if stage.is_final and not pending:
+                            rb_budget = max(12.0, rb_rem - 1.0)
                         else:
-                            best_stage_node = next_seeds[0]
-                        deepest_stage_idx = idx
-                        deepest_node = best_stage_node
-                        deepest_floor = max(
-                            deepest_floor,
-                            stage.next_floor if stage.next_floor is not None else stage.max_floor,
-                            _node_max_floor(best_stage_node),
-                        )
+                            rb_loop_rem = rb_loop_deadline - rb_start
+                            if rb_loop_rem <= 5.0:
+                                break
+                            rb_budget = min(rb_rem - 1.0, rb_loop_rem, _step_cap)
+                        rb_seeds = seed_history.pop()
                         if verbose:
                             print(
-                                f"[staged_relay] rollback recovery HIT max_f={stage.max_floor}->{stage.next_floor} "
-                                f"hp={best_stage_node.state.hp} atk={best_stage_node.state.attack} "
-                                f"def={best_stage_node.state.defense} exp={rb_exp} t={perf_counter() - rb_start:.2f}s",
+                                f"[staged_relay] dead-end rollback retry#{_rb_step + 1} max_f={stage.max_floor}->{stage.next_floor} "
+                                f"using prev_seeds={len(rb_seeds)} budget={rb_budget:.1f}s",
                                 flush=True,
                             )
-                        prev_reached_floor = max(prev_reached_floor, stage.max_floor)
-                        seeds = next_seeds
+                        rb_reached, _rb_out, rb_exp = _run_bottleneck_crucial_subgoals(
+                            bn_tower,
+                            bn_analysis,
+                            bn_run_stage,
+                            width=width,
+                            all_doors=all_doors,
+                            seeds=rb_seeds,
+                            deadline=rb_start + rb_budget,
+                            max_seeds=max_seeds,
+                            verbose=verbose,
+                        )
+                        total_expanded += rb_exp
+                        if rb_reached:
+                            next_seeds = extract_pareto_seeds(rb_reached, max_seeds=max_seeds, tower=tower)
+                            if stage.is_final:
+                                best_stage_node = max(
+                                    next_seeds,
+                                    key=lambda n: (n.state.at == tower.exit_at, int(n.state.hp)),
+                                )
+                                if best_stage_node.state.at == tower.exit_at:
+                                    full_solved = True
+                            else:
+                                best_stage_node = next_seeds[0]
+                            deepest_stage_idx = idx
+                            deepest_node = best_stage_node
+                            deepest_floor = max(
+                                deepest_floor,
+                                stage.next_floor if stage.next_floor is not None else stage.max_floor,
+                                _node_max_floor(best_stage_node),
+                            )
+                            if verbose:
+                                print(
+                                    f"[staged_relay] rollback recovery HIT max_f={stage.max_floor}->{stage.next_floor} "
+                                    f"hp={best_stage_node.state.hp} atk={best_stage_node.state.attack} "
+                                    f"def={best_stage_node.state.defense} exp={rb_exp} t={perf_counter() - rb_start:.2f}s",
+                                    flush=True,
+                                )
+                            prev_reached_floor = max(prev_reached_floor, stage.max_floor)
+                            seeds = next_seeds
+                            rb_recovered = True
+                            break
+                    if rb_recovered:
                         continue
             break
         prev_reached_floor = max(prev_reached_floor, stage.max_floor)
@@ -5185,7 +5109,6 @@ def solve_staged_relay(
         seeds = next_seeds
         if full_solved:
             break
-
     final_node = deepest_node if (full_solved or allow_partial) else None
     if final_node is not None and polish_seconds > 0.0:
         final_node = polish_relay_boundaries(
@@ -5208,7 +5131,6 @@ def solve_staged_relay(
         elapsed_sec=round(perf_counter() - t0, 3),
     )
 
-
 class _DeferredWalkEventMap(dict):
     """``event_at`` view hiding verified unspawned walk cells from ``.get()``
     while keeping ``__getitem__`` intact for strict event resolution."""
@@ -5222,11 +5144,7 @@ class _DeferredWalkEventMap(dict):
             return default
         return super().get(key, default)
 
-
-def _verify_records_with_deferred_spawns(
-    verify_view: StaticTowerIR,
-    recs: list[dict],
-):
+def _verify_records_with_deferred_spawns(verify_view: StaticTowerIR, recs: list[dict],):
     """Run ``verify_view.verify_records(recs, require_economy=True)``.
 
     If ``verify_records`` raises ``blocked walk`` strictly on a deferred-spawn
@@ -5241,24 +5159,16 @@ def _verify_records_with_deferred_spawns(
     except ValueError as exc:
         err = exc.args[0] if exc.args else None
         prereqs = getattr(verify_view, "event_prereqs", None) or {}
-        if not (
-            isinstance(err, tuple)
-            and len(err) == 3
-            and err[1] == "blocked walk"
-            and prereqs
-        ):
+        if not (isinstance(err, tuple) and len(err) == 3 and err[1] == "blocked walk" and prereqs):
             raise
         target_cell = err[2]
         ev_idx = verify_view.event_at.get(target_cell)
         if ev_idx is None or ev_idx not in prereqs:
             raise
-
     # Strictly verify that every walked deferred-spawn cell is either already done
     # or not yet spawned at the moment of traversal, then run full verify_records.
     prereqs = getattr(verify_view, "event_prereqs", None) or {}
-    deferred_cells = {
-        pos: idx for pos, idx in verify_view.event_at.items() if idx in prereqs
-    }
+    deferred_cells = {pos: idx for pos, idx in verify_view.event_at.items() if idx in prereqs}
     verified_unspawned: set[tuple[int, int, int]] = set()
     done_mask = int(verify_view.initial.done)
     pos_to_idx = verify_view.event_at
@@ -5276,13 +5186,9 @@ def _verify_records_with_deferred_spawns(
             e_i = pos_to_idx.get(tuple(ev_pos))
             if e_i is not None:
                 done_mask |= 1 << e_i
-
     relaxed_view = copy.copy(verify_view)
-    relaxed_view.event_at = _DeferredWalkEventMap(
-        verify_view.event_at, frozenset(verified_unspawned)
-    )
+    relaxed_view.event_at = _DeferredWalkEventMap(verify_view.event_at, frozenset(verified_unspawned))
     return relaxed_view.verify_records(recs, require_economy=True)
-
 
 def relay_node_to_records(
     tower: StaticTowerIR,
@@ -5303,7 +5209,6 @@ def relay_node_to_records(
         recs = list(tower.replay(node))
         _verify_records_with_deferred_spawns(tower, recs)
         return recs
-
     verify_view = copy.copy(tower)
     verify_view.exit_at = node.state.at
     verify_view.required = 0
@@ -5320,7 +5225,6 @@ def relay_node_to_records(
     _verify_records_with_deferred_spawns(verify_view, recs)
     return recs
 
-
 def _has_unbroken_chain(node: Node, initial_state) -> bool:
     """Verify ``node`` traces back to ``initial_state`` via unbroken ``.parent`` links."""
     cur = node
@@ -5332,7 +5236,6 @@ def _has_unbroken_chain(node: Node, initial_state) -> bool:
         seen.add(oid)
         cur = cur.parent
     return cur.state == initial_state
-
 
 def _extract_chain(node: Node) -> list[Node]:
     """Return the root-to-leaf ``Node`` chain from ``tower.initial`` to ``node``."""
@@ -5348,7 +5251,6 @@ def _extract_chain(node: Node) -> list[Node]:
         cur = cur.parent
     chain.reverse()
     return chain
-
 
 def _seam_window_dp_polish(
     tower: StaticTowerIR,
@@ -5372,7 +5274,6 @@ def _seam_window_dp_polish(
     chain = _extract_chain(best)
     if len(chain) < 3:
         return best
-
     # Find indices where the player's floor changes (natural stage/zone seams).
     seam_indices: list[int] = []
     for i in range(1, len(chain)):
@@ -5380,10 +5281,8 @@ def _seam_window_dp_polish(
             seam_indices.append(i)
     if not seam_indices:
         return best
-
     half = max(2, max_window_events // 2)
     tried_spans: set[tuple[int, int]] = set()
-
     for seam in seam_indices:
         if perf_counter() >= deadline:
             break
@@ -5402,14 +5301,12 @@ def _seam_window_dp_polish(
         if (lo, hi) in tried_spans:
             continue
         tried_spans.add((lo, hi))
-
         start_node = chain[lo]
         end_node = chain[hi]
         win_mask = int(end_node.state.done) & ~int(start_node.state.done)
         n_win = win_mask.bit_count()
         if n_win < 2 or n_win > max_window_events:
             continue
-
         # Layer DP over exact subsets of win_mask.
         layer: dict[tuple, Node] = {
             (start_node.state.done, start_node.state.attack, start_node.state.defense, start_node.state.keys, start_node.state.gold, start_node.state.xp): start_node
@@ -5437,7 +5334,6 @@ def _seam_window_dp_polish(
                 top = sorted(nxt_layer.items(), key=lambda kv: int(kv[1].state.hp), reverse=True)[:max_states]
                 nxt_layer = dict(top)
             layer = nxt_layer
-
         # Check if any reordered endpoint strictly dominates end_node.
         end_s = end_node.state
         best_win_cand: Node | None = None
@@ -5463,10 +5359,8 @@ def _seam_window_dp_polish(
                 continue
             if best_win_cand is None or int(cs.hp) > int(best_win_cand.state.hp):
                 best_win_cand = cand_n
-
         if best_win_cand is None:
             continue
-
         # Replay the suffix chain[hi+1:] onto best_win_cand.
         stitched = best_win_cand
         ok_suffix = True
@@ -5484,7 +5378,6 @@ def _seam_window_dp_polish(
                 ok_suffix = False
                 break
             stitched = Node(ns, parent=stitched, event=ev)
-
         if not ok_suffix or int(stitched.state.hp) <= int(best.state.hp):
             continue
         if not _has_unbroken_chain(stitched, tower.initial):
@@ -5495,9 +5388,7 @@ def _seam_window_dp_polish(
             continue
         best = stitched
         chain = _extract_chain(best)
-
     return best
-
 
 def polish_relay_boundaries(
     tower: StaticTowerIR,
@@ -5523,16 +5414,9 @@ def polish_relay_boundaries(
     t0 = perf_counter()
     total_budget = max(0.2, float(seconds))
     deadline = t0 + total_budget
-    best = _seam_window_dp_polish(
-        tower,
-        node,
-        deadline=t0 + total_budget * 0.45,
-        require_complete=require_complete,
-    )
-
+    best = _seam_window_dp_polish(tower, node, deadline=t0 + total_budget * 0.45, require_complete=require_complete,)
     if perf_counter() >= deadline - 0.05:
         return best
-
     if require_complete:
         view = tower
         view_analysis = analysis if analysis is not None else TowerAnalysis(tower)
@@ -5541,7 +5425,6 @@ def polish_relay_boundaries(
         view.exit_at = best.state.at
         view.required = 0
         view_analysis = TowerAnalysis(view)
-
     try:
         cand = windowed_exact_polish(
             view,
@@ -5553,7 +5436,6 @@ def polish_relay_boundaries(
         )
     except Exception:
         return best
-
     if cand is None or cand is best:
         return best
     if int(cand.state.hp) <= int(best.state.hp):

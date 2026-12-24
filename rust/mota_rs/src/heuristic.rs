@@ -56,6 +56,14 @@ pub enum HeuristicSpec {
         hp_frac: f64,
         cash_discount: f64,
     },
+    StageLocalShop {
+        atk_w: f64,
+        def_w: f64,
+        gold_rate: f64,
+        xp_rate: f64,
+        def_overflow_damp: bool,
+        params: Vec<f64>,
+    },
     HpOnly,
 }
 
@@ -1664,11 +1672,446 @@ impl MaxAdExchangeRuntime {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct StageMaskBonus {
+    pub weight: f64,
+    pub cap_cnt: i32,
+    pub min_atk_gate: i64,
+    pub early_return: bool,
+    pub mask: Box<[u64]>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StageSubgoalRuntime {
+    pub need_atk: i64,
+    pub need_atk_cap_add: i64,
+    pub need_atk_w: f64,
+    pub need_atk_hit_bonus: f64,
+    pub atk_shop_gold_need: i64,
+    pub need_hp: i64,
+    pub hp_shop_gold_need: i64,
+    pub h1_hp_mask: Box<[u64]>,
+    pub need_gold: i64,
+    pub yk_shop_need_gold: i64,
+    pub h1_ydoors_need: i32,
+    pub anchor_yk: i32,
+    pub key_trade_mask: Box<[u64]>,
+    pub h1_ydoor_mask: Box<[u64]>,
+    pub key_trade_color_mask: u32,
+    pub forbid_shop_when_saving: bool,
+    pub base_sc: Box<[u32]>,
+    pub need_extra_yk: bool,
+    pub min_keys: i32,
+    pub req_key_doors: Box<[(usize, i32, Box<[u64]>)]>,
+}
+
+#[derive(Clone, Debug)]
+pub struct StageLocalShopRuntime {
+    pub atk_w: f64,
+    pub def_w: f64,
+    pub ward_w: f64,
+    pub gold_rate: f64,
+    pub xp_rate: f64,
+    pub def_overflow_damp: bool,
+    pub floor_w: f64,
+    pub max_floor_cap: i32,
+    pub tool_w: f64,
+    pub inflation_penalty_w: f64,
+    pub soft_buy_cap: i32,
+    pub abs_buy_cap: i32,
+    pub kw_scaled: Box<[f64]>,
+    pub hp_mult_slots: Box<[(usize, f64)]>,
+    pub infl_items: Box<[(usize, f64, f64, u32)]>,
+    pub desc_floor_masks: Box<[(i32, Box<[u64]>)]>,
+    pub mask_bonuses: Box<[StageMaskBonus]>,
+    pub subgoal: Option<StageSubgoalRuntime>,
+}
+
+#[inline]
+fn words_intersects(done_w: &[u64], mask_w: &[u64]) -> bool {
+    done_w
+        .iter()
+        .zip(mask_w.iter())
+        .any(|(&a, &b)| (a & b) != 0)
+}
+
+#[inline]
+fn words_popcnt_and(done_w: &[u64], mask_w: &[u64]) -> i32 {
+    done_w
+        .iter()
+        .zip(mask_w.iter())
+        .map(|(&a, &b)| (a & b).count_ones() as i32)
+        .sum()
+}
+
+fn read_u32_packed_mask(buf: &[f64], cur: &mut usize) -> Box<[u64]> {
+    if *cur >= buf.len() {
+        return Box::new([]);
+    }
+    let n_u32 = (buf[*cur] as usize).min(buf.len().saturating_sub(*cur + 1));
+    *cur += 1;
+    if n_u32 == 0 {
+        return Box::new([]);
+    }
+    let n_u64 = n_u32.div_ceil(2);
+    let mut out = vec![0u64; n_u64];
+    for i in 0..n_u32 {
+        let limb = buf[*cur + i] as u64;
+        if (i & 1) == 0 {
+            out[i >> 1] |= limb;
+        } else {
+            out[i >> 1] |= limb << 32;
+        }
+    }
+    *cur += n_u32;
+    out.into_boxed_slice()
+}
+
+impl StageLocalShopRuntime {
+    pub fn new(
+        atk_w: f64,
+        def_w: f64,
+        gold_rate: f64,
+        xp_rate: f64,
+        def_overflow_damp: bool,
+        params: &[f64],
+    ) -> Self {
+        let mut cur = 0usize;
+        let next_f = |buf: &[f64], c: &mut usize| -> f64 {
+            if *c < buf.len() {
+                let v = buf[*c];
+                *c += 1;
+                v
+            } else {
+                0.0
+            }
+        };
+        let ward_w = next_f(params, &mut cur);
+        let floor_w = next_f(params, &mut cur);
+        let max_floor_cap = next_f(params, &mut cur) as i32;
+        let tool_w = next_f(params, &mut cur);
+        let inflation_penalty_w = next_f(params, &mut cur);
+        let soft_buy_cap = next_f(params, &mut cur) as i32;
+        let abs_buy_cap = next_f(params, &mut cur) as i32;
+
+        let n_kw = next_f(params, &mut cur) as usize;
+        let mut kw_scaled = Vec::with_capacity(n_kw);
+        for _ in 0..n_kw {
+            kw_scaled.push(next_f(params, &mut cur));
+        }
+
+        let n_hm = next_f(params, &mut cur) as usize;
+        let mut hp_mult_slots = Vec::with_capacity(n_hm);
+        for _ in 0..n_hm {
+            let sl = next_f(params, &mut cur) as usize;
+            let mr = next_f(params, &mut cur);
+            hp_mult_slots.push((sl, mr));
+        }
+
+        let n_infl = next_f(params, &mut cur) as usize;
+        let mut infl_items = Vec::with_capacity(n_infl);
+        for _ in 0..n_infl {
+            let cid = next_f(params, &mut cur) as usize;
+            let ratio = next_f(params, &mut cur);
+            let ref_u = next_f(params, &mut cur);
+            let base_k = next_f(params, &mut cur).max(0.0) as u32;
+            infl_items.push((cid, ratio, ref_u, base_k));
+        }
+
+        let n_fl = next_f(params, &mut cur) as usize;
+        let mut desc_floor_masks = Vec::with_capacity(n_fl);
+        for _ in 0..n_fl {
+            let fl_v = next_f(params, &mut cur) as i32;
+            let m = read_u32_packed_mask(params, &mut cur);
+            desc_floor_masks.push((fl_v, m));
+        }
+
+        let n_mb = next_f(params, &mut cur) as usize;
+        let mut mask_bonuses = Vec::with_capacity(n_mb);
+        for _ in 0..n_mb {
+            let weight = next_f(params, &mut cur);
+            let cap_cnt = next_f(params, &mut cur) as i32;
+            let min_atk_gate = next_f(params, &mut cur) as i64;
+            let early_return = next_f(params, &mut cur) != 0.0;
+            let mask = read_u32_packed_mask(params, &mut cur);
+            mask_bonuses.push(StageMaskBonus {
+                weight,
+                cap_cnt,
+                min_atk_gate,
+                early_return,
+                mask,
+            });
+        }
+
+        let has_sub = next_f(params, &mut cur) as usize;
+        let subgoal = if has_sub > 0 {
+            let need_atk = next_f(params, &mut cur) as i64;
+            let need_atk_cap_add = next_f(params, &mut cur) as i64;
+            let need_atk_w = next_f(params, &mut cur);
+            let need_atk_hit_bonus = next_f(params, &mut cur);
+            let atk_shop_gold_need = next_f(params, &mut cur) as i64;
+            let need_hp = next_f(params, &mut cur) as i64;
+            let hp_shop_gold_need = next_f(params, &mut cur) as i64;
+            let h1_hp_mask = read_u32_packed_mask(params, &mut cur);
+            let need_gold = next_f(params, &mut cur) as i64;
+            let yk_shop_need_gold = next_f(params, &mut cur) as i64;
+            let h1_ydoors_need = next_f(params, &mut cur) as i32;
+            let anchor_yk = next_f(params, &mut cur) as i32;
+            let key_trade_mask = read_u32_packed_mask(params, &mut cur);
+            let h1_ydoor_mask = read_u32_packed_mask(params, &mut cur);
+            let key_trade_color_mask = next_f(params, &mut cur) as u32;
+            let forbid_shop_when_saving = next_f(params, &mut cur) != 0.0;
+            let n_bsc = next_f(params, &mut cur) as usize;
+            let mut base_sc = Vec::with_capacity(n_bsc);
+            for _ in 0..n_bsc {
+                base_sc.push(next_f(params, &mut cur).max(0.0) as u32);
+            }
+            let need_extra_yk = next_f(params, &mut cur) != 0.0;
+            let min_keys = next_f(params, &mut cur) as i32;
+            let n_rkd = next_f(params, &mut cur) as usize;
+            let mut req_key_doors = Vec::with_capacity(n_rkd);
+            for _ in 0..n_rkd {
+                let k_col = next_f(params, &mut cur) as usize;
+                let d_need_cnt = next_f(params, &mut cur) as i32;
+                let d_mask = read_u32_packed_mask(params, &mut cur);
+                req_key_doors.push((k_col, d_need_cnt, d_mask));
+            }
+            Some(StageSubgoalRuntime {
+                need_atk,
+                need_atk_cap_add,
+                need_atk_w,
+                need_atk_hit_bonus,
+                atk_shop_gold_need,
+                need_hp,
+                hp_shop_gold_need,
+                h1_hp_mask,
+                need_gold,
+                yk_shop_need_gold,
+                h1_ydoors_need,
+                anchor_yk,
+                key_trade_mask,
+                h1_ydoor_mask,
+                key_trade_color_mask,
+                forbid_shop_when_saving,
+                base_sc: base_sc.into_boxed_slice(),
+                need_extra_yk,
+                min_keys,
+                req_key_doors: req_key_doors.into_boxed_slice(),
+            })
+        } else {
+            None
+        };
+
+        Self {
+            atk_w,
+            def_w,
+            ward_w,
+            gold_rate,
+            xp_rate,
+            def_overflow_damp,
+            floor_w,
+            max_floor_cap,
+            tool_w,
+            inflation_penalty_w,
+            soft_buy_cap,
+            abs_buy_cap,
+            kw_scaled: kw_scaled.into_boxed_slice(),
+            hp_mult_slots: hp_mult_slots.into_boxed_slice(),
+            infl_items: infl_items.into_boxed_slice(),
+            desc_floor_masks: desc_floor_masks.into_boxed_slice(),
+            mask_bonuses: mask_bonuses.into_boxed_slice(),
+            subgoal,
+        }
+    }
+
+    #[inline]
+    pub fn score<B: BitSet>(&self, core: &TowerCore<B>, s: &StateCore<B>) -> f64 {
+        let mut val = s.hp as f64;
+        let eff_def = if self.def_overflow_damp {
+            let cap = s.attack + 18;
+            (s.defense.min(cap) as f64) + 0.45 * ((s.defense - cap).max(0) as f64)
+        } else {
+            s.defense as f64
+        };
+        val += self.atk_w * (s.attack as f64) + self.def_w * eff_def;
+        if self.ward_w != 0.0 {
+            val += self.ward_w * (s.ward as f64);
+        }
+        if self.gold_rate > 0.0 {
+            val += self.gold_rate * (s.gold as f64);
+        }
+        if self.xp_rate > 0.0 {
+            val += self.xp_rate * (s.xp as f64);
+        }
+        for (k_i, &kw) in self.kw_scaled.iter().enumerate() {
+            if k_i < core.num_keys {
+                val += kw * (s.keys.get(k_i) as f64);
+            }
+        }
+        let dw = s.done.words();
+        if self.floor_w != 0.0 {
+            let mut eff_fl = core
+                .cell_floors
+                .get(s.at_cell as usize)
+                .copied()
+                .unwrap_or(0);
+            for (fl_v, fl_m) in self.desc_floor_masks.iter() {
+                if *fl_v <= eff_fl {
+                    break;
+                }
+                if words_intersects(dw, fl_m) {
+                    eff_fl = *fl_v;
+                    break;
+                }
+            }
+            val += self.floor_w * (eff_fl.min(self.max_floor_cap) as f64);
+        }
+        if self.tool_w != 0.0 && core.num_tool_slots > 0 {
+            val += self.tool_w * (s.tools.sum_positive(core.num_tool_slots) as f64);
+        }
+        for &(ti_m, mr_m) in self.hp_mult_slots.iter() {
+            let cnt = s.tools.get(ti_m);
+            if cnt > 0 {
+                val += (cnt as f64) * (1.05 * (s.hp as f64) * mr_m);
+            }
+        }
+        if !self.infl_items.is_empty()
+            && (self.inflation_penalty_w > 0.0 || self.soft_buy_cap >= 0 || self.abs_buy_cap >= 0)
+        {
+            for &(cid, ratio, ref_unit, base_k) in self.infl_items.iter() {
+                if cid < core.num_counters {
+                    let k = s.shop_counts.get(cid) as i32;
+                    let dk = (k - base_k as i32).max(0);
+                    if dk > 0 {
+                        if self.inflation_penalty_w > 0.0 {
+                            let qe = (k - 3).max(0) as f64;
+                            val -= self.inflation_penalty_w
+                                * (ratio - 1.0)
+                                * ref_unit
+                                * (0.15 * (dk as f64) + 0.55 * qe * qe);
+                        }
+                        if self.soft_buy_cap >= 0 && dk > self.soft_buy_cap {
+                            val -= 50000.0 * ((dk - self.soft_buy_cap) as f64);
+                        }
+                    }
+                    if self.abs_buy_cap >= 0 && k > self.abs_buy_cap {
+                        val -= 50000.0 * ((k - self.abs_buy_cap) as f64);
+                    }
+                }
+            }
+        }
+
+        for mb in self.mask_bonuses.iter() {
+            if mb.min_atk_gate > 0 && s.attack < mb.min_atk_gate {
+                continue;
+            }
+            let cnt = words_popcnt_and(dw, &mb.mask);
+            if cnt > 0 {
+                if mb.early_return {
+                    return val + mb.weight;
+                }
+                let eff_cnt = if mb.cap_cnt > 0 {
+                    cnt.min(mb.cap_cnt)
+                } else {
+                    cnt
+                };
+                val += mb.weight * (eff_cnt as f64);
+            }
+        }
+
+        if let Some(ref sg) = self.subgoal {
+            if sg.need_atk > 0 {
+                val += sg.need_atk_w * (s.attack.min(sg.need_atk + sg.need_atk_cap_add) as f64);
+                if s.attack >= sg.need_atk {
+                    val += sg.need_atk_hit_bonus
+                        + if sg.atk_shop_gold_need > 0 {
+                            5.0 * (sg.atk_shop_gold_need as f64)
+                        } else {
+                            0.0
+                        };
+                } else if sg.atk_shop_gold_need > 0 {
+                    val += 5.0 * (s.gold.min(sg.atk_shop_gold_need) as f64);
+                }
+            }
+            if sg.need_hp > 0 {
+                if !sg.h1_hp_mask.is_empty() && words_intersects(dw, &sg.h1_hp_mask) {
+                    val += 5.5 * ((sg.need_hp + 200) as f64) + 5000.0;
+                } else {
+                    val += 5.5 * (s.hp.min(sg.need_hp + 200) as f64);
+                    if s.hp >= sg.need_hp {
+                        val += 1500.0
+                            + if sg.hp_shop_gold_need > 0 {
+                                6.0 * (sg.hp_shop_gold_need as f64)
+                            } else {
+                                0.0
+                            };
+                    } else if sg.hp_shop_gold_need > 0 {
+                        val += 6.0 * (s.gold.min(sg.hp_shop_gold_need) as f64);
+                    }
+                }
+            }
+            if sg.need_gold > 0 {
+                let yk0 = if core.num_keys > 0 { s.keys.get(0) } else { 0 };
+                let sat_gold = (!sg.key_trade_mask.is_empty()
+                    && words_intersects(dw, &sg.key_trade_mask))
+                    || (sg.yk_shop_need_gold > 0
+                        && sg.h1_ydoors_need > 0
+                        && (words_popcnt_and(dw, &sg.h1_ydoor_mask) + yk0)
+                            >= sg.h1_ydoors_need.min(sg.anchor_yk + 1))
+                    || (sg.key_trade_color_mask != 0
+                        && sg.req_key_doors.iter().any(|(kc, _, dm)| {
+                            ((sg.key_trade_color_mask >> (*kc as u32)) & 1) != 0
+                                && ((*kc < core.num_keys && s.keys.get(*kc) > 0)
+                                    || words_intersects(dw, dm))
+                        }));
+                if sat_gold {
+                    val += 6.0 * (sg.need_gold as f64) + 2500.0;
+                } else {
+                    val += 6.0 * (s.gold.min(sg.need_gold) as f64);
+                    if s.gold >= sg.need_gold {
+                        val += 1500.0;
+                    }
+                    if sg.forbid_shop_when_saving && !(sg.need_atk > s.attack) {
+                        let bought = sg.base_sc.iter().enumerate().any(|(i, &bk)| {
+                            i < core.num_counters && s.shop_counts.get(i) > bk
+                        });
+                        if bought {
+                            val -= 50000.0;
+                        }
+                    }
+                }
+            }
+            if sg.need_extra_yk {
+                let yk0 = if core.num_keys > 0 { s.keys.get(0) } else { 0 };
+                let yk_prog = words_popcnt_and(dw, &sg.h1_ydoor_mask) + yk0;
+                val += 2500.0 * (yk_prog.min(sg.h1_ydoors_need) as f64);
+            }
+            if sg.min_keys > 0 {
+                let yk0 = if core.num_keys > 0 { s.keys.get(0) } else { 0 };
+                val += 1800.0 * (yk0.min(sg.min_keys + 1) as f64);
+            }
+            for (k_col, d_need_cnt, d_mask) in sg.req_key_doors.iter() {
+                let held = if *k_col < core.num_keys {
+                    s.keys.get(*k_col).min(*d_need_cnt)
+                } else {
+                    0
+                };
+                let k_prog = words_popcnt_and(dw, d_mask) + held;
+                if k_prog > 0 {
+                    val += 1600.0 * (k_prog.min(*d_need_cnt) as f64);
+                }
+            }
+        }
+        val
+    }
+}
+
 pub enum HeuristicRuntime {
     Dynamic(DynamicHeuristicRuntime),
     ShopExchange(ShopExchangeRuntime),
     SmoothStat(SmoothStatRuntime),
     MaxAdExchange(MaxAdExchangeRuntime),
+    StageLocalShop(StageLocalShopRuntime),
     HpOnly,
 }
 
@@ -1777,6 +2220,21 @@ impl HeuristicRuntime {
                 *hp_frac,
                 *cash_discount,
             )),
+            HeuristicSpec::StageLocalShop {
+                atk_w,
+                def_w,
+                gold_rate,
+                xp_rate,
+                def_overflow_damp,
+                params,
+            } => HeuristicRuntime::StageLocalShop(StageLocalShopRuntime::new(
+                *atk_w,
+                *def_w,
+                *gold_rate,
+                *xp_rate,
+                *def_overflow_damp,
+                params,
+            )),
             HeuristicSpec::HpOnly => HeuristicRuntime::HpOnly,
         }
     }
@@ -1788,7 +2246,18 @@ impl HeuristicRuntime {
             HeuristicRuntime::ShopExchange(r) => HeuristicRuntime::ShopExchange(r.clone()),
             HeuristicRuntime::SmoothStat(r) => HeuristicRuntime::SmoothStat(r.clone()),
             HeuristicRuntime::MaxAdExchange(r) => HeuristicRuntime::MaxAdExchange(r.clone()),
+            HeuristicRuntime::StageLocalShop(r) => HeuristicRuntime::StageLocalShop(r.clone()),
             HeuristicRuntime::HpOnly => HeuristicRuntime::HpOnly,
+        }
+    }
+
+    #[inline]
+    pub fn escalating_abs_buy_cap(&self) -> Option<u32> {
+        match self {
+            HeuristicRuntime::StageLocalShop(r) if r.abs_buy_cap >= 0 => {
+                Some(r.abs_buy_cap as u32)
+            }
+            _ => None,
         }
     }
 
@@ -1804,6 +2273,7 @@ impl HeuristicRuntime {
             HeuristicRuntime::ShopExchange(r) => r.score(core, state),
             HeuristicRuntime::SmoothStat(r) => r.score(core, state),
             HeuristicRuntime::MaxAdExchange(r) => r.score(core, state),
+            HeuristicRuntime::StageLocalShop(r) => r.score(core, state),
             HeuristicRuntime::HpOnly => state.hp as f64,
         }
     }

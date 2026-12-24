@@ -162,14 +162,17 @@ impl<B: BitSet> TowerCore<B> {
         hero_hp: i64,
         done: Option<&B>,
     ) -> Option<i64> {
-        let enemy = match done {
-            Some(d) => self.effective_enemy(event_idx, d)?,
+        let (enemy, eff_attack) = match done {
+            Some(d) => (
+                self.effective_enemy(event_idx, d)?,
+                self.effective_attack_vs(event_idx, attack, d),
+            ),
             None => match &self.events[event_idx] {
-                EventKindData::Monster(e) => e,
+                EventKindData::Monster(e) => (e, attack),
                 _ => return None,
             },
         };
-        battle_loss_enemy(enemy, attack, defense, ward, self.use_ward, self.difficulty, hero_hp)
+        battle_loss_enemy(enemy, eff_attack, defense, ward, self.use_ward, self.difficulty, hero_hp)
     }
 
     /// Apply single event transition matching `mota/ir.py:StaticTowerIR.resolve`.
@@ -179,9 +182,18 @@ impl<B: BitSet> TowerCore<B> {
                 return None;
             }
         }
+        if let Some(fmask) = &self.event_forbid_prereqs[index] {
+            if state.done.intersects(fmask) {
+                return None;
+            }
+        }
 
         let is_boss = self.boss_index == Some(index);
-        let mut at_cell = origin_cell;
+        let mut at_cell = if self.step_into_trigger_mask.test(index) {
+            self.step_into_cells[index]
+        } else {
+            origin_cell
+        };
         let mut hp = state.hp;
         let mut attack = state.attack;
         let mut defense = state.defense;
@@ -191,6 +203,7 @@ impl<B: BitSet> TowerCore<B> {
         let mut gold = state.gold;
         let mut lp = state.lp;
         let mut keys = state.keys.clone();
+        let mut tools = state.tools.clone();
         let mut equips = state.equips.clone();
 
         match &self.events[index] {
@@ -210,9 +223,10 @@ impl<B: BitSet> TowerCore<B> {
                     return None;
                 }
                 let enemy = self.effective_enemy(index, &state.done)?;
+                let eff_attack = self.effective_attack_vs(index, attack, &state.done);
                 let loss = battle_loss_enemy_i128(
                     enemy,
-                    attack,
+                    eff_attack,
                     defense,
                     ward,
                     self.use_ward,
@@ -337,6 +351,7 @@ impl<B: BitSet> TowerCore<B> {
                 dd,
                 dw,
                 keys: kdeltas,
+                tools: tdeltas,
             } => {
                 match currency {
                     ShopCurrency::Gold => {
@@ -374,8 +389,93 @@ impl<B: BitSet> TowerCore<B> {
                     }
                     keys.add_at(ci, qty);
                 }
+                for &(t_slot, t_qty) in tdeltas.iter() {
+                    let ti = t_slot as usize;
+                    if (tools.get(ti) as i64) + (t_qty as i64) < 0 {
+                        return None;
+                    }
+                    tools.add_at(ti, t_qty, self.num_tool_slots);
+                }
+            }
+            EventKindData::Tool { slot, qty } => {
+                if state.done.test(index) {
+                    return None;
+                }
+                tools.add_at(*slot as usize, *qty, self.num_tool_slots);
+            }
+            EventKindData::StatReset {
+                hp: nhp,
+                attack: natk,
+                defense: ndef,
+                ward: nward,
+            } => {
+                if let Some(v) = nhp {
+                    hp = *v;
+                }
+                if let Some(v) = natk {
+                    attack = *v;
+                }
+                if let Some(v) = ndef {
+                    defense = *v;
+                }
+                if let Some(v) = nward {
+                    if self.use_ward {
+                        ward = *v;
+                    }
+                }
+                if hp <= 0 {
+                    return None;
+                }
+            }
+            EventKindData::PctStat {
+                atk_n,
+                atk_d,
+                def_n,
+                def_d,
+            } => {
+                if *atk_n != 0 && *atk_d != 0 {
+                    let gain = (((attack as f64) * (*atk_n as f64)) / (*atk_d as f64) + 0.5).floor() as i64;
+                    attack = attack.saturating_add(gain);
+                }
+                if *def_n != 0 && *def_d != 0 {
+                    let gain = (((defense as f64) * (*def_n as f64)) / (*def_d as f64) + 0.5).floor() as i64;
+                    defense = defense.saturating_add(gain);
+                }
+            }
+            EventKindData::Breakable => {
+                return None;
+            }
+            EventKindData::Gauntlet(enemies) => {
+                let mut cur_hp = hp;
+                for g_en in enemies.iter() {
+                    let g_loss = battle_loss_enemy_i128(
+                        g_en,
+                        attack,
+                        defense,
+                        ward,
+                        self.use_ward,
+                        self.difficulty,
+                        cur_hp,
+                    )?;
+                    if g_loss >= cur_hp as i128 {
+                        return None;
+                    }
+                    cur_hp = (cur_hp as i128 - g_loss).clamp(i64::MIN as i128, i64::MAX as i128) as i64;
+                    xp = xp.saturating_add(g_en.xp);
+                    gold = gold.saturating_add(g_en.gold);
+                }
+                hp = cur_hp;
             }
             EventKindData::Item | EventKindData::Other => {}
+        }
+
+        if !is_boss {
+            if self.step_into_item_mask.test(index) {
+                at_cell = self.step_into_cells[index];
+            }
+            if let Some(Some(dest_c)) = self.event_dests.get(index) {
+                at_cell = *dest_c;
+            }
         }
 
         let mut done_next = state.done.clone();
@@ -393,6 +493,7 @@ impl<B: BitSet> TowerCore<B> {
             rank,
             keys,
             shop_counts: state.shop_counts.clone(),
+            tools,
             equips,
             done: done_next,
         })
@@ -475,6 +576,7 @@ impl<B: BitSet> TowerCore<B> {
             rank: state.rank,
             keys,
             shop_counts,
+            tools: state.tools.clone(),
             equips: state.equips.clone(),
             done: state.done.clone(),
         })

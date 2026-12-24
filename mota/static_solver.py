@@ -1009,6 +1009,14 @@ class TowerAnalysis:
         if vampire_mask:
             edges = self._edges
             num_groups = len(edges)
+            rev_edges = [0] * num_groups
+            for u, em in enumerate(edges):
+                rem_e = em
+                ub = 1 << u
+                while rem_e:
+                    vb = rem_e & -rem_e
+                    rem_e ^= vb
+                    rev_edges[vb.bit_length() - 1] |= ub
             non_leaf_ev = self.prereq_sources | self.boss_mask | tower.sentries
             g_contacts = self.group_contact_mask
             adj_origins = self.adj_origins
@@ -1029,9 +1037,9 @@ class TowerAnalysis:
                 for idx, ebit, g in hp_cands:
                     if leaf_hp_mask & ebit:
                         continue
-                    gbit = 1 << g
-                    if any(bool(edges[u] & gbit) != bool(edges[g] & (1 << u)) for u in range(num_groups)):
+                    if edges[g] != rev_edges[g]:
                         continue
+                    gbit = 1 << g
                     blocked_g = removed_g | gbit
                     nbr_mask = edges[g] & ~blocked_g
                     if not nbr_mask:
@@ -1116,6 +1124,14 @@ class TowerAnalysis:
         if self.high_purge_mask and self.ward_gem_mask:
             edges = self._edges
             num_groups = len(edges)
+            rev_edges = [0] * num_groups
+            for u, em in enumerate(edges):
+                rem_e = em
+                ub = 1 << u
+                while rem_e:
+                    vb = rem_e & -rem_e
+                    rem_e ^= vb
+                    rev_edges[vb.bit_length() - 1] |= ub
             non_leaf_ev = self.prereq_sources | self.boss_mask | tower.sentries
             g_contacts = self.group_contact_mask
             adj_origins = self.adj_origins
@@ -1129,11 +1145,9 @@ class TowerAnalysis:
                     if not (self.ward_gem_mask & ebit) or (leaf_ward_mask & ebit) or (ebit & non_leaf_ev):
                         continue
                     g = self.event_group[idx]
-                    if g < 0 or g == self.gate_grp:
+                    if g < 0 or g == self.gate_grp or edges[g] != rev_edges[g]:
                         continue
                     gbit = 1 << g
-                    if any(bool(edges[u] & gbit) != bool(edges[g] & (1 << u)) for u in range(num_groups)):
-                        continue
                     blocked_g = removed_w_g | gbit
                     nbr_mask = edges[g] & ~blocked_g
                     if nbr_mask.bit_count() != 1:
@@ -2444,6 +2458,29 @@ class TowerAnalysis:
         if prereqs:
             for idx in prereqs:
                 prereq_targets |= 1 << idx
+        special_dep_mask = prereq_targets | self.prereq_sources | getattr(tower, "snipe_mask", 0)
+        for _, req in self._extra_blocked:
+            special_dep_mask |= req
+        for _, req in getattr(tower, "_ns_extra_blocked", ()):
+            special_dep_mask |= req
+        for _, req in (getattr(tower, "cell_any_blocked", None) or ()):
+            special_dep_mask |= req
+        tl_floors = set()
+        if getattr(tower, "uses_temp_cell_locks", False):
+            for lpos, rules in (getattr(tower, "temp_lock_rules_at", None) or {}).items():
+                tl_floors.add(lpos[0])
+                for t_bit, r_bit in rules:
+                    special_dep_mask |= int(t_bit) | int(r_bit)
+        fb_map = getattr(tower, "event_forbid_prereqs", None) or {}
+        if fb_map:
+            for f_idx, f_m in fb_map.items():
+                tl_floors.add(tower.events[f_idx].at[0])
+                special_dep_mask |= (1 << int(f_idx)) | int(f_m)
+        if tl_floors:
+            for e_i, ev_o in enumerate(tower.events):
+                if ev_o.at[0] in tl_floors:
+                    special_dep_mask |= 1 << e_i
+        pure_open_base = self.all_events_mask & ~self.boss_mask & ~special_dep_mask
 
         def reachable_without(door_bit):
             excluded = door_bit | self.boss_mask
@@ -2470,10 +2507,12 @@ class TowerAnalysis:
                         return cleared | (self.boss_mask if boss_ok else 0)
                     unlocked |= added
             if can_pack_iter:
-                cleared = 0
+                base_open = pure_open_base & ~door_bit
+                cleared_sp = 0
                 while True:
-                    _, contacts, _ = self.init_reach(cleared, start)
-                    cand = contacts & ~cleared & ~excluded
+                    _, contacts, _ = self.init_reach(base_open | cleared_sp, start)
+                    cleared = (contacts & base_open) | cleared_sp
+                    cand = contacts & special_dep_mask & ~cleared_sp & ~excluded
                     if not cand:
                         boss_ok = (
                             bool(contacts & self.boss_mask)
@@ -2494,7 +2533,7 @@ class TowerAnalysis:
                             and not (prereqs.get(self.boss_index, 0) & ~cleared)
                         )
                         return cleared | (self.boss_mask if boss_ok else 0)
-                    cleared |= add
+                    cleared_sp |= add
             reach_fn = getattr(tower, "_reach_bfs", tower.reach)
             done = 0
             while True:
@@ -2580,6 +2619,19 @@ class TowerAnalysis:
 
         c0 = comp_of[tower.initial.at]
         comp_boundary_doors = [0] * len(comp_events)
+        rev_open_touch = {}
+        for u in open_pos:
+            for target, _ in tower.neighbors.get(u, ()):
+                if target in opt_pos:
+                    rev_open_touch.setdefault(target, []).append(u)
+                landing = tower.portals.get(target, target)
+                if landing != target and landing in opt_pos:
+                    rev_open_touch.setdefault(landing, []).append(u)
+            ev_i = tower.event_at.get(u)
+            if ev_i is not None and ev_i in event_dests:
+                dest = tower.portals.get(event_dests[ev_i], event_dests[ev_i])
+                if dest in opt_pos:
+                    rev_open_touch.setdefault(dest, []).append(u)
         for d in opt_doors:
             pos = tower.events[d].at
             bit = 1 << d
@@ -2587,15 +2639,7 @@ class TowerAnalysis:
             for target, _ in tower.neighbors.get(pos, ()):
                 if target not in opt_pos:
                     touched_pos.append(tower.portals.get(target, target))
-            for u in open_pos:
-                for target, _ in tower.neighbors.get(u, ()):
-                    if target == pos or tower.portals.get(target, target) == pos:
-                        touched_pos.append(u)
-                ev_i = tower.event_at.get(u)
-                if ev_i is not None and ev_i in event_dests:
-                    dest = tower.portals.get(event_dests[ev_i], event_dests[ev_i])
-                    if dest == pos:
-                        touched_pos.append(u)
+            touched_pos.extend(rev_open_touch.get(pos, ()))
             for landing in touched_pos:
                 cid = comp_of.get(landing)
                 if cid is not None and cid != c0 and (comp_events[cid] & need_mask):
@@ -6934,6 +6978,13 @@ def _expand_node_s2(
         return ans
 
     yielded_any = False
+    seen_s2_farm_clones = set()
+    s2_clone_block_mask = (
+        special_monster_mask
+        | temp_lock_trigger_mask
+        | getattr(tower, "forbid_source_mask", 0)
+        | getattr(tower, "magic_immune_dep_mask", 0)
+    )
     for idx, (origin, walk_loss, arr_snipe) in h_contacts.items():
         ebit = 1 << idx
         if allowed_event_mask is not None and not (allowed_event_mask & ebit):
@@ -7164,15 +7215,27 @@ def _expand_node_s2(
             ):
                 continue
             orig_sv, orig_sc = _safe_vis_and_contacts(origin, arr_snipe) if has_hazards else (vis, contact_mask)
+            is_unlock_m = analysis.is_unlocking(s.done, orig_sv, orig_sc, idx)
             must_consider = (
                 is_full_clear
                 or can_rank
                 or can_spend_currency
                 or bool(ebit & special_monster_mask)
-                or analysis.is_unlocking(s.done, orig_sv, orig_sc, idx)
+                or is_unlock_m
             )
             if not must_consider:
                 continue
+            if (
+                not is_full_clear
+                and not is_unlock_m
+                and walk_loss == 0
+                and cur_bombs == 0
+                and not (ebit & s2_clone_block_mask)
+            ):
+                clone_sig = tower.effective_enemy(idx, s.done) if tower.enemy_mutations else e.value
+                if clone_sig in seen_s2_farm_clones:
+                    continue
+                seen_s2_farm_clones.add(clone_sig)
             if cur_bombs > 0 and walk_loss < s.hp and (bombable_mask & ebit):
                 b_spec = getattr(tower, "bomb_spec", None)
                 if b_spec is not None and b_spec.scope == "ADJ_4":
@@ -7639,11 +7702,14 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
     toll_mask = getattr(analysis, "toll_mask", 0)
     has_xp_shops = getattr(analysis, "has_xp_shops", False)
     has_gold_shops = getattr(analysis, "has_gold_shops", has_shops)
-    has_gold_sink = has_gold_shops or has_tolls
-    can_spend_gold = has_gold_sink or has_xp_shops
     prereq_sources = getattr(analysis, "prereq_sources", 0)
     scale_mask = getattr(analysis, "scale_mask", 0)
     paid_trade_mask = getattr(analysis, "paid_trade_mask", 0)
+    active_paid_trade = (
+        (paid_trade_mask & allowed_event_mask) if allowed_event_mask is not None else paid_trade_mask
+    ) & ~s.done
+    has_gold_sink = has_gold_shops or has_tolls or bool(active_paid_trade)
+    can_spend_gold = has_gold_sink or has_xp_shops
     is_symmetric = getattr(analysis, "is_symmetric", True)
     use_lazy = (
         lazy_hp
@@ -8429,6 +8495,7 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             currency_cands = []
             low_hp_cap = s.hp // 4
             stuck_mode = (not has_unlocking) or bool(unaffordable_unlock_monsters)
+            seen_farm_clones = set()
             for _, loss, idx in non_unlocking_monsters:
                 ev = events[idx].value
                 g_drop = ev[8] if len(ev) > 8 else 0
@@ -8442,6 +8509,10 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if reward <= 0:
                     continue
                 if stuck_mode or loss == 0 or loss <= low_hp_cap:
+                    clone_key = (loss, g_drop, x_drop)
+                    if clone_key in seen_farm_clones:
+                        continue
+                    seen_farm_clones.add(clone_key)
                     currency_cands.append((loss / reward, loss, idx, None))
             for _, loss, g_drop, cand, cv, crc, cblk in extra_non_unlock:
                 reward = max(g_drop if has_gold_sink else 0, cand.state.xp - s.xp if has_xp_shops else 0)
@@ -8487,6 +8558,7 @@ def select_diverse_beam(
     macro_fn=None,
     macro_cap_frac=0.70,
     pareto_ad=False,
+    n_bucket_fn=None,
 ):
     """Two-pass diversity selection: optional 2D (ATK, DEF) Pareto seeds, per-signature/macro quota, then backfill."""
     if len(entries) <= width:
@@ -8506,6 +8578,54 @@ def select_diverse_beam(
     selected = []
     skipped = []
     picked = [False] * len(scored)
+
+    if n_bucket_fn is not None and len(scored) > width:
+        by_n = {}
+        for rank_pos, item in enumerate(scored):
+            by_n.setdefault(n_bucket_fn(item), []).append(rank_pos)
+        if len(by_n) >= 2:
+            distinct_ns = sorted(by_n.keys())[:3]
+            has_zero_n = distinct_ns[0] == 0
+            total_n_cap = max(4, (width * 3) // 5) if has_zero_n else max(2, width // 2)
+            zero_q = max(4, min(16, (width * 2) // 5))
+            min_q = max(2, min(8, width // 5))
+            other_q = max(1, min(3, width // 16))
+            for ni, nv in enumerate(distinct_ns):
+                n_quota = min(zero_q if nv == 0 else (min_q if ni == 0 else other_q), total_n_cap - len(selected))
+                taken_n = 0
+                rlist = by_n[nv]
+                seen_sub = set()
+                for pass_i in (0, 1):
+                    for rank_pos in rlist:
+                        if picked[rank_pos]:
+                            continue
+                        item = scored[rank_pos]
+                        st = item[0].state
+                        sig = sig_fn(item) if sig_fn is not None else (st.done & sig_mask)
+                        if pass_i == 0 and len(rlist) > n_quota:
+                            ks = getattr(st, "keys", ()) or ()
+                            yk = int(ks[0]) if len(ks) > 0 else 0
+                            bk = int(ks[1]) if len(ks) > 1 else 0
+                            gt = min(max(int(getattr(st, "gold", 0)) // 25, 0), 8)
+                            sk = (sig, int(st.attack), int(st.defense), yk, bk, gt)
+                            if sk in seen_sub:
+                                continue
+                            seen_sub.add(sk)
+                        picked[rank_pos] = True
+                        group_counts[sig] = group_counts.get(sig, 0) + 1
+                        if use_macro:
+                            mk = macro_keys[rank_pos]
+                            macro_counts[mk] = macro_counts.get(mk, 0) + 1
+                        selected.append(item)
+                        taken_n += 1
+                        if len(selected) >= total_n_cap or len(selected) == width or taken_n >= n_quota:
+                            break
+                    if len(selected) >= total_n_cap or len(selected) == width or taken_n >= n_quota:
+                        break
+                if len(selected) >= total_n_cap or len(selected) == width:
+                    break
+            if len(selected) == width:
+                return selected
 
     if pareto_ad and len(scored) > width:
         best_by_ad = {}
@@ -8597,6 +8717,8 @@ def bucketed_beam_search(
     shop_hoard_macro=False,
     target_req_mask=0,
     defer_hp_mult_tools=False,
+    shop_bucketing=False,
+    extra_solutions_out=None,
 ):
     """Progress-bucketed diverse beam search over PackedTower with incremental BFS."""
     door_mask = sum(1 << i for i in allowed_doors)
@@ -8605,6 +8727,18 @@ def bucketed_beam_search(
     heur_spec = getattr(priority_fn, "_rust_heur_spec", None)
     s2_spatial = bool(getattr(tower, "uses_s2_spatial", False))
     hp_bound_gt = getattr(accept_fn, "_rust_hp_bound_gt", None) if accept_fn is not None else None
+    accept_rust_ok = (
+        accept_fn is None
+        or hasattr(accept_fn, "_rust_hp_bound_gt")
+        or bool(getattr(accept_fn, "_rust_passthrough", False))
+    )
+    tools_rust_ok = (
+        not getattr(tower, "uses_tool_state", False)
+        or (
+            defer_hp_mult_tools
+            and all(int(td[2]) > 0 for td in (getattr(tower, "tool_defs", None) or ()))
+        )
+    )
     if (
         HAS_RUST_CORE
         and not s2_spatial
@@ -8612,12 +8746,14 @@ def bucketed_beam_search(
         and heur_spec is not None
         and hasattr(tower, "parts")
         and hasattr(analysis, "_collect_skip_mask")
-        and (accept_fn is None or hasattr(accept_fn, "_rust_hp_bound_gt"))
+        and accept_rust_ok
+        and tools_rust_ok
         and tower_fits_rust_int_bounds(
             tower,
             analysis,
             start_node=start_node,
             hp_bound_gt=hp_bound_gt,
+            start_nodes=start_nodes,
         )
     ):
         bridge = getattr(analysis, "_rust_bridge", None)
@@ -8626,22 +8762,33 @@ def bucketed_beam_search(
             analysis._rust_bridge = bridge
         unreachable_hp = (
             (analysis.hp_mask & ~analysis.reachable_hp_mask(door_mask))
-            if extra_doors == 0
+            if (extra_doors == 0 and hp_bound_gt is not None)
             else 0
         )
         root_in = start_node if start_node is not None else Node(tower.initial)
+        target_any_mask = int(getattr(accept_fn, "_rust_target_any_mask", 0) or 0) if accept_fn is not None else 0
+        require_vis_mask = int(getattr(accept_fn, "_rust_require_vis_mask", 0) or 0) if accept_fn is not None else 0
+        min_total_keys = int(getattr(accept_fn, "_rust_min_keys", 0) or 0) if accept_fn is not None else 0
         return bridge.bucketed_beam_search(
             width,
             door_mask,
             extra_mask,
             heur_spec,
             root_in,
+            start_nodes=start_nodes,
             hp_bound_gt=hp_bound_gt,
             deadline=deadline,
             extra_doors=extra_doors,
             allowed_event_mask=allowed_event_mask,
             target_done=target_done,
             target_comp=target_comp,
+            target_req_mask=target_req_mask,
+            target_any_mask=target_any_mask,
+            require_vis_mask=require_vis_mask,
+            min_total_keys=min_total_keys,
+            shop_bucketing=shop_bucketing,
+            anchor_pool_out=anchor_pool_out,
+            extra_solutions_out=extra_solutions_out,
             enable_macros=enable_macros,
             stop_on_first=stop_on_first,
             lazy_hp=lazy_hp,
@@ -8686,7 +8833,11 @@ def bucketed_beam_search(
     has_tolls = getattr(analysis, "has_tolls", False)
     has_xp_shops = getattr(analysis, "has_xp_shops", False)
     has_lp_shops = getattr(analysis, "has_lp_shops", False)
-    use_currency_pareto = has_shops or has_tolls
+    paid_trade_mask = getattr(analysis, "paid_trade_mask", 0)
+    stage_paid_trades = (
+        (paid_trade_mask & allowed_event_mask) if allowed_event_mask is not None else paid_trade_mask
+    )
+    use_currency_pareto = has_shops or has_tolls or bool(stage_paid_trades)
 
     use_ward = getattr(analysis, "use_ward", False)
     sig_fn = None
@@ -8694,7 +8845,6 @@ def bucketed_beam_search(
     user_macro_cap = macro_cap_frac
     macro_cap_frac = user_macro_cap if user_macro_cap is not None else (0.35 if diversity_mode != 0 else 0.70)
     perm_src_mask = getattr(analysis, "_perm_src_mask", 0)
-    paid_trade_mask = getattr(analysis, "paid_trade_mask", 0)
     unbuyable_scarce = getattr(analysis, "unbuyable_scarce_keys", ())
     if has_shops:
         init_atk = tower.initial.attack
@@ -9001,6 +9151,32 @@ def bucketed_beam_search(
                 macro_cap_frac = 0.25
 
     use_pareto_ad = bool(diversity_mode >= 2 and not has_shops)
+    esc_cids_beam = (
+        tuple(
+            sorted(
+                {
+                    int(sh.counter_id)
+                    for sh in getattr(tower, "shops", ())
+                    if getattr(sh, "pricing", None) and sh.pricing[0] != "fixed" and int(getattr(sh, "counter_id", -1)) >= 0
+                }
+            )
+        )
+        if (shop_bucketing and has_shops)
+        else ()
+    )
+    n_bucket_fn = None
+    if esc_cids_beam:
+        def _n_buy_state(st, _cids=esc_cids_beam):
+            sc = getattr(st, "shop_counts", ())
+            return min(sum(int(sc[c]) for c in _cids if c < len(sc)), 15)
+
+        n_bucket_fn = lambda item, _nf=_n_buy_state: _nf(item[0].state)
+        if sig_fn is not None:
+            _prev_sig = sig_fn
+            sig_fn = lambda item, _ps=_prev_sig, _nf=_n_buy_state: (_ps(item), _nf(item[0].state))
+        if macro_fn is not None:
+            _prev_mac = macro_fn
+            macro_fn = lambda item, _pm=_prev_mac, _nf=_n_buy_state: (_pm(item), _nf(item[0].state))
 
     def _select_beam(entries, cap_width, _sig_mask, _prio_fn, sig_fn=None, macro_fn=None, macro_cap_frac=0.70):
         return select_diverse_beam(
@@ -9012,6 +9188,7 @@ def bucketed_beam_search(
             macro_fn=macro_fn,
             macro_cap_frac=macro_cap_frac,
             pareto_ad=use_pareto_ad,
+            n_bucket_fn=n_bucket_fn,
         )
 
     if goal_progress_bonus > 0.0 and not getattr(analysis, "is_full_clear", True) and hasattr(analysis, "goal_distance_table"):
@@ -9261,6 +9438,7 @@ def bucketed_beam_search(
     b0 = min_b0 if min_b0 is not None else 0
 
     best = None
+    sol_by_n = {}
     best_near = root
     best_near_req = (root.state.done & prog_mask).bit_count()
     best_near_key = (
@@ -9381,6 +9559,15 @@ def bucketed_beam_search(
                     best_near_key = near_key
 
                 if is_target(new, cand_vis):
+                    if extra_solutions_out is not None and esc_cids_beam:
+                        nb_k = _n_buy_state(new)
+                        prev_nb = sol_by_n.get(nb_k)
+                        if prev_nb is None or _exit_key(
+                            new, use_ward, score_mode, analysis, is_milestone_comp
+                        ) > _exit_key(
+                            prev_nb.state, use_ward, score_mode, analysis, is_milestone_comp
+                        ):
+                            sol_by_n[nb_k] = cand
                     if best is None or _exit_key(
                         new, use_ward, score_mode, analysis, is_milestone_comp
                     ) > _exit_key(
@@ -9391,6 +9578,9 @@ def bucketed_beam_search(
                         if diagnostics is not None:
                             diagnostics.nodes_expanded += idx_in_beam + 1
                             diagnostics.bucket_nodes_expanded[b] += idx_in_beam + 1
+                        if extra_solutions_out is not None and sol_by_n:
+                            for k_n in sorted(sol_by_n):
+                                extra_solutions_out.append(sol_by_n[k_n])
                         return best, best_near, expanded
                     continue
                 if is_milestone_comp and new.at == tower.exit_at:
@@ -9475,6 +9665,9 @@ def bucketed_beam_search(
             diagnostics.nodes_expanded += len(beam)
             diagnostics.bucket_nodes_expanded[b] += len(beam)
 
+    if extra_solutions_out is not None and sol_by_n:
+        for k_n in sorted(sol_by_n):
+            extra_solutions_out.append(sol_by_n[k_n])
     return best, best_near, expanded
 
 
