@@ -1060,6 +1060,7 @@ def _make_stage_profiles(
     stage: StageMilestone,
     *,
     base_shop_counts: tuple[int, ...] | None = None,
+    def_over: bool = False,
 ) -> list[tuple[str, Callable, bool, int]]:
     """Build diverse (name, priority_fn, allow_hp_buys, diversity_mode) profiles for a stage."""
     use_tools = bool(getattr(tower, "spatial_tool_defs", None) or getattr(tower, "uses_bomb_state", False))
@@ -1093,7 +1094,7 @@ def _make_stage_profiles(
                 rare_key_mode=True, rare_key_boost=2.2 if max_ratio < 3.0 else 1.0,
             ), False, 0),
             ("local_frugal_atk", _stage_local_shop_priority(
-                tower, analysis, mf, atk_mult=2.6 if max_ratio >= 3.0 else 2.7, def_mult=1.4 if max_ratio >= 3.0 else 2.1,
+                tower, analysis, mf, atk_mult=3.2 if def_over else (2.6 if max_ratio >= 3.0 else 2.7), def_mult=1.2 if def_over else (1.4 if max_ratio >= 3.0 else 2.1),
                 key_cost_scale=0.45 if max_ratio >= 3.0 else 0.55, gold_mult=0.95, floor_w=25.0,
                 tool_w=40.0 if use_tools else 0.0, inflation_ratios=inflation_ratios,
                 inflation_penalty_w=0.05 if max_ratio >= 3.0 else 0.03, crucial_mask=crucial_mask, crucial_w=crucial_w,
@@ -1932,7 +1933,8 @@ def _run_stage_profiles(
                 min(int(getattr(nd.state, "shop_counts", sc0)[i]) for nd in seeds)
                 for i in range(len(sc0))
             )
-    profiles = _make_stage_profiles(stage_tower, stage_analysis, run_stage, base_shop_counts=base_sc)
+    _def_over_stage = bool(seeds) and all(int(nd.state.defense) >= int(nd.state.attack) + 12 for nd in seeds)
+    profiles = _make_stage_profiles(stage_tower, stage_analysis, run_stage, base_shop_counts=base_sc, def_over=_def_over_stage)
     if max_profiles is not None and max_profiles > 0:
         profiles = profiles[:max_profiles]
     expanded = 0
@@ -3411,6 +3413,7 @@ def _run_bottleneck_crucial_subgoals(
         extra_h1: int = 0,
         target_ei: int | None = None,
         min_keys: int = 0,
+        extra_out: list[Node] | None = None,
     ) -> Node | None:
         nonlocal expanded
         now = perf_counter()
@@ -4269,14 +4272,20 @@ def _run_bottleneck_crucial_subgoals(
                 key_acc._rust_passthrough = True  # type: ignore[attr-defined]
                 key_acc._rust_min_keys = int(min_keys)  # type: ignore[attr-defined]
             use_sb_bn = False
+            _ex_buf: list[Node] | None = [] if extra_out is not None else None
             sol_x, _, exp_x = bucketed_beam_search(
                 stage_tower, stage_analysis, width=w_val, allowed_doors=all_doors, priority_fn=_gp,
                 start_node=bn_seeds[0], start_nodes=bn_seeds[1:] if len(bn_seeds) > 1 else None,
                 accept_fn=key_acc, deadline=dl_val, allowed_event_mask=ev_mask, target_comp=t_comp_arg,
                 stop_on_first=stop_f, allow_hp_buys=allow_hp, diversity_mode=div_mode,
                 shop_hoard_macro=False, target_req_mask=t_req_arg, defer_hp_mult_tools=defer_hp_m, shop_bucketing=use_sb_bn,
+                extra_solutions_out=_ex_buf,
             )
             expanded += exp_x
+            if _ex_buf and extra_out is not None:
+                for _en in _ex_buf:
+                    if is_final_goal_pass or escape_check is None or escape_check(_en.state):
+                        extra_out.append(_en)
             if sol_x is not None and (is_final_goal_pass or escape_check is None or escape_check(sol_x.state)):
                 return sol_x
             if sol_x is not None and not is_final_goal_pass and beam_escape_acc is not None and (pass_deadline - perf_counter()) > 1.5:
@@ -4457,6 +4466,8 @@ def _run_bottleneck_crucial_subgoals(
             candidates = _discover_wave_candidates(cur_seeds)
             if not candidates:
                 break
+            if not run_stage.is_final and acquired_powerup is not None and not any(c[0] < 8 and stage_tower.events[c[3]].kind in ("stat", "item") for c in candidates):
+                break
             if not run_stage.is_final and failed_ei_nonfinal:
                 candidates = sorted(
                     candidates,
@@ -4582,7 +4593,7 @@ def _run_bottleneck_crucial_subgoals(
         ap_has_red = len(getattr(ap_s, "keys", ()) or ()) >= 3 and int(ap_s.keys[2]) > 0
         if not ap_has_red:
             for _g, _na, kr, ei_k, tc_k, eh_k in candidates:
-                if kr != 2 or ((int(ap_s.done) >> ei_k) & 1) or ei_k in tried_with_powerup:
+                if kr != 2 or stage_tower.events[ei_k].kind != "key" or ((int(ap_s.done) >> ei_k) & 1) or ei_k in tried_with_powerup:
                     continue
                 saved_seeds = cur_seeds
                 cur_seeds = [acquired_powerup]
@@ -4620,6 +4631,7 @@ def _run_bottleneck_crucial_subgoals(
             atk_mult=1.4 if _pu_low_hp else 2.6, def_mult=1.4 if _pu_low_hp else (1.9 if int(best_pu.state.defense) >= int(best_pu.state.attack) + 12 else 2.1),
             div_mode=0 if _pu_low_hp else 1, allow_hp=bool(run_stage.is_final or _pu_low_hp),
             stop_first=True, abs_buy_cap=None if (run_stage.is_final or pu_anchor_yk == 0 or _pu_low_hp) else bn_abs_cap,
+            extra_out=reached,
         )
         if sol_pu is not None:
             reached.append(sol_pu)
@@ -4635,13 +4647,14 @@ def _run_bottleneck_crucial_subgoals(
     ):
         _has_yk = any(getattr(nd.state, "keys", ()) and int(nd.state.keys[0]) > 0 for nd in reached)
         _has_hp = any(int(nd.state.hp) >= 200 for nd in reached)
-        if (reached and (run_stage.is_final or (_has_yk and _has_hp))) or (deadline - perf_counter()) <= 1.0:
+        if (reached and (run_stage.is_final or (_has_yk and _has_hp and (hit_relic or not _def_over_t or len(reached) >= 2)))) or (deadline - perf_counter()) <= 1.0:
             break
         sol_t = _run_barrier_pass(
             run_stage.target_comp, min(sec, 8.0) if reached else sec,
             atk_mult=atk_m, def_mult=def_m, div_mode=div_m, allow_hp=(allow_hp or (bool(reached) and not _has_hp)),
             stop_first=(not reached or not _has_yk), abs_buy_cap=cap_i,
             min_keys=1 if (reached and not run_stage.is_final and not _has_yk) else 0,
+            extra_out=reached,
         )
         if sol_t is not None:
             reached.append(sol_t)
@@ -4741,19 +4754,19 @@ def solve_staged_relay(
             else:
                 stage_budget = rem_total
         elif b_depth == 0 and span_floors >= 5:
-            _cap0 = 10.0 if len(floors_seq) >= 25 else 14.0
+            _cap0 = 6.0 if (len(floors_seq) >= 25 and stage_prog < 0.5) else (10.0 if len(floors_seq) >= 25 else 14.0)
             stage_budget = min(rem_total, max(min(base_budget, _cap0), min(_cap0, rem_total * 0.10)))
         elif b_depth == 0 and span_floors >= 4:
-            _cap1 = 14.0 if len(floors_seq) >= 25 else 20.0
+            _cap1 = 6.0 if (len(floors_seq) >= 25 and stage_prog < 0.5) else (14.0 if len(floors_seq) >= 25 else 20.0)
             stage_budget = min(rem_total, max(min(base_budget, _cap1), min(_cap1, rem_total * 0.14)))
         elif b_depth >= 1 and len(floors_seq) >= 25 and span_floors >= 3:
-            stage_budget = min(rem_total, 10.0)
+            stage_budget = min(rem_total, 6.0 if stage_prog < 0.5 else 10.0)
         elif b_depth >= 1 and len(floors_seq) >= 25 and stage_prog >= 0.5 and span_floors >= 2:
             stage_budget = min(rem_total, 18.0)
         elif b_depth >= 1 and len(floors_seq) >= 25 and stage_prog >= 0.5:
             stage_budget = min(rem_total, 20.0)
         elif b_depth >= 1 and len(floors_seq) >= 25:
-            stage_budget = min(rem_total, 14.0 if (b_depth == 1 and span_floors >= 2) else 10.0)
+            stage_budget = min(rem_total, 8.5 if span_floors >= 2 else 10.0)
         elif b_depth >= 1:
             stage_budget = min(rem_total, min(30.0, max(base_budget, min(30.0, rem_total * 0.20))))
         elif len(floors_seq) >= 25 and stage_prog >= 0.5:
