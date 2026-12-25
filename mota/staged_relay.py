@@ -4498,8 +4498,9 @@ def _run_bottleneck_crucial_subgoals(
             ev = stage_tower.events[ei]
             sub_budget = (16.0 if need_atk > 0 else 10.0) if run_stage.is_final else (20.0 if need_atk > 0 else (10.0 if kind_rank == 1 else 9.0))
             _def_over = any(int(nd.state.defense) >= int(nd.state.attack) + 10 for nd in cur_seeds)
-            atk_m = 4.0 if need_atk > 0 else (3.6 if _def_over else (2.4 if kind_rank == 1 else 2.0))
-            def_m = 1.2 if need_atk > 0 else (1.2 if _def_over else 2.2)
+            _is_def_pu = ev.kind == "stat" and isinstance(ev.value, (tuple, list)) and len(ev.value) >= 2 and int(ev.value[0]) == 3
+            atk_m = 4.0 if need_atk > 0 else (3.6 if _def_over else (2.6 if _is_def_pu else (2.4 if kind_rank == 1 else 2.0)))
+            def_m = 1.2 if need_atk > 0 else (1.2 if _def_over else (1.8 if _is_def_pu else 2.2))
             _saved_wave_seeds = cur_seeds
             if run_stage.is_final and acquired_powerups and len(cur_seeds) > 1:
                 _anc_s = cur_seeds[0].state
@@ -4512,11 +4513,12 @@ def _run_bottleneck_crucial_subgoals(
                 max((int(nd.state.hp) for nd in cur_seeds), default=0) < 200
                 and (run_stage.is_final or not _escalating_counter_ids(stage_tower))
             )
+            sub_extras: list[Node] = []
             sol_sub = _run_barrier_pass(
                 t_comp, sub_budget, atk_mult=atk_m, def_mult=def_m,
-                div_mode=1 if need_atk > 0 else 0,
+                div_mode=1 if (need_atk > 0 or _is_def_pu) else 0,
                 allow_hp=_low_hp, stop_first=True, abs_buy_cap=bn_abs_cap,
-                extra_h1=extra_h1, target_ei=ei,
+                extra_h1=extra_h1, target_ei=ei, extra_out=sub_extras,
             )
             cur_seeds = _saved_wave_seeds
             if sol_sub is None and kind_rank in (0, 1, 2) and not (_low_hp and bn_abs_cap is None and kind_rank == 2) and (deadline - perf_counter()) > reserve_final_sec + 2.0:
@@ -4531,18 +4533,26 @@ def _run_bottleneck_crucial_subgoals(
                     atk_mult=max(atk_m, 3.8) if kind_rank in (0, 1) else atk_m, def_mult=1.2 if kind_rank in (0, 1) else def_m,
                     div_mode=1, allow_hp=bool(run_stage.is_final or _sub_low_hp or not _escalating_counter_ids(stage_tower)), stop_first=True,
                     abs_buy_cap=_p2_cap,
-                    extra_h1=extra_h1, target_ei=ei,
+                    extra_h1=extra_h1, target_ei=ei, extra_out=sub_extras,
                 )
             sol_sub = _finalize_subgoal(sol_sub, ei)
             if sol_sub is not None and any(_node_sig(nd) == _node_sig(sol_sub) for nd in cur_seeds):
                 sol_sub = None
-            if sol_sub is not None:
+            _sub_fin: list[Node] = [sol_sub] if sol_sub is not None else []
+            for _ex_s in sub_extras:
+                _fn_s = _finalize_subgoal(_ex_s, ei)
+                if _fn_s is not None and not any(_node_sig(nd) == _node_sig(_fn_s) for nd in cur_seeds) and not any(_node_sig(nd) == _node_sig(_fn_s) for nd in _sub_fin):
+                    _sub_fin.append(_fn_s)
+            if _sub_fin:
+                if sol_sub is None:
+                    sol_sub = _sub_fin[0]
+                _sub_fin = extract_pareto_seeds(_sub_fin, max_seeds=max(4, max_seeds), tower=stage_tower)
                 wave_hit = True
                 if verbose:
                     ss = sol_sub.state
                     print(
                         f"[staged_relay] bottleneck subgoal HIT ev={ei} ({ev.kind}@{ev.at}): "
-                        f"hp={ss.hp} atk={ss.attack} def={ss.defense} keys={ss.keys[:3]} sc={ss.shop_counts}",
+                        f"hp={ss.hp} atk={ss.attack} def={ss.defense} keys={ss.keys[:3]} sc={ss.shop_counts} (pareto={len(_sub_fin)})",
                         flush=True,
                     )
                 if kind_rank in (0, 1):
@@ -4551,8 +4561,8 @@ def _run_bottleneck_crucial_subgoals(
                         hit_relic = True
                 else:
                     acquired_rare_key = sol_sub
-                acquired_powerups.append(sol_sub)
-                cur_seeds = _merge_anchor_seeds(sol_sub, cur_seeds)
+                acquired_powerups.extend(_sub_fin)
+                cur_seeds = _merge_anchor_seeds(sol_sub, _sub_fin + cur_seeds)
                 if run_stage.is_final or kind_rank in (0, 1, 2):
                     break
             else:
@@ -4622,7 +4632,7 @@ def _run_bottleneck_crucial_subgoals(
         pu_anchor_yk = int(best_pu.state.keys[0]) if getattr(best_pu.state, "keys", ()) else 0
         _init_stat = max((int(n.state.attack) + int(n.state.defense) for n in seeds), default=0)
         _best_stat = int(best_pu.state.attack) + int(best_pu.state.defense)
-        _strong_pus = [n for n in acquired_powerups if _best_stat > _init_stat and (int(n.state.attack) + int(n.state.defense)) >= _best_stat - 12]
+        _strong_pus = [n for n in acquired_powerups if _best_stat > _init_stat and ((int(n.state.attack) + int(n.state.defense)) >= _best_stat - 12 or int(n.state.attack) > int(best_pu.state.attack))]
         _pu_stronger = bool(_strong_pus)
         cur_seeds = _merge_anchor_seeds(acquired_powerups[-1], acquired_powerups) if run_stage.is_final else (extract_pareto_seeds(_strong_pus, max_seeds=max_seeds, tower=stage_tower) if _pu_stronger else _merge_anchor_seeds(best_pu, cur_seeds))
         _pu_low_hp = not run_stage.is_final and int(best_pu.state.hp) < 800
