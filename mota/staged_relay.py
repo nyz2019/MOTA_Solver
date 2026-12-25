@@ -1077,7 +1077,7 @@ def _make_stage_profiles(
         profiles: list[tuple[str, Callable, bool, int]] = []
         profiles.extend([
             ("local_frugal_strict", _stage_local_shop_priority(
-                tower, analysis, mf, atk_mult=1.9, def_mult=2.0 if max_ratio >= 3.0 else 2.5,
+                tower, analysis, mf, atk_mult=1.9 if max_ratio >= 3.0 else 2.1, def_mult=2.0 if max_ratio >= 3.0 else 2.5,
                 key_cost_scale=0.55, gold_mult=1.0,
                 floor_w=0.0 if max_ratio >= 3.0 else 45.0, tool_w=45.0 if use_tools else 0.0,
                 inflation_ratios=inflation_ratios, inflation_penalty_w=0.14 if max_ratio >= 3.0 else 0.08,
@@ -1093,7 +1093,7 @@ def _make_stage_profiles(
                 rare_key_mode=True, rare_key_boost=2.2 if max_ratio < 3.0 else 1.0,
             ), False, 0),
             ("local_frugal_atk", _stage_local_shop_priority(
-                tower, analysis, mf, atk_mult=2.6 if max_ratio >= 3.0 else 3.0, def_mult=1.4 if max_ratio >= 3.0 else 1.6,
+                tower, analysis, mf, atk_mult=2.6 if max_ratio >= 3.0 else 2.7, def_mult=1.4 if max_ratio >= 3.0 else 2.1,
                 key_cost_scale=0.45 if max_ratio >= 3.0 else 0.55, gold_mult=0.95, floor_w=25.0,
                 tool_w=40.0 if use_tools else 0.0, inflation_ratios=inflation_ratios,
                 inflation_penalty_w=0.05 if max_ratio >= 3.0 else 0.03, crucial_mask=crucial_mask, crucial_w=crucial_w,
@@ -2054,6 +2054,16 @@ def _run_stage_profiles(
         if (seeds and esc_cids_stage) else 0
     )
     enrich_runs_done = 0
+    if fast_stage and is_initial_stage and not run_stage.is_final and esc_cids_stage and not reached_nodes:
+        from .static_solver import try_zero_buy_equipment_fastpath
+        _zb_sols, _zb_exp = try_zero_buy_equipment_fastpath(
+            stage_tower, stage_analysis, run_stage,
+            esc_cids=esc_cids_stage, deadline=deadline, stage_beam_acc=stage_beam_acc,
+            make_prio_fn=_stage_local_shop_priority,
+        )
+        expanded += _zb_exp
+        for _nd_zb in _zb_sols:
+            reached_nodes.append(_nd_zb)
     for p_idx, (p_name, prio_fn, allow_hp, div_mode) in enumerate(ordered_profiles):
         has_key_seed = _has_key_seed(reached_nodes)
         has_frugal_anchor = not use_shop_bkt or any(
@@ -2149,7 +2159,7 @@ def _run_stage_profiles(
                     p_event_mask = _frontier_window_mask(p_event_mask, 9)
             elif p_name == "local_frugal_rescue" and not reached_nodes:
                 p_event_mask = _frontier_window_mask(p_event_mask, 9)
-        eff_div_mode = 1 if (p_name == "local_frugal_atk" and not run_stage.is_final and run_stage.max_floor >= 14) else div_mode
+        eff_div_mode = 1 if (p_name in ("local_frugal_atk", "local_frugal_key_saver") and not run_stage.is_final and run_stage.max_floor >= 14) else div_mode
         p_seeds = _select_profile_seed_cluster(seeds, prio_fn)
         if stop_flag and run_stage.target_comp is not None and len(p_seeds) > 1:
             tc_mask = int(run_stage.target_comp)
@@ -2175,7 +2185,7 @@ def _run_stage_profiles(
             accept_fn=stage_beam_acc, deadline=p_deadline, allowed_event_mask=p_event_mask,
             target_comp=run_stage.target_comp, stop_on_first=stop_flag, allow_hp_buys=allow_hp,
             diversity_mode=eff_div_mode, anchor_pool_out=None if (fast_stage and is_initial_stage and not run_stage.is_final) else anchor_out,
-            shop_hoard_macro=(not allow_hp and eff_div_mode == 0 and p_name not in ("local_frugal_climb", "local_fast_climb", "local_zero_buy") and not (p_name == "local_frugal_atk" and run_stage.max_floor >= 14)),
+            shop_hoard_macro=(not allow_hp and eff_div_mode == 0 and p_name not in ("local_frugal_climb", "local_fast_climb", "local_zero_buy") and not (p_name in ("local_frugal_atk", "local_frugal_key_saver") and run_stage.max_floor >= 14)),
             defer_hp_mult_tools=(not run_stage.is_final), shop_bucketing=p_use_shop_bkt, extra_solutions_out=reached_nodes,
         )
         expanded += exp
@@ -3921,7 +3931,19 @@ def _run_bottleneck_crucial_subgoals(
                         yk_shop_need_gold = _min_yk_c
                         need_gold = max(need_gold, _min_yk_c)
         geodesic_m &= ~(h1 | h2)
-        req_key_doors: tuple[tuple[int, int], ...] = tuple(door_masks_by_color.items())
+        req_key_doors: tuple[tuple[int, int], ...] = tuple(
+            (k_c, dm)
+            for k_c, dm in raw_doors_by_color.items()
+            if k_c in door_masks_by_color
+            or (
+                k_c >= 1
+                and min(
+                    (int(nd.state.keys[k_c]) for nd in pass_seeds if k_c < len(getattr(nd.state, "keys", ()) or ())),
+                    default=0,
+                )
+                < max(1, (dm & tight_geo_doors).bit_count())
+            )
+        )
         sc0 = getattr(pass_seeds[0].state, "shop_counts", ()) or ()
         base_sc = (
             tuple(min(int(getattr(nd.state, "shop_counts", sc0)[i]) for nd in pass_seeds) for i in range(len(sc0)))
@@ -4574,6 +4596,9 @@ def _run_bottleneck_crucial_subgoals(
                 )
                 cur_seeds = saved_seeds
                 if sol_k is not None:
+                    if verbose:
+                        sks = sol_k.state
+                        print(f"[staged_relay] bottleneck key-chain HIT ev={ei_k}: hp={sks.hp} atk={sks.attack} def={sks.defense} keys={sks.keys[:3]} sc={sks.shop_counts}", flush=True)
                     acquired_powerups.append(sol_k)
                     cur_seeds = extract_pareto_seeds([sol_k] + cur_seeds, max_seeds=max_seeds, tower=stage_tower)
                 break
@@ -4728,7 +4753,7 @@ def solve_staged_relay(
         elif b_depth >= 1 and len(floors_seq) >= 25 and stage_prog >= 0.5:
             stage_budget = min(rem_total, 20.0)
         elif b_depth >= 1 and len(floors_seq) >= 25:
-            stage_budget = min(rem_total, 20.0 if (b_depth == 1 and span_floors >= 2) else 10.0)
+            stage_budget = min(rem_total, 14.0 if (b_depth == 1 and span_floors >= 2) else 10.0)
         elif b_depth >= 1:
             stage_budget = min(rem_total, min(30.0, max(base_budget, min(30.0, rem_total * 0.20))))
         elif len(floors_seq) >= 25 and stage_prog >= 0.5:
@@ -4980,8 +5005,8 @@ def solve_staged_relay(
                     )
                 else:
                     bn_budget = (
-                        min(rem_bn * 0.50, 50.0)
-                        if (has_rb_fallback and rem_bn > 32.0)
+                        min(rem_bn * 0.68, 50.0)
+                        if (has_rb_fallback and rem_bn > 48.0)
                         else min(rem_bn - 1.0, 110.0)
                     )
                 bn_start = perf_counter()

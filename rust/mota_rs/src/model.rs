@@ -602,6 +602,7 @@ pub struct TowerCore<B: BitSet> {
     pub bucket_mask: B,
 
     pub cell_floors: Box<[i32]>,
+    pub floor_vis_masks: Box<[(i32, B)]>,
     pub step_into_trigger_mask: B,
     pub step_into_item_mask: B,
     pub step_into_cells: Box<[u32]>,
@@ -918,6 +919,16 @@ impl<B: BitSet> TowerCore<B> {
     }
 
     #[inline]
+    pub fn max_vis_floor(&self, vis: &B) -> i32 {
+        for (fl, mask) in self.floor_vis_masks.iter() {
+            if vis.intersects(mask) {
+                return *fl;
+            }
+        }
+        0
+    }
+
+    #[inline]
     pub fn has_shop_funds(&self, state: &StateCore<B>) -> bool {
         (self.has_gold_shops && state.gold > 0)
             || (self.has_xp_shops && state.xp > 0)
@@ -1015,6 +1026,7 @@ pub enum TowerEngine {
     B512(TowerCore<FixedBits<8>>),
     B1024(TowerCore<FixedBits<16>>),
     B2048(TowerCore<FixedBits<32>>),
+    B4096(TowerCore<FixedBits<64>>),
     BDyn(TowerCore<DynBits>),
 }
 
@@ -1024,5 +1036,6 @@ const _: fn() = || {
     assert_send_sync::<TowerEngine>();
     assert_send_sync::<StateCore<FixedBits<4>>>();
     assert_send_sync::<StateCore<FixedBits<32>>>();
+    assert_send_sync::<StateCore<FixedBits<64>>>();
     assert_send_sync::<StateCore<DynBits>>();
 };

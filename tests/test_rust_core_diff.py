@@ -351,7 +351,8 @@ class TestRustCoreDiff(unittest.TestCase):
             (300, "B512"),
             (600, "B1024"),
             (1100, "B2048"),
-            (2100, "BDyn"),
+            (2100, "B4096"),
+            (4200, "BDyn"),
         ]
         for num_events, expected_tier in cases:
             with self.subTest(num_events=num_events, expected_tier=expected_tier):

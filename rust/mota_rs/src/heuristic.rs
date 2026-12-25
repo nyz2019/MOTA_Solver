@@ -1927,6 +1927,9 @@ impl StageLocalShopRuntime {
     #[inline]
     pub fn score<B: BitSet>(&self, core: &TowerCore<B>, s: &StateCore<B>) -> f64 {
         let mut val = s.hp as f64;
+        if self.abs_buy_cap == 0 && self.floor_w >= 50.0 {
+            val += 0.85 * (core.hp_sum.remaining(&s.done) as f64);
+        }
         let eff_def = if self.def_overflow_damp {
             let cap = s.attack + 18;
             (s.defense.min(cap) as f64) + 0.45 * ((s.defense - cap).max(0) as f64)

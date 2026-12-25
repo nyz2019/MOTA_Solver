@@ -741,11 +741,20 @@ fn select_diverse_beam<B: BitSet>(
             let nb = core.escalating_buy_sum(&entries[idx].state.shop_counts);
             by_n.entry(nb).or_default().push(rank_pos);
         }
-        if by_n.len() >= 2 {
+        if by_n.len() >= 2 || by_n.contains_key(&0) {
             let mut n_keys: Vec<u32> = by_n.keys().copied().collect();
             n_keys.sort_unstable();
-            let max_reserve_total = (width / 2).max(2);
-            let zero_n_quota = (width / 8).clamp(2, 6);
+            let single_zero_only = by_n.len() == 1 && by_n.contains_key(&0);
+            let max_reserve_total = if single_zero_only {
+                width
+            } else {
+                ((width * 3) / 5).max(4)
+            };
+            let zero_n_quota = if single_zero_only {
+                width
+            } else {
+                (width / 3).clamp(4, 14)
+            };
             let min_n_quota = (width / 8).clamp(2, 6);
             let other_n_quota = (width / 16).clamp(1, 3);
             let mut reserved_used = 0usize;
@@ -763,9 +772,156 @@ fn select_diverse_beam<B: BitSet>(
                 .min(max_reserve_total - reserved_used);
                 let mut taken_in_n = 0usize;
                 if let Some(rlist) = by_n.get(&nb) {
-                    let mut seen_sub_in_n: FxHashSet<(BeamSig<B>, i64, i64, i32, i32, i64)> =
-                        FxHashSet::default();
+                    // For nb == 0 (zero escalating shop purchases), stratify protected seats across
+                    // three generic sub-lanes without coarse (attack, defense) merging:
+                    //   Lane A: Key-reserve hoarders (primary key-tier x low cumulative damage) so
+                    //           high-key branches accumulating keys for bypass corridors are never
+                    //           evicted by low-key gem-eating branches.
+                    //   Lane B: Low-loss floor & major-equipment rush (monotonic max_vis_floor +
+                    //           hp + rem_hp + defense gain) so bypass-corridor equipment rushes beat
+                    //           high-damage monster-bashing branches.
+                    //   Lane C: Top priority_fn sweepers stratified by (floor, key_tier, def_tier).
+                    if nb == 0 && rlist.len() > bucket_cap && bucket_cap >= 4 {
+                        let lane_key_cap = ((bucket_cap * 7) / 20).max(1);
+                        let lane_rush_cap = ((bucket_cap * 7) / 20).max(1);
+                        let mut kh_ranked: Vec<(i32, f64, usize)> = rlist
+                            .iter()
+                            .map(|&rp| {
+                                let idx = scored[rp].2;
+                                let item = &entries[idx];
+                                let st = &item.state;
+                                let gprog = core.max_vis_floor(&item.vis);
+                                let yk = if core.num_keys > 0 { st.keys.get(0) } else { 0 };
+                                let ksum: i32 = (0..core.num_keys)
+                                    .map(|c| st.keys.get(c))
+                                    .sum();
+                                let stat_gain = (st.attack - core.init_attack)
+                                    + (st.defense - core.init_defense);
+                                let yk_tier = yk.clamp(0, 12) / 3;
+                                let rsc = (st.hp as f64)
+                                    + (core.hp_sum.remaining(&st.done) as f64)
+                                    + 150.0 * (gprog as f64)
+                                    + 35.0 * (ksum as f64)
+                                    + 25.0 * (stat_gain as f64);
+                                (yk_tier, rsc, rp)
+                            })
+                            .collect();
+                        kh_ranked.sort_by(|a, b| {
+                            b.0.cmp(&a.0)
+                                .then_with(|| b.1.total_cmp(&a.1))
+                                .then_with(|| a.2.cmp(&b.2))
+                        });
+                        let mut seen_kh: FxHashSet<(i32, i32, i64)> = FxHashSet::default();
+                        let mut taken_k = 0usize;
+                        for &(yk_tier, _, rank_pos) in &kh_ranked {
+                            if taken_k >= lane_key_cap
+                                || taken_in_n >= bucket_cap
+                                || reserved_used >= max_reserve_total
+                                || selected_indices.len() == width
+                            {
+                                break;
+                            }
+                            if picked[rank_pos] {
+                                continue;
+                            }
+                            let idx = scored[rank_pos].2;
+                            let item = &entries[idx];
+                            let st = &item.state;
+                            let gprog = core.max_vis_floor(&item.vis);
+                            let khkey = (
+                                yk_tier,
+                                gprog / 2,
+                                (st.defense - core.init_defense).div_euclid(5),
+                            );
+                            if !seen_kh.insert(khkey) {
+                                continue;
+                            }
+                            let sig = make_beam_sig(item);
+                            picked[rank_pos] = true;
+                            *group_counts.entry(sig).or_insert(0) += 1;
+                            if use_macro {
+                                let mk = macro_keys[rank_pos];
+                                *macro_counts.entry(mk).or_insert(0) += 1;
+                            }
+                            selected_indices.push(idx);
+                            taken_k += 1;
+                            taken_in_n += 1;
+                            reserved_used += 1;
+                        }
+
+                        let mut rush_ranked: Vec<(f64, usize)> = rlist
+                            .iter()
+                            .filter(|&&rp| !picked[rp])
+                            .map(|&rp| {
+                                let idx = scored[rp].2;
+                                let item = &entries[idx];
+                                let st = &item.state;
+                                let gprog = core.max_vis_floor(&item.vis);
+                                let ksum: i32 = (0..core.num_keys)
+                                    .map(|c| st.keys.get(c))
+                                    .sum();
+                                let def_gain = (st.defense - core.init_defense).max(0);
+                                let atk_gain = (st.attack - core.init_attack).max(0);
+                                let rsc = (st.hp as f64)
+                                    + (core.hp_sum.remaining(&st.done) as f64)
+                                    + 220.0 * (gprog as f64)
+                                    + 50.0 * (def_gain as f64)
+                                    + 20.0 * (atk_gain as f64)
+                                    + 35.0 * (ksum as f64);
+                                (rsc, rp)
+                            })
+                            .collect();
+                        rush_ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+                        let mut seen_rush: FxHashSet<(i32, i64, i32, i32)> = FxHashSet::default();
+                        let mut taken_r = 0usize;
+                        for &(_, rank_pos) in &rush_ranked {
+                            if taken_r >= lane_rush_cap
+                                || taken_in_n >= bucket_cap
+                                || reserved_used >= max_reserve_total
+                                || selected_indices.len() == width
+                            {
+                                break;
+                            }
+                            if picked[rank_pos] {
+                                continue;
+                            }
+                            let idx = scored[rank_pos].2;
+                            let item = &entries[idx];
+                            let st = &item.state;
+                            let gprog = core.max_vis_floor(&item.vis);
+                            let yk = if core.num_keys > 0 { st.keys.get(0) } else { 0 };
+                            let bk = if core.num_keys > 1 { st.keys.get(1) } else { 0 };
+                            let rkey = (
+                                gprog,
+                                (st.defense - core.init_defense).div_euclid(5),
+                                yk.clamp(0, 12) / 3,
+                                bk.clamp(0, 4),
+                            );
+                            if !seen_rush.insert(rkey) {
+                                continue;
+                            }
+                            let sig = make_beam_sig(item);
+                            picked[rank_pos] = true;
+                            *group_counts.entry(sig).or_insert(0) += 1;
+                            if use_macro {
+                                let mk = macro_keys[rank_pos];
+                                *macro_counts.entry(mk).or_insert(0) += 1;
+                            }
+                            selected_indices.push(idx);
+                            taken_r += 1;
+                            taken_in_n += 1;
+                            reserved_used += 1;
+                        }
+                    }
+
+                    let mut seen_sub_in_n: FxHashSet<(i32, i32, i64, i32)> = FxHashSet::default();
                     for pass in 0..2 {
+                        if taken_in_n >= bucket_cap
+                            || reserved_used >= max_reserve_total
+                            || selected_indices.len() == width
+                        {
+                            break;
+                        }
                         for &rank_pos in rlist {
                             if picked[rank_pos] {
                                 continue;
@@ -774,22 +930,14 @@ fn select_diverse_beam<B: BitSet>(
                             let item = &entries[idx];
                             let sig = make_beam_sig(item);
                             if pass == 0 && rlist.len() > bucket_cap {
-                                let (yk, bk, g_tier) = if nb == 0 {
-                                    (
-                                        if core.num_keys > 0 { item.state.keys.get(0) } else { 0 },
-                                        if core.num_keys > 1 { item.state.keys.get(1) } else { 0 },
-                                        (item.state.gold.div_euclid(25)).clamp(0, 8),
-                                    )
-                                } else {
-                                    (0, 0, 0)
-                                };
+                                let gprog = core.max_vis_floor(&item.vis);
+                                let yk = if core.num_keys > 0 { item.state.keys.get(0) } else { 0 };
+                                let bk = if core.num_keys > 1 { item.state.keys.get(1) } else { 0 };
                                 let sub_key = (
-                                    sig.clone(),
-                                    item.state.attack,
-                                    item.state.defense,
-                                    yk,
-                                    bk,
-                                    g_tier,
+                                    gprog,
+                                    yk.clamp(0, 12) / 3,
+                                    (item.state.defense - core.init_defense).div_euclid(4),
+                                    bk.clamp(0, 4),
                                 );
                                 if !seen_sub_in_n.insert(sub_key) {
                                     continue;
@@ -3331,7 +3479,24 @@ fn classify_reach<B: BitSet, T: TraceSink>(
         && (0..core.shops.len())
             .any(|si| core.is_shop_avail(&nv, &nxt.done, si) && !core.is_shop_avail(vis, &s.done, si));
 
-    if !imm_new_any && !opened_gate && !opened_shop {
+    let opened_new_grp = if xp_val < 0 {
+        let eg = core.event_group[idx];
+        nv.words()
+            .iter()
+            .zip(vis.words())
+            .enumerate()
+            .any(|(wi, (&a, &b))| {
+                let mut diff = a & !b;
+                if eg >= 0 && ((eg as usize) >> 6) == wi {
+                    diff &= !(1u64 << ((eg as usize) & 63));
+                }
+                diff != 0
+            })
+    } else {
+        false
+    };
+
+    if !imm_new_any && !opened_gate && !opened_shop && !opened_new_grp {
         if xp_val >= 0 {
             non_unlocking_monsters.push((loss as f64 / xp_val.max(1) as f64, loss, idx));
         }
@@ -5240,6 +5405,9 @@ pub fn bucketed_beam_search_multi<B: BitSet>(
         false
     }
 
+    let mut first_sol_bucket: Option<usize> = None;
+    let mut zero_grace_only = false;
+
     while b_iter < max_b as isize {
         b_iter += 1;
         let b = b_iter as usize;
@@ -5259,6 +5427,12 @@ pub fn bucketed_beam_search_multi<B: BitSet>(
                 let sz = plist.len().min(5);
                 diag.pareto_group_sizes[sz] += 1;
                 raw_entries.extend(plist);
+            }
+            if zero_grace_only {
+                raw_entries.retain(|e| core.escalating_buy_sum(&e.state.shop_counts) == 0);
+                if raw_entries.is_empty() {
+                    continue;
+                }
             }
             raw_entries.sort_by_key(|e| e.seq_id);
             let raw_len = raw_entries.len();
@@ -5280,7 +5454,7 @@ pub fn bucketed_beam_search_multi<B: BitSet>(
                 diag.beam_truncated_count += 1;
                 diag.beam_dropped += dropped as u64;
             }
-            if core.has_shops {
+            if core.has_shops && !zero_grace_only {
                 let t_sh = Instant::now();
                 selected = expand_shop_beam(
                     core,
@@ -5678,7 +5852,17 @@ pub fn bucketed_beam_search_multi<B: BitSet>(
         diag.bucket_nodes_expanded[b] += beam.len() as u64;
 
         if cfg.stop_on_first && cfg.shop_bucketing && best.is_some() {
-            break;
+            if core.escalating_cids.is_empty()
+                || init_min_n > 0
+                || sol_by_n.contains_key(&0)
+            {
+                break;
+            }
+            let fb = *first_sol_bucket.get_or_insert(b);
+            zero_grace_only = true;
+            if b >= fb + 45 {
+                break;
+            }
         }
     }
 

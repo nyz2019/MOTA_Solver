@@ -12184,5 +12184,218 @@ def main():
             print(f"怪物战损统计: {summary}")
 
 
+def try_zero_buy_equipment_fastpath(
+    t, an, st, *, esc_cids, deadline: float, stage_beam_acc, make_prio_fn,
+):
+    """100% generic zero-shop equipment-milestone fast path for initial escalating-shop stages."""
+    base_mask = int(st.allowed_event_mask or 0)
+    s0 = t.initial
+    if not base_mask or st.target_comp is None or s0.at not in an._parts or deadline - perf_counter() < 1.0:
+        return [], 0
+    w_ei = sh_ei = None
+    w_atk = sh_def = 0
+    for ei, ev in enumerate(t.events):
+        if ((base_mask >> ei) & 1) and ev.kind == "stat" and isinstance(ev.value, tuple) and len(ev.value) >= 2:
+            sid, sval = int(ev.value[0]), int(ev.value[1])
+            if sid == 2 and sval > w_atk and sval >= 6: w_ei, w_atk = ei, sval
+            if sid == 3 and sval > sh_def and sval >= 6: sh_ei, sh_def = ei, sval
+    if w_ei is None or sh_ei is None:
+        return [], 0
+    n_c = len(an._edges)
+    start_c = an._parts[s0.at]
+    ev_at_c = {an._parts[ev.at]: ei for ei, ev in enumerate(t.events) if ev.at in an._parts}
+    def _hp_val(ev) -> int:
+        if ev.kind == "hp": return int(ev.value) if isinstance(ev.value, (int, float)) else int(ev.value[1])
+        if ev.kind == "stat" and isinstance(ev.value, tuple) and len(ev.value) >= 2 and int(ev.value[0]) == 1:
+            return int(ev.value[1])
+        return 0
+    def _comp_mask(ei: int) -> int:
+        m = 1 << an._parts[t.events[ei].at]
+        for cb, _ in an.adj_origins[ei]: m |= int(cb)
+        return m
+    def _peel_yd(rm_in: int, keep_cs: set[int], hp_thresh: int | None):
+        cc, yd, yk_c, hp_c = [0] * n_c, {}, set(), {}
+        for ei, ev in enumerate(t.events):
+            c = an._parts.get(ev.at)
+            if c is None: continue
+            if not ((rm_in >> ei) & 1): cc[c] = -1
+            elif ev.kind == "door" and ev.value == 0: cc[c] = 1; yd[ei] = c
+            else:
+                if ev.kind == "key" and ev.value == 0: yk_c.add(c)
+                hv = _hp_val(ev)
+                if hv > 0: hp_c[c] = hp_c.get(c, 0) + hv
+        adj = [[] for _ in range(n_c)]
+        for u in range(n_c):
+            if cc[u] < 0: continue
+            m = int(an._edges[u])
+            while m:
+                lsb = m & -m; v = lsb.bit_length() - 1; m ^= lsb
+                if v < n_c and cc[v] >= 0: adj[u].append(v)
+        for ei, ev in enumerate(t.events):
+            if ((rm_in >> ei) & 1) and ev.kind == "warp" and isinstance(ev.value, tuple) and len(ev.value) == 3:
+                cu, cv = an._parts.get(ev.at), an._parts.get(ev.value)
+                if cu is not None and cv is not None and cc[cu] >= 0 and cc[cv] >= 0:
+                    adj[cu].append(cv); adj[cv].append(cu)
+        zcc, zkeep = [-1] * n_c, []
+        for c in range(n_c):
+            if zcc[c] != -1 or cc[c] != 0: continue
+            zid, q = len(zkeep), deque([c]); zcc[c] = zid
+            yk_n, hp_s, sp = (1 if c in yk_c else 0), hp_c.get(c, 0), (c in keep_cs)
+            while q:
+                u = q.popleft()
+                for v in adj[u]:
+                    if zcc[v] == -1 and cc[v] == 0:
+                        zcc[v] = zid
+                        if v in yk_c: yk_n += 1
+                        hp_s += hp_c.get(v, 0)
+                        if v in keep_cs: sp = True
+                        q.append(v)
+            zkeep.append(sp or yk_n >= 2 or (hp_thresh is not None and hp_s >= hp_thresh))
+        nz, dl = len(zkeep), list(yd.items())
+        dn = {ei: nz + i for i, (ei, _) in enumerate(dl)}
+        dc_n = {dc: nz + i for i, (_, dc) in enumerate(dl)}
+        nn = nz + len(dl); ga = [set() for _ in range(nn)]; kn = list(zkeep) + [False] * len(dl)
+        for ei, dc in dl:
+            u = dn[ei]
+            for v in adj[dc]:
+                if cc[v] == 0: zn = zcc[v]; ga[u].add(zn); ga[zn].add(u)
+                elif v in dc_n and dc_n[v] != u: ga[u].add(dc_n[v]); ga[dc_n[v]].add(u)
+        rem, deg = [False] * nn, [len(ga[i]) for i in range(nn)]
+        q = deque([i for i in range(nn) if not kn[i] and deg[i] <= 1])
+        while q:
+            u = q.popleft()
+            if rem[u]: continue
+            rem[u] = True
+            for v in ga[u]:
+                if not rem[v]:
+                    deg[v] -= 1
+                    if not kn[v] and deg[v] <= 1: q.append(v)
+        keep_d = frozenset(ei for ei, _ in dl if not rem[dn[ei]])
+        rm_out = rm_in
+        for ei in yd:
+            if ei not in keep_d: rm_out &= ~(1 << ei)
+        return rm_out, keep_d
+    def _reach(rm_in: int, skip: set[int]) -> list[bool]:
+        vis = [False] * n_c; q = deque([start_c]); vis[start_c] = True
+        while q:
+            u = q.popleft(); m = int(an._edges[u])
+            while m:
+                lsb = m & -m; v = lsb.bit_length() - 1; m ^= lsb
+                if v < n_c and not vis[v]:
+                    ei = ev_at_c.get(v)
+                    if ei is not None and (not ((rm_in >> ei) & 1) or ei in skip): continue
+                    vis[v] = True; q.append(v)
+            ei = ev_at_c.get(u)
+            if ei is not None and t.events[ei].kind == "warp" and isinstance(t.events[ei].value, tuple) and len(t.events[ei].value) == 3:
+                cv = an._parts.get(t.events[ei].value)
+                if cv is not None and not vis[cv]: vis[cv] = True; q.append(cv)
+        return vis
+    def _rush_mask(atk_c: int, def_c: int, atk_n: int, def_n: int, sav: int, ml: int, goals: list[int]):
+        rm = base_mask
+        for ei, ev in enumerate(t.events):
+            if not ((rm >> ei) & 1): continue
+            if ev.kind == "monster":
+                lp = _tower_battle_loss(t, ev.value, atk_c, def_c, 0)
+                lq = _tower_battle_loss(t, ev.value, atk_n, def_n, 0)
+                if lp is None or lp >= ml or (lq is not None and (lp - lq) >= sav): rm &= ~(1 << ei)
+            elif (ev.kind == "door" and ev.value != 0) or ev.kind == "shop": rm &= ~(1 << ei)
+        return _peel_yd(rm, {start_c} | {an._parts[t.events[g].at] for g in goals if t.events[g].at in an._parts}, None)
+    infl = {c: (2.0, 2.0) for c in range(len(s0.shop_counts))}
+    eff_hp, eff_atk, eff_def = int(s0.hp), int(s0.attack), int(s0.defense)
+    for ei, ev in enumerate(t.events):
+        if ((base_mask >> ei) & 1) and ev.kind == "stat_reset" and isinstance(ev.value, tuple) and len(ev.value) >= 3:
+            if ev.value[0] is not None: eff_hp = min(eff_hp, int(ev.value[0]))
+            if ev.value[1] is not None: eff_atk = min(eff_atk, int(ev.value[1]))
+            if ev.value[2] is not None: eff_def = min(eff_def, int(ev.value[2]))
+    exp_tot = 0
+    rm_1a, d_1a = _rush_mask(eff_atk, eff_def, eff_atk + w_atk, eff_def, 10 * w_atk, max(120, int(0.15 * int(s0.hp))), [w_ei])
+    pf_1a = make_prio_fn(t, an, st.max_floor, atk_mult=0.0, def_mult=0.0, floor_w=40.0, gold_mult=0.0, abs_buy_cap=0, key_cost_scale=0.5, inflation_ratios=infl, inflation_penalty_w=1.0, crucial_mask=(1 << w_ei), crucial_w=2000.0)
+    sols_1a: list[Node] = []
+    sol_1a, _, e1a = bucketed_beam_search(t, an, width=16, allowed_doors=d_1a, priority_fn=pf_1a, deadline=min(deadline, perf_counter() + 1.2), allowed_event_mask=rm_1a, target_comp=_comp_mask(w_ei), stop_on_first=False, shop_bucketing=False, extra_solutions_out=sols_1a, defer_hp_mult_tools=True)
+    exp_tot += e1a
+    if sol_1a and sol_1a not in sols_1a: sols_1a.append(sol_1a)
+    if not sols_1a: return [], exp_tot
+    sols_1a.sort(key=lambda nd: -(nd.state.hp + sum(_hp_val(ev) for ei, ev in enumerate(t.events) if ((base_mask >> ei) & 1) and not ((nd.state.done >> ei) & 1))))
+    s1a = sols_1a[0].state
+    rm_1b, d_1b = _rush_mask(s1a.attack, s1a.defense, s1a.attack, s1a.defense + sh_def, 5 * sh_def, max(120, int(0.18 * s1a.hp)), [w_ei, sh_ei])
+    b1b = _reach(rm_1b, set()); p1b_p: set[int] = set()
+    for _, ei in sorted(((-l0, ei) for ei, ev in enumerate(t.events) if ((rm_1b >> ei) & 1) and ev.kind == "monster" and (l0 := _tower_battle_loss(t, ev.value, s1a.attack, s1a.defense, 0)) is not None and l0 > 0)):
+        r_no = _reach(rm_1b, p1b_p | {ei})
+        if not any(((rm_1b >> j) & 1) and j != ei and j not in p1b_p and (c := an._parts.get(e2.at)) is not None and b1b[c] and not r_no[c] for j, e2 in enumerate(t.events)):
+            rm_1b &= ~(1 << ei); p1b_p.add(ei)
+    rm_1b_t = rm_1b
+    for ei, ev in enumerate(t.events):
+        if ((rm_1b_t >> ei) & 1) and ev.kind == "monster" and ((l0 := _tower_battle_loss(t, ev.value, s1a.attack, s1a.defense, 0)) is None or l0 >= int(0.12 * s1a.hp)):
+            rm_1b_t &= ~(1 << ei)
+    pf_1b = make_prio_fn(t, an, st.max_floor, atk_mult=0.0, def_mult=0.0, floor_w=60.0, gold_mult=0.0, abs_buy_cap=0, key_cost_scale=1.5, inflation_ratios=infl, inflation_penalty_w=1.0, crucial_mask=(1 << w_ei) | (1 << sh_ei), crucial_w=2000.0)
+    sols_1b: list[Node] = []
+    sol_1b, _, e1b = bucketed_beam_search(t, an, width=28, allowed_doors=d_1b, priority_fn=pf_1b, deadline=min(deadline, perf_counter() + 0.30), allowed_event_mask=rm_1b_t, target_comp=_comp_mask(sh_ei), stop_on_first=False, start_nodes=sols_1a[:6], shop_bucketing=False, extra_solutions_out=sols_1b, defer_hp_mult_tools=True)
+    exp_tot += e1b
+    if not sols_1b and sol_1b is None:
+        sol_1b, _, e1b2 = bucketed_beam_search(t, an, width=28, allowed_doors=d_1b, priority_fn=pf_1b, deadline=min(deadline, perf_counter() + 0.30), allowed_event_mask=rm_1b, target_comp=_comp_mask(sh_ei), stop_on_first=False, start_nodes=sols_1a[:6], shop_bucketing=False, extra_solutions_out=sols_1b, defer_hp_mult_tools=True)
+        exp_tot += e1b2
+    if sol_1b and sol_1b not in sols_1b: sols_1b.append(sol_1b)
+    if not sols_1b: return [], exp_tot
+    sols_1b.sort(key=lambda nd: -(nd.state.hp + sum(_hp_val(ev) for ei, ev in enumerate(t.events) if ((base_mask >> ei) & 1) and not ((nd.state.done >> ei) & 1))))
+    s1b = sols_1b[0].state
+    rm_p2 = base_mask; crucial_p2 = (1 << w_ei) | (1 << sh_ei)
+    prot = int(getattr(t, "temp_lock_trigger_mask", 0) or 0) | int(getattr(t, "step_into_trigger_mask", 0) or 0) | int(getattr(t, "magic_immune_dep_mask", 0) or 0)
+    for grp in getattr(t, "temp_lock_group_rules", ()):
+        for y in (grp if isinstance(grp, (tuple, list)) else (grp,)):
+            if isinstance(y, int) and y > 0:
+                prot |= y
+    for ei, ev in enumerate(t.events):
+        if not ((rm_p2 >> ei) & 1): continue
+        if ev.kind == "shop": rm_p2 &= ~(1 << ei)
+        elif ev.kind == "key" and ev.value == 2: crucial_p2 |= (1 << ei)
+        elif ev.kind == "stat" and isinstance(ev.value, tuple) and len(ev.value) >= 2 and int(ev.value[0]) in (2, 3) and ev.at[0] == st.max_floor: crucial_p2 |= (1 << ei)
+        if ev.kind == "monster" and ev.at[0] == st.max_floor and ev.value[0] >= 90: prot |= (1 << ei)
+    pruned: set[int] = set(); tc_mask = int(st.target_comp)
+    def _prune_m(rm_cur: int) -> int:
+        br = _reach(rm_cur, pruned)
+        for neg_l0, ei in sorted(((-l0, ei) for ei, ev in enumerate(t.events) if ((rm_cur >> ei) & 1) and not ((prot >> ei) & 1) and ei not in pruned and ev.kind == "monster" and (l0 := _tower_battle_loss(t, ev.value, s1b.attack, s1b.defense, 0)) is not None and l0 > 0)):
+            r_no = _reach(rm_cur, pruned | {ei}); val, lhp = False, 0
+            for j, e2 in enumerate(t.events):
+                if not ((rm_cur >> j) & 1) or j == ei or j in pruned or (c := an._parts.get(e2.at)) is None or not br[c] or r_no[c]: continue
+                if ((tc_mask >> c) & 1) or ((prot >> j) & 1) or e2.kind in ("key", "trade", "warp") or (e2.kind == "stat" and isinstance(e2.value, tuple) and len(e2.value) >= 2 and int(e2.value[0]) in (2, 3)):
+                    val = True; break
+                lhp += _hp_val(e2)
+            if not val and lhp <= -neg_l0: rm_cur &= ~(1 << ei); pruned.add(ei)
+        return rm_cur
+    rm_p2 = _prune_m(rm_p2)
+    keep_c2 = {start_c}; tc_m = tc_mask
+    while tc_m: lsb = tc_m & -tc_m; keep_c2.add(lsb.bit_length() - 1); tc_m ^= lsb
+    for ei, ev in enumerate(t.events):
+        if not ((rm_p2 >> ei) & 1): continue
+        if (c := an._parts.get(ev.at)) is not None and ((ev.kind == "key" and ev.value >= 1) or (ev.kind == "stat" and isinstance(ev.value, tuple) and len(ev.value) >= 2 and int(ev.value[0]) in (2, 3)) or ev.kind == "trade" or ((prot >> ei) & 1)):
+            keep_c2.add(c)
+    rm_p2, _ = _peel_yd(rm_p2, keep_c2, 100)
+    rm_p2 = _prune_m(rm_p2)
+    p2_doors = frozenset(d for d in an.door_indices if ((rm_p2 >> d) & 1))
+    rm_2a = rm_p2
+    for ei, ev in enumerate(t.events):
+        if ((rm_2a >> ei) & 1) and ev.kind == "monster" and ((l0 := _tower_battle_loss(t, ev.value, s1b.attack, s1b.defense, 0)) is None or l0 >= max(350, s1b.hp)):
+            rm_2a &= ~(1 << ei)
+    pf_2a = make_prio_fn(t, an, st.max_floor, atk_mult=4.0, def_mult=4.0, floor_w=5.0, gold_mult=0.0, abs_buy_cap=0, key_cost_scale=0.6, inflation_ratios=infl, inflation_penalty_w=1.0, crucial_mask=crucial_p2, crucial_w=50.0)
+    sol2a, best2a, e2a = bucketed_beam_search(t, an, width=12, allowed_doors=p2_doors, priority_fn=pf_2a, deadline=min(deadline, perf_counter() + 0.85), allowed_event_mask=rm_2a, target_comp=st.target_comp, stop_on_first=True, start_nodes=sols_1b[:4], shop_bucketing=False, defer_hp_mult_tools=True)
+    exp_tot += e2a
+    seeds_2a: list[Node] = []
+    for base_nd in (sol2a, best2a):
+        if base_nd is None: continue
+        seeds_2a.append(base_nd)
+        cur, need_k = base_nd.parent, [1, 2, 3]
+        while cur is not None and need_k:
+            if cur.state.keys and cur.state.keys[0] >= need_k[0]: seeds_2a.append(cur); need_k.pop(0)
+            cur = cur.parent
+    if not seeds_2a: return [], exp_tot
+    pf_2b = make_prio_fn(t, an, st.max_floor, atk_mult=6.0, def_mult=4.0, floor_w=8.0, gold_mult=0.0, abs_buy_cap=0, key_cost_scale=1.0, inflation_ratios=infl, inflation_penalty_w=1.0, crucial_mask=crucial_p2, crucial_w=800.0)
+    sols_2b: list[Node] = []
+    sol2b, _, e2b = bucketed_beam_search(t, an, width=16, allowed_doors=p2_doors, priority_fn=pf_2b, deadline=min(deadline, perf_counter() + 0.55), allowed_event_mask=rm_p2, target_comp=st.target_comp, stop_on_first=False, start_nodes=seeds_2a, shop_bucketing=False, extra_solutions_out=sols_2b, accept_fn=stage_beam_acc, defer_hp_mult_tools=True)
+    exp_tot += e2b
+    if sol2b and sol2b not in sols_2b: sols_2b.append(sol2b)
+    zero_sols = [nd for nd in sols_2b if sum(int(getattr(nd.state, "shop_counts", ())[c]) for c in esc_cids if c < len(getattr(nd.state, "shop_counts", ()))) == 0]
+    return zero_sols, exp_tot
+
+
 if __name__ == "__main__":
     main()

@@ -851,6 +851,20 @@ mod py_bridge {
 
         let num_tool_slots = r3_stage.0;
         let cell_floors = r3_stage.1.clone().into_boxed_slice();
+        let mut floor_vis_map: std::collections::BTreeMap<i32, B> = std::collections::BTreeMap::new();
+        for (cidx, &fl) in cell_floors.iter().enumerate() {
+            if let Some(&g) = cell_to_group.get(cidx) {
+                if g >= 0 {
+                    floor_vis_map
+                        .entry(fl)
+                        .or_insert_with(|| B::zero(words))
+                        .set(g as usize);
+                }
+            }
+        }
+        let mut floor_vis_masks_vec: Vec<(i32, B)> = floor_vis_map.into_iter().collect();
+        floor_vis_masks_vec.reverse();
+        let floor_vis_masks = floor_vis_masks_vec.into_boxed_slice();
         let step_into_trigger_mask = B::from_le_bytes(&r3_stage.2, words);
         let step_into_item_mask = B::from_le_bytes(&r3_stage.3, words);
         let step_into_cells = if r3_stage.4.len() >= num_events {
@@ -1046,6 +1060,7 @@ mod py_bridge {
             npv_hp_per_stat,
             bucket_mask: B::from_le_bytes(&r2_npv.6, words),
             cell_floors,
+            floor_vis_masks,
             step_into_trigger_mask,
             step_into_item_mask,
             step_into_cells,
@@ -1162,6 +1177,7 @@ mod py_bridge {
                 TowerEngine::B512($core) => $body,
                 TowerEngine::B1024($core) => $body,
                 TowerEngine::B2048($core) => $body,
+                TowerEngine::B4096($core) => $body,
                 TowerEngine::BDyn($core) => $body,
             }
         };
@@ -1470,6 +1486,8 @@ mod py_bridge {
                 TowerEngine::B1024(mk!(FixedBits<16>))
             } else if max_bits <= 2048 {
                 TowerEngine::B2048(mk!(FixedBits<32>))
+            } else if max_bits <= 4096 {
+                TowerEngine::B4096(mk!(FixedBits<64>))
             } else {
                 TowerEngine::BDyn(mk!(DynBits))
             };
@@ -1483,6 +1501,7 @@ mod py_bridge {
                 TowerEngine::B512(_) => "B512",
                 TowerEngine::B1024(_) => "B1024",
                 TowerEngine::B2048(_) => "B2048",
+                TowerEngine::B4096(_) => "B4096",
                 TowerEngine::BDyn(_) => "BDyn",
             }
         }
@@ -1493,6 +1512,7 @@ mod py_bridge {
                 TowerEngine::B512(_) => std::mem::size_of::<StateCore<FixedBits<8>>>(),
                 TowerEngine::B1024(_) => std::mem::size_of::<StateCore<FixedBits<16>>>(),
                 TowerEngine::B2048(_) => std::mem::size_of::<StateCore<FixedBits<32>>>(),
+                TowerEngine::B4096(_) => std::mem::size_of::<StateCore<FixedBits<64>>>(),
                 TowerEngine::BDyn(_) => std::mem::size_of::<StateCore<DynBits>>(),
             }
         }
@@ -1811,6 +1831,7 @@ mod py_bridge {
                 TowerEngine::B512(core) => run_tier!(core),
                 TowerEngine::B1024(core) => run_tier!(core),
                 TowerEngine::B2048(core) => run_tier!(core),
+                TowerEngine::B4096(core) => run_tier!(core),
                 TowerEngine::BDyn(core) => run_tier!(core),
             }
         }
@@ -1865,6 +1886,14 @@ mod py_bridge {
                     })
                 }
                 TowerEngine::B2048(core) => {
+                    let st = make_state(core, at_cell, hp, attack, defense, ward, xp, rank, &keys, done, gold, &shop_counts, lp, &equips, &tools);
+                    py.detach(|| {
+                        let t0 = Instant::now();
+                        let (ops, csum) = core.bench_trajectory(&st, &actions, iterations);
+                        (t0.elapsed().as_secs_f64(), ops, csum)
+                    })
+                }
+                TowerEngine::B4096(core) => {
                     let st = make_state(core, at_cell, hp, attack, defense, ward, xp, rank, &keys, done, gold, &shop_counts, lp, &equips, &tools);
                     py.detach(|| {
                         let t0 = Instant::now();
