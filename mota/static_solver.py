@@ -6978,13 +6978,6 @@ def _expand_node_s2(
         return ans
 
     yielded_any = False
-    seen_s2_farm_clones = set()
-    s2_clone_block_mask = (
-        special_monster_mask
-        | temp_lock_trigger_mask
-        | getattr(tower, "forbid_source_mask", 0)
-        | getattr(tower, "magic_immune_dep_mask", 0)
-    )
     for idx, (origin, walk_loss, arr_snipe) in h_contacts.items():
         ebit = 1 << idx
         if allowed_event_mask is not None and not (allowed_event_mask & ebit):
@@ -7225,17 +7218,6 @@ def _expand_node_s2(
             )
             if not must_consider:
                 continue
-            if (
-                not is_full_clear
-                and not is_unlock_m
-                and walk_loss == 0
-                and cur_bombs == 0
-                and not (ebit & s2_clone_block_mask)
-            ):
-                clone_sig = tower.effective_enemy(idx, s.done) if tower.enemy_mutations else e.value
-                if clone_sig in seen_s2_farm_clones:
-                    continue
-                seen_s2_farm_clones.add(clone_sig)
             if cur_bombs > 0 and walk_loss < s.hp and (bombable_mask & ebit):
                 b_spec = getattr(tower, "bomb_spec", None)
                 if b_spec is not None and b_spec.scope == "ADJ_4":
@@ -8495,7 +8477,6 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
             currency_cands = []
             low_hp_cap = s.hp // 4
             stuck_mode = (not has_unlocking) or bool(unaffordable_unlock_monsters)
-            seen_farm_clones = set()
             for _, loss, idx in non_unlocking_monsters:
                 ev = events[idx].value
                 g_drop = ev[8] if len(ev) > 8 else 0
@@ -8509,10 +8490,6 @@ def expand_node(tower, analysis, node, vis, raw_contacts, blocked, allowed_door_
                 if reward <= 0:
                     continue
                 if stuck_mode or loss == 0 or loss <= low_hp_cap:
-                    clone_key = (loss, g_drop, x_drop)
-                    if clone_key in seen_farm_clones:
-                        continue
-                    seen_farm_clones.add(clone_key)
                     currency_cands.append((loss / reward, loss, idx, None))
             for _, loss, g_drop, cand, cv, crc, cblk in extra_non_unlock:
                 reward = max(g_drop if has_gold_sink else 0, cand.state.xp - s.xp if has_xp_shops else 0)
@@ -8762,7 +8739,7 @@ def bucketed_beam_search(
             analysis._rust_bridge = bridge
         unreachable_hp = (
             (analysis.hp_mask & ~analysis.reachable_hp_mask(door_mask))
-            if (extra_doors == 0 and hp_bound_gt is not None)
+            if (extra_doors == 0 and (hp_bound_gt is not None or (target_done is None and target_comp is None)))
             else 0
         )
         root_in = start_node if start_node is not None else Node(tower.initial)

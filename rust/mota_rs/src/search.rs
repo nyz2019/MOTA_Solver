@@ -4711,7 +4711,6 @@ fn expand_node<B: BitSet, T: TraceSink>(
                 Cached((u32, StateCore<B>, B, B, B)),
             }
             let mut currency_cands: Vec<(f64, i64, usize, CurItem<B>)> = Vec::new();
-            let mut seen_farm_clones: Vec<(i64, i64, i64)> = Vec::new();
             let low_hp_cap = s.hp.div_euclid(4);
             let stuck_mode = !has_unlocking || !unaffordable_unlock_monsters.is_empty();
             for (ord, (_, loss, idx)) in non_unlocking_monsters.into_iter().enumerate() {
@@ -4733,11 +4732,6 @@ fn expand_node<B: BitSet, T: TraceSink>(
                     continue;
                 }
                 if stuck_mode || loss == 0 || loss <= low_hp_cap {
-                    let clone_sig = (loss, g_drop, xp_drop);
-                    if seen_farm_clones.contains(&clone_sig) {
-                        continue;
-                    }
-                    seen_farm_clones.push(clone_sig);
                     currency_cands.push((loss as f64 / reward as f64, loss, ord, CurItem::Idx(idx)));
                 }
             }
