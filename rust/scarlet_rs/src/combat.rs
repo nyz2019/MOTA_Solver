@@ -92,7 +92,7 @@ pub fn compute_swift_wing_battle_loss(
     }
     let extra_ratio = (extra_ratio_bps as f64) / 10_000.0;
     let total_raw = ((enemy_attacks * enemy_hit) as f64) * (1.0 + extra_ratio);
-    Some((total_raw.round_ties_even() as i32 - hero_shield).max(0))
+    Some((total_raw.round() as i32 - hero_shield).max(0))
 }
 
 /// Evaluate battle outcome against a `BattleSpec` at current enemy HP.

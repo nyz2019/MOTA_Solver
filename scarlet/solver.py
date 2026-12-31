@@ -124,11 +124,11 @@ def solve_exact(
     s0 = initial_state or world.initial_state
     if use_rust and len(world.event_specs) <= 128:
         from .cradle_rules import CradleRuleSet, cradle_dominance_key
-        from .rust_bridge import HAS_SCARLET_RUST, solve_cradle_with_rust
+        from .rust_bridge import is_rust_supported_for_cradle, solve_cradle_with_rust
 
         if (
-            HAS_SCARLET_RUST
-            and isinstance(ruleset, CradleRuleSet)
+            isinstance(ruleset, CradleRuleSet)
+            and is_rust_supported_for_cradle(world)
             and (dominance_fn is None or dominance_fn is cradle_dominance_key)
         ):
             return solve_cradle_with_rust(

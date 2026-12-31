@@ -1250,11 +1250,12 @@ class H5motaAdapterTests(unittest.TestCase):
         self.assertEqual(slime_add.value[9], (0.0, 0.0, 0, 0.0, 0, 0.25, 1))
         # hero_hp=100 -> vamp=25, eff_hp=35, strike=10 -> 4 hero turns -> 3 hits * (12-10)=6 + 25 = 31.
         self.assertEqual(tower_add.battle_loss(slime_add.value, 10, 10, 0, hero_hp=100), 31)
-        from mota.rust_core import RustTowerBridge
+        from mota.rust_core import HAS_RUST_CORE, RustTowerBridge
         from mota.static_solver import TowerAnalysis
-        slime_idx = next(i for i, e in enumerate(tower_add.events) if e.kind == "monster" and e.display_name == "吸血怪")
-        bridge = RustTowerBridge.from_analysis(tower_add, TowerAnalysis(tower_add))
-        self.assertEqual(bridge.battle_loss(slime_idx, 10, 10, 0, hero_hp=100), 31)
+        if HAS_RUST_CORE:
+            slime_idx = next(i for i, e in enumerate(tower_add.events) if e.kind == "monster" and e.display_name == "吸血怪")
+            bridge = RustTowerBridge.from_analysis(tower_add, TowerAnalysis(tower_add))
+            self.assertEqual(bridge.battle_loss(slime_idx, 10, 10, 0, hero_hp=100), 31)
         sol_add, _ = solve_tower(tower_add, seconds=2, width=80)
         self.assertIsNotNone(sol_add)
         fin_add, _, _ = tower_add.verify_records(tower_add.unpack_route(sol_add), require_economy=True)

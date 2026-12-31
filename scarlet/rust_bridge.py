@@ -46,6 +46,25 @@ _EXT = _try_import_scarlet_rust()
 HAS_SCARLET_RUST: bool = _EXT is not None
 
 _KEY_SLOT_MAP = {"key_a": 0, "key_b": 1, "key_c": 2}
+# Traits currently implemented natively in rust/scarlet_rs (v3 core subset).
+# Worlds containing other v4 source-verified traits (e.g. 淬火之刃, 虚张声势,
+# 盾牌格挡, 焰火飞星, 荆棘环身, 撕咬, 以太秘剑) automatically fall back to
+# Python CradleRuleSet v4 instead of being misclassified as UNKNOWN.
+_RUST_SUPPORTED_TRAITS = frozenset({"迅翼追击", VERIFIED_KUXIU_TRAIT})
+
+
+def is_rust_supported_for_cradle(world: WorldSpec) -> bool:
+    """Return True if every battle event in `world` uses only traits implemented in `scarlet_rs`."""
+    if not HAS_SCARLET_RUST or len(world.event_specs) > 128:
+        return False
+    for spec in world.event_specs:
+        if spec.kind != "battle":
+            continue
+        eff = spec.effect_dict()
+        traits = set(eff.get("traits") or ())
+        if not traits.issubset(_RUST_SUPPORTED_TRAITS):
+            return False
+    return True
 
 
 def _encode_cradle_problem(
