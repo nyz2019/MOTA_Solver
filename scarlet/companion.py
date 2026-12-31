@@ -163,13 +163,28 @@ def make_scarlet_server(
             live_state["db"] = ScarletDatabase(resolved_db_dir)
         return live_state["db"]
 
-    def _evaluate_snapshot(snap: LiveSaveSnapshot, *, top_k: int, max_room_hops: int = 3) -> dict[str, Any]:
-        cache_key = (snap.content_hash, top_k, max_room_hops)
+    def _evaluate_snapshot(
+        snap: LiveSaveSnapshot,
+        *,
+        top_k: int,
+        max_room_hops: int = 3,
+        top_routes: int = 4,
+        route_horizon: int = 7,
+    ) -> dict[str, Any]:
+        cache_key = (snap.content_hash, top_k, max_room_hops, top_routes, route_horizon)
         if live_state["cache_key"] == cache_key and live_state["cached_advice"] is not None:
             return live_state["cached_advice"]
         db = _get_db()
         residual = align_snapshot_to_database(snap, db)
-        report = generate_tactical_advice(residual, db, top_k=top_k, max_room_hops=max_room_hops)
+        report = generate_tactical_advice(
+            residual,
+            db,
+            top_k=top_k,
+            max_room_hops=max_room_hops,
+            include_routes=True,
+            top_routes=top_routes,
+            route_horizon=route_horizon,
+        )
         advice_dict = report.to_dict()
         live_state["cache_key"] = cache_key
         live_state["cached_advice"] = advice_dict
@@ -261,7 +276,7 @@ def make_scarlet_server(
                 )
                 self._send_json(200, result)
                 return
-            if path in ("/api/scarlet/live_advice", "/api/scarlet/advise"):
+            if path in ("/api/scarlet/live_advice", "/api/scarlet/advise", "/api/scarlet/routes"):
                 t0 = time.perf_counter()
                 watcher: Optional[ScarletSaveWatcher] = live_state["watcher"]
                 if watcher is None:
@@ -273,14 +288,17 @@ def make_scarlet_server(
                             "hint": "启动时传入 --userdata <Godot存档目录> 或设置环境变量 MOTA_SCARLET_USERDATA_DIR",
                             "elapsed_ms": 0.0,
                             "advice": None,
+                            "route_plans": None,
                         },
                     )
                     return
                 try:
                     top_k = int((qs.get("top_k") or [default_top_k])[0])
                     max_hops = int((qs.get("max_room_hops") or [3])[0])
+                    top_routes = int((qs.get("top_routes") or [4])[0])
+                    route_horizon = int((qs.get("route_horizon") or [7])[0])
                 except ValueError:
-                    top_k, max_hops = default_top_k, 3
+                    top_k, max_hops, top_routes, route_horizon = default_top_k, 3, 4, 7
                 try:
                     ev = watcher.poll()
                 except SaveError as exc:
@@ -292,6 +310,7 @@ def make_scarlet_server(
                             "error": str(exc),
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             "advice": None,
+                            "route_plans": None,
                         },
                     )
                     return
@@ -303,10 +322,17 @@ def make_scarlet_server(
                             "event": ev.kind,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             "advice": None,
+                            "route_plans": None,
                         },
                     )
                     return
-                advice_dict = _evaluate_snapshot(ev.snapshot, top_k=top_k, max_room_hops=max_hops)
+                advice_dict = _evaluate_snapshot(
+                    ev.snapshot,
+                    top_k=top_k,
+                    max_room_hops=max_hops,
+                    top_routes=top_routes,
+                    route_horizon=route_horizon,
+                )
                 if ev.kind != "unchanged":
                     live_state["last_event_meta"] = {
                         "delta_stats": ev.delta_stats,
@@ -314,20 +340,19 @@ def make_scarlet_server(
                         "reverted_in_room": list(ev.reverted_in_room),
                     }
                 meta = live_state["last_event_meta"]
-                self._send_json(
-                    200,
-                    {
-                        "status": "OK",
-                        "event": ev.kind,
-                        "source_kind": ev.snapshot.source_kind,
-                        "slot_index": ev.snapshot.slot_index,
-                        "delta_stats": meta.get("delta_stats", {}),
-                        "newly_cleared_in_room": meta.get("newly_cleared_in_room", []),
-                        "reverted_in_room": meta.get("reverted_in_room", []),
-                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                        "advice": advice_dict,
-                    },
-                )
+                payload = {
+                    "status": "OK",
+                    "event": ev.kind,
+                    "source_kind": ev.snapshot.source_kind,
+                    "slot_index": ev.snapshot.slot_index,
+                    "delta_stats": meta.get("delta_stats", {}),
+                    "newly_cleared_in_room": meta.get("newly_cleared_in_room", []),
+                    "reverted_in_room": meta.get("reverted_in_room", []),
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                    "advice": advice_dict,
+                    "route_plans": advice_dict.get("route_plans"),
+                }
+                self._send_json(200, payload)
                 return
             self._send_json(404, {"error": "not_found"})
 

@@ -63,6 +63,15 @@ from .fast_hud import (
     RoomGraphBuilder,
     extract_glyph_bitmaps,
 )
+from .route_advisor import (
+    FeasibleRoute,
+    ResidualRouteEnv,
+    RoutePlanBundle,
+    RouteStep,
+    plan_live_routes,
+    verify_route_replay,
+)
+from .desktop_overlay import WindowRect, compute_docked_geometry, format_overlay_summary
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
 from .rust_bridge import (
     HAS_SCARLET_RUST,
@@ -150,4 +159,13 @@ __all__ = [
     "simulate_cradle_battle",
     "solve_exact",
     "validate_hud_observation",
+    "FeasibleRoute",
+    "ResidualRouteEnv",
+    "RoutePlanBundle",
+    "RouteStep",
+    "plan_live_routes",
+    "verify_route_replay",
+    "WindowRect",
+    "compute_docked_geometry",
+    "format_overlay_summary",
 ]

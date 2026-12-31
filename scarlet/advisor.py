@@ -116,9 +116,10 @@ class TacticalAdviceReport:
     what_if: dict[str, Any]
     warnings: list[str]
     frontier_summary: dict[str, Any]
+    route_plans: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "level": dict(self.level),
             "hero": dict(self.hero),
             "next_level": dict(self.next_level),
@@ -129,6 +130,9 @@ class TacticalAdviceReport:
             "what_if": dict(self.what_if),
             "warnings": list(self.warnings),
         }
+        if self.route_plans is not None:
+            out["route_plans"] = dict(self.route_plans)
+        return out
 
 
 def _ev_pos(ev: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -387,8 +391,11 @@ def generate_tactical_advice(
     *,
     top_k: int = 5,
     max_room_hops: int = 3,
+    include_routes: bool = True,
+    top_routes: int = 4,
+    route_horizon: int = 7,
 ) -> TacticalAdviceReport:
-    """Generate Top-K explainable recommendations, breakpoint radar, and What-If analysis."""
+    """Generate Top-K explainable recommendations, multi-step routes, breakpoint radar, and What-If analysis."""
     database = db or ScarletDatabase()
     snap = residual.snapshot
     hero = compute_hero_effective_stats(snap, database)
@@ -859,6 +866,19 @@ def generate_tactical_advice(
     q_what_if.sort(key=lambda x: x["hp_saved_per_mp"], reverse=True)
     door_what_if.sort(key=lambda x: x["loot_value"], reverse=True)
 
+    route_plans_dict: Optional[dict[str, Any]] = None
+    if include_routes:
+        from scarlet.route_advisor import plan_live_routes
+
+        bundle = plan_live_routes(
+            residual,
+            database,
+            top_routes=top_routes,
+            horizon_steps=route_horizon,
+            max_room_hops=max_room_hops,
+        )
+        route_plans_dict = bundle.to_dict()
+
     return TacticalAdviceReport(
         level=level_info,
         hero=hero_dict,
@@ -878,6 +898,7 @@ def generate_tactical_advice(
             "survivable_monsters": sum(1 for a in base_assessments.values() if a.can_survive),
             "frontier_doors": len(door_what_if),
         },
+        route_plans=route_plans_dict,
     )
 
 
@@ -902,6 +923,20 @@ def format_advice_text(report: TacticalAdviceReport) -> str:
         lines.append("[预警]")
         for w in report.warnings:
             lines.append(f"  ! {w}")
+    if report.route_plans and report.route_plans.get("routes"):
+        lines.append("")
+        lines.append(f"[可行多步路线与最优结果 (Top-{len(report.route_plans['routes'])})]")
+        for hl in report.route_plans.get("comparison_highlights", ()):
+            lines.append(f"  * {hl}")
+        for rt in report.route_plans["routes"]:
+            tag = "★推荐最优" if rt.get("is_best") else "备选"
+            approx = "" if rt.get("exact") else " [近似]"
+            lines.append(f"  [{tag}] {rt['strategy_label']}{approx}: {rt['summary']}")
+            for st in rt.get("steps", ())[:5]:
+                lines.append(
+                    f"      {st['step_index']}. {st['title']} @ {st['room_name']}{tuple(st['pos'])} "
+                    f"| {st['cost_summary']} -> {st['gain_summary']}"
+                )
     lines.append("")
     lines.append(f"[Top-{len(report.recommendations)} 推荐行动]")
     for r in report.recommendations:

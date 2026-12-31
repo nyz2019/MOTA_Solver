@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>绯红编年史 · 实时战术顾问 (Scarlet Tactical Advisor)</title>
+  <title>绯红编年史 · 实时战术顾问 &amp; 多路线求解器 (Scarlet Tactical Advisor)</title>
   <style>
     :root {
       --bg: #110c10; --panel: #1b1319; --panel-2: #241821; --border: #3c2332;
@@ -19,14 +19,26 @@
     button:hover { border-color: var(--crimson); }
     button.active { border-color: var(--good); color: var(--good); }
     .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #2c1a24; color: var(--muted); border: 1px solid var(--border); }
-    main { max-width: 1200px; margin: 0 auto; padding: 14px 18px 28px; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 14px; }
+    main { max-width: 1240px; margin: 0 auto; padding: 14px 18px 28px; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 14px; }
     .full { grid-column: 1 / -1; }
     .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
-    .card h2 { margin: 0 0 10px; font-size: 12px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; }
+    .card h2 { margin: 0 0 10px; font-size: 12px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
     .stats-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
     .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
     .metric .k { font-size: 11px; color: var(--muted); }
     .metric .v { font-size: 16px; font-weight: 700; margin-top: 2px; }
+    .route-highlights { background: rgba(103, 212, 255, 0.08); border: 1px solid rgba(103, 212, 255, 0.3); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--cyan); margin-bottom: 10px; line-height: 1.5; }
+    .route-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-bottom: 12px; }
+    .route-tab { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; text-align: left; transition: border-color 0.15s; }
+    .route-tab:hover { border-color: var(--crimson); }
+    .route-tab.selected { border-color: var(--crimson); box-shadow: 0 0 0 1px rgba(255, 77, 109, 0.35); background: #2b1925; }
+    .route-tab.best { border-top: 3px solid var(--gold); }
+    .route-title { font-size: 13.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+    .route-summary { font-size: 12px; color: #e4d4dc; margin-top: 5px; line-height: 1.4; }
+    .route-detail { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .step-row { display: grid; grid-template-columns: 28px 1.3fr 1fr 1fr; gap: 8px; padding: 7px 0; border-bottom: 1px solid #261620; font-size: 12.5px; align-items: baseline; }
+    .step-row:last-child { border-bottom: none; }
+    .step-idx { font-weight: 700; color: var(--crimson); }
     .rec-card { background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--crimson); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
     .rec-card.pickup { border-left-color: var(--good); }
     .rec-card.door { border-left-color: var(--gold); }
@@ -36,17 +48,18 @@
     .reasons { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: #e4d4dc; line-height: 1.5; }
     .row { padding: 8px 0; border-bottom: 1px solid #2b1822; font-size: 12.5px; display: flex; justify-content: space-between; gap: 10px; }
     .row:last-child { border-bottom: none; }
-    .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(255, 77, 109, 0.2); color: var(--crimson); margin-left: 6px; }
+    .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(255, 77, 109, 0.2); color: var(--crimson); margin-left: 6px; white-space: nowrap; }
+    .badge.best { background: rgba(244, 201, 93, 0.22); color: var(--gold); }
     .badge.approx { background: rgba(244, 201, 93, 0.2); color: var(--gold); }
     .warn-box { background: rgba(244, 201, 93, 0.1); border: 1px solid rgba(244, 201, 93, 0.4); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--gold); margin-bottom: 8px; }
     .good { color: var(--good); } .warn { color: var(--gold); } .muted { color: var(--muted); }
-    @media (max-width: 900px) { main { grid-template-columns: 1fr; } .stats-grid { grid-template-columns: repeat(3, 1fr); } }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } .stats-grid { grid-template-columns: repeat(3, 1fr); } .step-row { grid-template-columns: 24px 1fr; } }
   </style>
 </head>
 <body>
   <header>
     <div>
-      <h1>绯红编年史 · 实时战术顾问</h1>
+      <h1>绯红编年史 · 实时战术与多路线顾问</h1>
       <div id="subtitle" style="font-size:12px;color:var(--muted);margin-top:2px;">等待连接本地存档监听...</div>
     </div>
     <div class="controls">
@@ -74,8 +87,18 @@
       <div id="nextLvlBar" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
     </section>
 
+    <section class="card full">
+      <h2>
+        <span>可行多步路线对比与最优结果 (Top-K Multi-Step Routes)</span>
+        <span id="routeMeta" class="muted" style="font-weight:400;text-transform:none;">-</span>
+      </h2>
+      <div id="routeHighlights"></div>
+      <div id="routeTabs" class="route-tabs"></div>
+      <div id="routeDetail" class="route-detail"></div>
+    </section>
+
     <section class="card">
-      <h2><span>Top-K 最佳行动建议与理由</span><span id="frontierMeta" class="muted" style="text-transform:none;"></span></h2>
+      <h2><span>Top-K 单步推荐行动与理由</span><span id="frontierMeta" class="muted" style="text-transform:none;"></span></h2>
       <div id="recs"></div>
     </section>
 
@@ -95,9 +118,76 @@
     const el = (id) => document.getElementById(id);
     let autoEnabled = true;
     let timerId = null;
+    let selectedRouteId = null;
+    let lastRoutes = [];
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function renderSelectedRoute() {
+      const box = el("routeDetail");
+      if (!lastRoutes.length) {
+        box.innerHTML = `<div class="muted" style="font-size:12.5px;">暂无可行多步路线</div>`;
+        return;
+      }
+      const rt = lastRoutes.find((r) => r.route_id === selectedRouteId) || lastRoutes[0];
+      selectedRouteId = rt.route_id;
+      document.querySelectorAll(".route-tab").forEach((node) => {
+        node.classList.toggle("selected", node.dataset.rid === selectedRouteId);
+      });
+      const fs = rt.final_state || {};
+      const whyHtml = (rt.why_choose || []).map((w) => `<span class="pill" style="margin-right:6px;">${esc(w)}</span>`).join("");
+      const stepsHtml = (rt.steps || []).map((st) => `
+        <div class="step-row">
+          <div class="step-idx">#${st.step_index}</div>
+          <div><b>${esc(st.title)}</b> <span class="muted">@ ${esc(st.room_name)} (${st.pos[0]},${st.pos[1]})</span></div>
+          <div class="warn">${esc(st.cost_summary)}</div>
+          <div class="good">${esc(st.gain_summary)} <span class="muted">(${st.hp_before}→${st.hp_after} HP)</span></div>
+        </div>
+      `).join("");
+      box.innerHTML = `
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+          <div style="font-size:13px;font-weight:700;">
+            ${esc(rt.strategy_label)} 终态：HP ${fs.hp}/${fs.max_hp} · MP ${fs.mp}/${fs.max_mp} · Lv.${fs.level} · 攻${fs.atk}/防${fs.defense}/盾${fs.mdef}
+          </div>
+          <div class="muted" style="font-size:11.5px;">独立回放验算: ${rt.replay_valid ? "PASS" : "FAIL"} · 精度: ${rt.exact ? "源码精确" : "含近似特技"}</div>
+        </div>
+        <div style="margin-bottom:8px;display:flex;flex-wrap:wrap;gap:4px;">${whyHtml}</div>
+        <div>${stepsHtml}</div>
+      `;
+    }
+
+    function renderRoutes(rp) {
+      if (!rp || !rp.routes || !rp.routes.length) {
+        lastRoutes = [];
+        el("routeMeta").textContent = "无可规划路线";
+        el("routeHighlights").innerHTML = "";
+        el("routeTabs").innerHTML = "";
+        renderSelectedRoute();
+        return;
+      }
+      lastRoutes = rp.routes;
+      if (!lastRoutes.some((r) => r.route_id === selectedRouteId)) {
+        selectedRouteId = rp.best_route_id || lastRoutes[0].route_id;
+      }
+      const st = rp.search_stats || {};
+      el("routeMeta").textContent = `发现 ${lastRoutes.length} 条可行路线 · 覆盖 ${st.rooms_in_scope || 0} 房 · 耗时 ${st.elapsed_ms || 0}ms`;
+      el("routeHighlights").innerHTML = (rp.comparison_highlights || []).length
+        ? `<div class="route-highlights">${rp.comparison_highlights.map((h) => `<div>✦ ${esc(h)}</div>`).join("")}</div>`
+        : "";
+      el("routeTabs").innerHTML = lastRoutes.map((r) => {
+        const bestBadge = r.is_best ? `<span class="badge best">★ 推荐最优</span>` : "";
+        const approxBadge = r.exact ? "" : `<span class="badge approx">近似</span>`;
+        return `<div class="route-tab ${r.is_best ? "best" : ""} ${r.route_id === selectedRouteId ? "selected" : ""}" data-rid="${esc(r.route_id)}">
+          <div class="route-title"><span>${esc(r.strategy_label)}</span><span>${bestBadge}${approxBadge}</span></div>
+          <div class="route-summary">${esc(r.summary)}</div>
+        </div>`;
+      }).join("");
+      document.querySelectorAll(".route-tab").forEach((node) => {
+        node.onclick = () => { selectedRouteId = node.dataset.rid; renderSelectedRoute(); };
+      });
+      renderSelectedRoute();
     }
 
     function render(payload) {
@@ -132,6 +222,8 @@
       el("warnings").innerHTML = (adv.warnings || [])
         .map((w) => `<div class="warn-box">⚠ ${esc(w)}</div>`)
         .join("");
+
+      renderRoutes(adv.route_plans || payload.route_plans);
 
       const fs = adv.frontier_summary || {};
       el("frontierMeta").textContent = `可达 ${fs.reachable_rooms || 0} 房 · 前沿怪 ${fs.frontier_monsters || 0}（可击杀 ${fs.survivable_monsters || 0}）`;
@@ -174,7 +266,7 @@
 
     async function refresh() {
       try {
-        const res = await fetch("/api/scarlet/live_advice?top_k=5");
+        const res = await fetch("/api/scarlet/live_advice?top_k=5&top_routes=4");
         render(await res.json());
       } catch (err) {
         el("statusPill").textContent = "断开";
