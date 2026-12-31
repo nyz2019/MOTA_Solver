@@ -55,7 +55,7 @@ def _build_micro_cradle_world(*, include_unknown_branch: bool = False) -> tuple[
     vertices = ["S", "G", "M", "X"]
     edges = [("S", "G"), ("G", "S"), ("S", "M"), ("M", "X")]
     if include_unknown_branch:
-        guard = {"name": "遗迹守卫", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["盾牌格挡"]}
+        guard = {"name": "测试未知怪", "hp": 300, "attack": 60, "defense": 20, "speed": 2, "traits": ["未知神秘特性"]}
         specs.append(EventSpec("guard", "r", "U", "battle", priority=10, once=True, effect=tuple(sorted(guard.items()))))
         ev_states.append(EventState("guard", True, False, "available", "U", values=(("enemy_hp", 300),)))
         vertices.append("U")
@@ -157,3 +157,56 @@ def test_optional_external_rust_parity_on_all_three_real_cradle_worlds():
         assert res.final_state.hp.current == expected_hp
     if ran == 0:
         pytest.skip("No external real Cradle worlds mounted")
+
+
+def test_rust_v4_differential_parity_all_c1_relic_enemies():
+    import json
+    from pathlib import Path
+    from scarlet.cradle_rules import simulate_cradle_battle
+    from scarlet.live_save import DEFAULT_SCARLET_DB_DIR
+    from scarlet.rust_bridge import HAS_SCARLET_RUST, simulate_cradle_battle_with_rust
+
+    if not HAS_SCARLET_RUST:
+        pytest.skip("scarlet._rust_core not built")
+    c1_path = DEFAULT_SCARLET_DB_DIR / "levels" / "challenge" / "C1_Relic.json"
+    if not c1_path.is_file():
+        pytest.skip("C1_Relic.json dataset not present")
+
+    c1 = json.loads(c1_path.read_text(encoding="utf-8"))
+    unique_enemies = {}
+    for room in c1["rooms"].values():
+        for m in room.get("monsters", ()):
+            unique_enemies[m["name"]] = m
+    assert len(unique_enemies) >= 40
+
+    for name, m in unique_enemies.items():
+        skills = m.get("skills") or {}
+        enemy = {
+            "name": name,
+            "hp": int(m["hp"]),
+            "attack": int(m["atk"]),
+            "defense": int(m["def"]),
+            "speed": int(m["spd"]),
+            "mp": int(m.get("mp", 0) or 0),
+            "traits": list(skills.keys()),
+        }
+        phys_res = float(m.get("phys_res", 0.0) or 0.0)
+        for hatk, hdef, hshd, hspd in ((10, 8, 5, 6), (25, 18, 25, 10), (50, 35, 60, 15)):
+            py_loss = simulate_cradle_battle(
+                hero_atk=hatk,
+                hero_def=hdef,
+                hero_shield=hshd,
+                hero_speed=hspd,
+                enemy=enemy,
+                enemy_phys_res=phys_res,
+            )
+            rs_loss = simulate_cradle_battle_with_rust(
+                hero_atk=hatk,
+                hero_def=hdef,
+                hero_shield=hshd,
+                hero_speed=hspd,
+                enemy=enemy,
+                enemy_phys_res=phys_res,
+            )
+            assert rs_loss == py_loss, f"Mismatch on {name} ({hatk}/{hdef}): rust={rs_loss} != py={py_loss}"
+

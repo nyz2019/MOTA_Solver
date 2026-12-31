@@ -15,9 +15,11 @@ from typing import Any, Optional
 
 from .cradle_rules import (
     UNVERIFIED_SKILL_TRAITS,
+    VERIFIED_CRADLE_TRAITS,
     VERIFIED_KUXIU_TRAIT,
     VERIFIED_SWIFT_WING_MONSTERS,
     CradleRuleSet,
+    _enemy_param,
 )
 from .domain import (
     EventState,
@@ -46,11 +48,8 @@ _EXT = _try_import_scarlet_rust()
 HAS_SCARLET_RUST: bool = _EXT is not None
 
 _KEY_SLOT_MAP = {"key_a": 0, "key_b": 1, "key_c": 2}
-# Traits currently implemented natively in rust/scarlet_rs (v3 core subset).
-# Worlds containing other v4 source-verified traits (e.g. 淬火之刃, 虚张声势,
-# 盾牌格挡, 焰火飞星, 荆棘环身, 撕咬, 以太秘剑) automatically fall back to
-# Python CradleRuleSet v4 instead of being misclassified as UNKNOWN.
-_RUST_SUPPORTED_TRAITS = frozenset({"迅翼追击", VERIFIED_KUXIU_TRAIT})
+# Full C1-Relic v4 trait set implemented natively in rust/scarlet_rs.
+_RUST_SUPPORTED_TRAITS = VERIFIED_CRADLE_TRAITS
 
 
 def is_rust_supported_for_cradle(world: WorldSpec) -> bool:
@@ -65,6 +64,39 @@ def is_rust_supported_for_cradle(world: WorldSpec) -> bool:
         if not traits.issubset(_RUST_SUPPORTED_TRAITS):
             return False
     return True
+
+
+def encode_cradle_v4_trait_ints(
+    eff: dict[str, Any],
+    *,
+    aura_max_hp_bonus: float = 0.0,
+    remnant_kills: int = 0,
+) -> list[int]:
+    """Encode a battle event dict into the 21-int `CradleV4Traits` vector for `scarlet._rust_core`."""
+    traits = set(eff.get("traits") or ())
+    return [
+        int(_enemy_param(eff, "mp", 0)),
+        int(round(float(_enemy_param(eff, "swagger_ratio", 0.30)) * 10_000)) if "虚张声势" in traits else 0,
+        int(_enemy_param(eff, "quench_bonus", 5)) if "淬火之刃" in traits else 0,
+        int(round(float(_enemy_param(eff, "swift_wing_ratio", 0.20)) * 10_000)) if "迅翼追击" in traits else 0,
+        int(round(float(_enemy_param(eff, "ether_blade_ratio", 0.50)) * 10_000)) if "以太秘剑" in traits else 0,
+        int(round(float(_enemy_param(eff, "shield_block_flat", 3.0)))) if "盾牌格挡" in traits else 0,
+        int(round(float(_enemy_param(eff, "shield_block_def_ratio", 0.25)) * 10_000)) if "盾牌格挡" in traits else 0,
+        int(round(float(_enemy_param(eff, "bite_ratio", 0.20)) * 10_000)) if "撕咬" in traits else 0,
+        1 if "爆裂化合物" in traits else 0,
+        int(round(float(_enemy_param(eff, "burst_mult", 1.0)) * 10_000)) if "爆裂化合物" in traits else 0,
+        int(_enemy_param(eff, "burst_stun", 2)) if "爆裂化合物" in traits else 0,
+        5 if "焰火飞星" in traits else 0,
+        int(_enemy_param(eff, "firestar_charge", 4)) if "焰火飞星" in traits else 0,
+        int(round(float(_enemy_param(eff, "firestar_mult", 6.0)) * 10_000)) if "焰火飞星" in traits else 0,
+        int(round(float(_enemy_param(eff, "thorns_ratio", 0.25)) * 10_000)) if "荆棘环身" in traits else 0,
+        int(round(float(_enemy_param(eff, "kuxiu_ratio", 0.25)) * 10_000)) if "枯朽腐骨" in traits else 0,
+        1 if "命落终影" in traits else 0,
+        1 if "长河虚像" in traits else 0,
+        int(round(float(_enemy_param(eff, "bone_harvest_ratio", 0.10)) * 10_000)) if "敲骨吸髓" in traits else 0,
+        int(round(aura_max_hp_bonus * 10_000)),
+        int(remnant_kills),
+    ]
 
 
 def _encode_cradle_problem(
@@ -94,7 +126,9 @@ def _encode_cradle_problem(
             py_events.append((idx, v_idx, int(spec.priority), bool(spec.once), 0, [key_slot], 0.0))
         elif spec.kind == "battle":
             traits = list(eff.get("traits") or ())
+            trait_set = set(traits)
             melee_traits = [t for t in traits if t != VERIFIED_KUXIU_TRAIT]
+            extra_v4: list[int] = []
             if not melee_traits:
                 profile_code = 0
                 extra_bps = 0
@@ -103,12 +137,16 @@ def _encode_cradle_problem(
             ):
                 profile_code = 1
                 extra_bps = int(round(float(eff.get("swift_wing_ratio", 0.20)) * 10_000))
+            elif trait_set.issubset(VERIFIED_CRADLE_TRAITS):
+                profile_code = 3
+                extra_bps = 0
+                extra_v4 = encode_cradle_v4_trait_ints(eff)
             else:
                 profile_code = 2  # Unverified -> UNKNOWN
                 extra_bps = 0
 
             has_kuxiu = 1 if VERIFIED_KUXIU_TRAIT in traits else 0
-            skill_q_unverified = 1 if (set(traits) & UNVERIFIED_SKILL_TRAITS) else 0
+            skill_q_unverified = 1 if (trait_set & UNVERIFIED_SKILL_TRAITS) else 0
             res_raw = eff.get("resistances")
             res_map = dict(res_raw) if isinstance(res_raw, (dict, tuple, list)) else {}
             phys_res = float(res_map.get("physical", 0.0) or 0.0)
@@ -122,7 +160,7 @@ def _encode_cradle_problem(
                 has_kuxiu,
                 skill_q_unverified,
                 1,  # mp_delta on combat kill
-            ]
+            ] + extra_v4
             py_events.append((idx, v_idx, int(spec.priority), bool(spec.once), 1, payload, phys_res))
         elif spec.kind == "pickup":
             hp_cur_delta = int(eff.get("hp_cur_delta", 0)) + int(eff.get("potion_heal", 0))
@@ -281,3 +319,55 @@ def solve_cradle_beam_with_rust(
     rust_world, v_names, _, py_state = _encode_cradle_problem(world, ruleset, s0)
     raw = rust_world.solve_beam(py_state, beam_width=beam_width, max_depth=max_depth)
     return _decode_rust_result(raw, world, ruleset, s0, v_names, "beam_heuristic")
+
+
+def simulate_cradle_battle_with_rust(
+    *,
+    hero_atk: int,
+    hero_def: int,
+    hero_shield: int,
+    hero_speed: int,
+    enemy: dict[str, Any],
+    enemy_hp: Optional[int] = None,
+    enemy_max_hp: Optional[int] = None,
+    enemy_phys_res: float = 0.0,
+    aura_max_hp_bonus: float = 0.0,
+    remnant_kills_on_map: int = 0,
+) -> Optional[int]:
+    """Evaluate a C1-Relic v4 battle via native Rust when available, else Python fallback."""
+    if _EXT is not None and hasattr(_EXT, "py_simulate_cradle_battle"):
+        base_max = int(enemy_max_hp if enemy_max_hp is not None else enemy["hp"])
+        cur_hp = int(enemy_hp if enemy_hp is not None else int(base_max * (1.0 + aura_max_hp_bonus)))
+        t_ints = encode_cradle_v4_trait_ints(
+            enemy,
+            aura_max_hp_bonus=aura_max_hp_bonus,
+            remnant_kills=remnant_kills_on_map,
+        )
+        return _EXT.py_simulate_cradle_battle(
+            int(hero_atk),
+            int(hero_def),
+            int(hero_shield),
+            int(hero_speed),
+            cur_hp,
+            base_max,
+            int(enemy["attack"]),
+            int(enemy["defense"]),
+            int(enemy.get("speed", 5)),
+            float(enemy_phys_res),
+            t_ints,
+        )
+    from .cradle_rules import simulate_cradle_battle
+
+    return simulate_cradle_battle(
+        hero_atk=hero_atk,
+        hero_def=hero_def,
+        hero_shield=hero_shield,
+        hero_speed=hero_speed,
+        enemy=enemy,
+        enemy_hp=enemy_hp,
+        enemy_max_hp=enemy_max_hp,
+        enemy_phys_res=enemy_phys_res,
+        aura_max_hp_bonus=aura_max_hp_bonus,
+        remnant_kills_on_map=remnant_kills_on_map,
+    )
+

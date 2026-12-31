@@ -15,9 +15,9 @@ use std::collections::BinaryHeap;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
-use crate::combat::{compute_blood_slash_q, evaluate_battle, CombatOutcome};
+use crate::combat::{compute_blood_slash_q, compute_blood_slash_q_v4, evaluate_battle, CombatOutcome};
 use crate::model::{
-    ActionCore, EventKindCore, ObjectiveCore, StateCore, WorldCore,
+    ActionCore, EnemyTraitProfile, EventKindCore, ObjectiveCore, StateCore, WorldCore,
 };
 
 #[derive(Clone, Debug)]
@@ -94,7 +94,17 @@ pub fn step_core(world: &WorldCore, state: &StateCore, action: ActionCore) -> St
                 return StepStatus::Unknown;
             }
             let cur_enemy_hp = state.enemy_hp(ev_id, bspec.hp);
-            let (dmg, heal) = compute_blood_slash_q(state.atk, state.hp, state.hp_max, bspec.has_kuxiu);
+            let (dmg, heal) = match bspec.melee_profile {
+                EnemyTraitProfile::CradleV4(ref traits) => compute_blood_slash_q_v4(
+                    state.atk,
+                    state.hp,
+                    state.hp_max,
+                    bspec.defense,
+                    bspec.phys_res,
+                    traits,
+                ),
+                _ => compute_blood_slash_q(state.atk, state.hp, state.hp_max, bspec.has_kuxiu),
+            };
             let new_enemy_hp = (cur_enemy_hp - dmg).max(0);
             let mut nxt = state.clone();
             nxt.hp = (nxt.hp + heal).min(nxt.hp_max);

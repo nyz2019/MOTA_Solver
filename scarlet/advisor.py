@@ -29,10 +29,11 @@ from scarlet.live_save import (
 from scarlet.universal_rules import (
     BattleAssessment,
     HeroEffectiveStats,
+    RoomCombatContext,
     apply_exp_gain,
     assess_monster_combat,
     compute_hero_effective_stats,
-    compute_room_aura_context,
+    compute_room_combat_context,
     forecast_next_level,
 )
 
@@ -180,6 +181,25 @@ def _room_bfs_frontier(
             p = _ev_pos(ev)
             if p is not None:
                 passable_by_pos.setdefault(p, []).append((cat, ev))
+                if cat == "teleports":
+                    blocked.discard(p)
+    for sp in starts:
+        blocked.discard(sp)
+
+    all_pts: list[tuple[int, int]] = (
+        list(blocked)
+        + list(monster_by_pos.keys())
+        + list(door_by_pos.keys())
+        + list(passable_by_pos.keys())
+        + list(starts)
+    )
+    if all_pts:
+        min_x = max(0, min(p[0] for p in all_pts))
+        max_x = min(width - 1, max(p[0] for p in all_pts))
+        min_y = max(0, min(p[1] for p in all_pts))
+        max_y = min(height - 1, max(p[1] for p in all_pts))
+    else:
+        min_x, max_x, min_y, max_y = 0, width - 1, 0, height - 1
 
     visited: set[tuple[int, int]] = set(starts)
     q: deque[tuple[int, int]] = deque(starts)
@@ -203,7 +223,7 @@ def _room_bfs_frontier(
                 frontier[cat].append(ev)
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             nx, ny = x + dx, y + dy
-            if not (0 <= nx < width and 0 <= ny < height):
+            if not (min_x <= nx <= max_x and min_y <= ny <= max_y):
                 continue
             np = (nx, ny)
             if np in blocked:
@@ -351,14 +371,14 @@ def _describe_loot_bundle(loot: dict[str, Any]) -> tuple[list[str], float]:
 def _evaluate_frontier_hp_saving(
     base_hero: HeroEffectiveStats,
     upgraded_hero: HeroEffectiveStats,
-    frontier_monsters: list[tuple[str, dict[str, Any], float, int]],
+    frontier_monsters: list[tuple[str, dict[str, Any], RoomCombatContext]],
     base_assessments: dict[tuple[str, str], BattleAssessment],
 ) -> tuple[int, int, list[dict[str, Any]]]:
     """Compare total melee battle HP loss across frontier monsters before vs. after a stat upgrade."""
     total_saved = 0
     affected = 0
     examples: list[dict[str, Any]] = []
-    for rid, m, aura, rem_kills in frontier_monsters:
+    for rid, m, rctx in frontier_monsters:
         key = (rid, str(m.get("event") or ""))
         base = base_assessments.get(key)
         if base is None:
@@ -367,8 +387,11 @@ def _evaluate_frontier_hp_saving(
             upgraded_hero,
             m,
             room_id=rid,
-            aura_max_hp_bonus=aura,
-            remnant_kills_on_map=rem_kills,
+            aura_max_hp_bonus=rctx.aura_max_hp_bonus,
+            aura_atk_bonus=rctx.aura_atk_bonus,
+            remnant_kills_on_map=rctx.remnant_kills_on_map,
+            alive_remnants_on_map=rctx.alive_remnants,
+            alive_ice_on_map=rctx.alive_ice_elements,
             evaluate_q_chip=False,
         )
         if base.loss is None and new_a.loss is not None and new_a.loss < upgraded_hero.hp:
@@ -451,30 +474,37 @@ def generate_tactical_advice(
     room_entries: dict[str, set[tuple[int, int]]] = mf["room_entries"]
 
     # Pre-assess all reachable frontier monsters
-    frontier_monsters: list[tuple[str, dict[str, Any], float, int]] = []
+    enemies_codex = database.get_codex("enemies").get("entries", {})
+    frontier_monsters: list[tuple[str, dict[str, Any], RoomCombatContext]] = []
     base_assessments: dict[tuple[str, str], BattleAssessment] = {}
     unverified_monsters: list[str] = []
+    hazard_monsters: list[str] = []
 
     for rid, front in room_frontiers.items():
         rroom = residual.rooms[rid]
-        aura, rem_kills = compute_room_aura_context(rroom, static_rooms.get(rid))
+        rctx = compute_room_combat_context(rroom, static_rooms.get(rid), enemies_codex)
         for m in front["monsters"]:
             ev_name = str(m.get("event") or "")
             key = (rid, ev_name)
             if key in base_assessments:
                 continue
-            frontier_monsters.append((rid, m, aura, rem_kills))
+            frontier_monsters.append((rid, m, rctx))
             assessment = assess_monster_combat(
                 hero,
                 m,
                 room_id=rid,
-                aura_max_hp_bonus=aura,
-                remnant_kills_on_map=rem_kills,
+                aura_max_hp_bonus=rctx.aura_max_hp_bonus,
+                aura_atk_bonus=rctx.aura_atk_bonus,
+                remnant_kills_on_map=rctx.remnant_kills_on_map,
+                alive_remnants_on_map=rctx.alive_remnants,
+                alive_ice_on_map=rctx.alive_ice_elements,
                 evaluate_q_chip=True,
             )
             base_assessments[key] = assessment
             if not assessment.exact:
                 unverified_monsters.append(f"{assessment.name}({','.join(assessment.unverified_skills)})")
+            if assessment.overworld_hazards:
+                hazard_monsters.append(f"{assessment.name}({','.join(assessment.overworld_hazards)})")
 
     candidates: list[TacticalRecommendation] = []
     door_what_if: list[dict[str, Any]] = []
@@ -582,7 +612,7 @@ def generate_tactical_advice(
             )
 
     # 2. Frontier monsters (melee + Q-chip)
-    for rid, m, aura, rem_kills in frontier_monsters:
+    for rid, m, _rctx in frontier_monsters:
         ev_name = str(m.get("event") or "")
         a = base_assessments[(rid, ev_name)]
         hops = room_hops[rid]
@@ -854,6 +884,9 @@ def generate_tactical_advice(
             f"低血线预警：当前 HP {hero.hp}/{hero.max_hp}（{hero.hp * 100 // hero.max_hp}%）。"
             + (f"剩余 {hero.blood_point} 血点，F 键单次回血 +{bp_heal} HP。" if hero.blood_point > 0 else "当前已无血点，请优先无损拾取补给。")
         )
+    if hazard_monsters:
+        unique_haz = sorted(set(hazard_monsters))[:5]
+        warnings.append(f"前沿含地图移动/支援机制怪物（注意走位触发）：{', '.join(unique_haz)}")
     if unverified_monsters:
         unique_unv = sorted(set(unverified_monsters))[:5]
         warnings.append(f"前沿存在未源码校验特性的怪物（战损为近似值）：{', '.join(unique_unv)}")

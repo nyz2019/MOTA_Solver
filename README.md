@@ -19,8 +19,9 @@ python -B -m mota.datasets list
 python -B -m mota.datasets build --offline
 python -B -m mota.datasets benchmark --offline
 
-# 启动《绯红编年史》上下文门控本地 Companion 服务（默认端口 8766）
-python -B -m scarlet.companion --toy-check
+# 启动《绯红编年史》零注入实时多路线顾问与桌面吸附侧边栏（需通过环境变量提供本地存档密钥）
+# Windows PowerShell 一键启动：.\scripts\launch_scarlet_overlay.ps1
+python -B -m scarlet.desktop_overlay --side right --port 8766
 python -B -m scarlet.companion --serve --port 8766
 ```
 
@@ -46,19 +47,26 @@ mota/
   batch_bench.py        S0 与 S1 商店专项批量基准入口
   simulator.py          原子动作模拟器与对照实现（exact.py）
 scarlet/                《绯红编年史》独立规则、求解与实时伴随辅助模块（与 mota/ 解耦）
+  live_save.py          纯 Python 只读 Godot 4 存档解析与残局对齐（零内存注入、密钥仅运行时注入）
+  universal_rules.py    全挑战 C1–C6 & 主/支线通用图鉴战斗/装备/光环与地图危险预警引擎
+  advisor.py            状态感知单步战术顾问、临界点雷达、门/Q 技能/换装 What-If 分析
+  route_advisor.py      实时残局 Top-K 多步可行路线规划器（4 策略对比 + 独立回放校验）
+  desktop_overlay.py    零依赖置顶桌面侧边栏（自动识别存档目录 + Windows 游戏窗口吸附）
   cradle_rules.py       《王女摇篮》(C1_Relic) v4 源码级验证规则（全 19 种特性 + Q 血嗜斩 + 血点）
   cradle_full_solver.py 《王女摇篮》全图求解器（43 房 / 214 经验怪 / 3 能力之种 / 三阶段 Boss）
   scarlet_rules.py      通用灾厄模式战斗、ATB 速度与血池规则
   rules.py / domain.py  可插拔 RuleSet 接口、三层属性（StatTriple）与固定配装领域模型
   context.py            四轴上下文门控（剧情/对话/菜单/转场/过期帧自动拦截）
-  companion.py          本地 HTTP/JSON 实时辅助 Sidecar 与 CLI
+  companion.py          本地 HTTP/JSON 实时辅助 Sidecar（/api/scarlet/live_advice, /api/scarlet/routes）
   userdata.py           明文 Godot ConfigFile 与存档快照索引读取
   fast_hud.py / vision.py 零 OCR 模板 HUD 解码、网格贴图扫描与 RoomGraphBuilder
-  rust_bridge.py        隔离的 rust/scarlet_rs PyO3 加速桥接
-  overlay.html          本地交互式辅助面板
+  rust_bridge.py        隔离的 rust/scarlet_rs PyO3 加速桥接（含全量 C1 v4 特性原生支持）
+  overlay.html          本地交互式辅助面板（含 Top-K 多步路线对比卡片）
+scripts/
+  launch_scarlet_overlay.ps1 Windows 一键启动脚本（无密钥落盘、安全输入口令）
 rust/
   mota_rs/              通用魔塔 PyO3/Rust 核心引擎（Phase R1–R3：自适应 bitset、束搜索、确定性 Rayon 并行）
-  scarlet_rs/           《绯红编年史》专用隔离 PyO3/Rust 加速引擎（168–342× 加速）
+  scarlet_rs/           《绯红编年史》专用隔离 PyO3/Rust 加速引擎（全量 C1 v4 特性原生 parity）
 datasets/
   README.md             玩家作品数据集来源清单与基准复现说明
   scarlet/              《绯红编年史》全量静态结构化数据库（44 战役 / 766 房间 / 8 类全量图鉴）

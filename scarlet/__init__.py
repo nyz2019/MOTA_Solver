@@ -71,12 +71,26 @@ from .route_advisor import (
     plan_live_routes,
     verify_route_replay,
 )
-from .desktop_overlay import WindowRect, compute_docked_geometry, format_overlay_summary
+from .desktop_overlay import (
+    WindowRect,
+    compute_docked_geometry,
+    discover_scarlet_userdata_dirs,
+    format_overlay_summary,
+)
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
 from .rust_bridge import (
     HAS_SCARLET_RUST,
+    encode_cradle_v4_trait_ints,
+    simulate_cradle_battle_with_rust,
     solve_cradle_beam_with_rust,
     solve_cradle_with_rust,
+)
+from .universal_rules import (
+    OVERWORLD_HAZARD_SKILLS,
+    VERIFIED_UNIVERSAL_SKILLS,
+    RoomCombatContext,
+    compute_room_combat_context,
+    simulate_universal_battle,
 )
 from .scarlet_rules import (
     ScarletCalamityRuleSet,
@@ -167,5 +181,13 @@ __all__ = [
     "verify_route_replay",
     "WindowRect",
     "compute_docked_geometry",
+    "discover_scarlet_userdata_dirs",
     "format_overlay_summary",
+    "encode_cradle_v4_trait_ints",
+    "simulate_cradle_battle_with_rust",
+    "OVERWORLD_HAZARD_SKILLS",
+    "VERIFIED_UNIVERSAL_SKILLS",
+    "RoomCombatContext",
+    "compute_room_combat_context",
+    "simulate_universal_battle",
 ]

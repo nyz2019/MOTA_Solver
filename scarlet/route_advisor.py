@@ -31,6 +31,8 @@ from scarlet.universal_rules import (
     assess_monster_combat,
     compute_hero_effective_stats,
     forecast_next_level,
+    is_ice_element_enemy,
+    is_remnant_enemy,
 )
 
 _DOOR_KEY_INDEX = {1: 0, 2: 1, 3: 2, 4: 3}  # yellow, blue, red, green
@@ -75,7 +77,9 @@ class IndexedEvent:
     raw: dict[str, Any]
     is_blocker: bool = False
     is_remnant: bool = False
+    is_ice: bool = False
     aura_bonus: float = 0.0
+    aura_atk_bonus: float = 0.0
     aura_key: str = ""
 
 
@@ -258,18 +262,20 @@ class ResidualRouteEnv:
 
         # 1. Discover horizon rooms within `max_room_hops` (traversing static teleports)
         room_hops: dict[str, int] = {self.start_room: 0}
+        self._incoming_tp_pos: dict[str, set[tuple[int, int]]] = {}
         q: deque[str] = deque([self.start_room])
         while q:
             rid = q.popleft()
             hops = room_hops[rid]
-            if hops >= max_room_hops:
-                continue
             rroom = residual.rooms.get(rid)
             if rroom is None:
                 continue
             for tp in rroom.teleports:
                 tmap = str(tp.get("target_map") or "")
-                if tmap and tmap in residual.rooms and tmap in static_rooms and tmap not in room_hops:
+                tpos = tp.get("target_pos")
+                if tmap and isinstance(tpos, (list, tuple)) and len(tpos) == 2:
+                    self._incoming_tp_pos.setdefault(tmap, set()).add((int(tpos[0]), int(tpos[1])))
+                if hops < max_room_hops and tmap and tmap in residual.rooms and tmap in static_rooms and tmap not in room_hops:
                     room_hops[tmap] = hops + 1
                     q.append(tmap)
 
@@ -351,19 +357,29 @@ class ResidualRouteEnv:
         for layer in ("wall_cells", "water_cells"):
             for cell in sroom.get(layer, ()):
                 blocked_static.add((int(cell[0]), int(cell[1])))
+        # Godot 4 archway/staircase teleports often sit on visual wall tiles;
+        # carve out teleport cells and player start cell so portals remain walkable.
+        for tp in rroom.teleports:
+            tp_pos = _ev_pos(tp)
+            if tp_pos is not None:
+                blocked_static.discard(tp_pos)
+        for in_pos in self._incoming_tp_pos.get(rid, ()):
+            blocked_static.discard(in_pos)
+        if rid == self.start_room:
+            blocked_static.discard(self.start_pos)
 
         blocker_at_pos: dict[tuple[int, int], int] = {}
         monster_eids: list[int] = []
 
         # Count already-killed remnants in this room from static vs live monsters
+        enemies_codex = self.db.get_codex("enemies").get("entries", {})
         alive_ev_names = {str(m.get("event") or "") for m in rroom.monsters}
         initial_remnant_kills = 0
         for sm in sroom.get("monsters", ()):
             if sm.get("easy_only"):
                 continue
-            name = str(sm.get("name") or "")
             ev_name = str(sm.get("event") or "")
-            if "遗骸" in name and ev_name and ev_name not in alive_ev_names:
+            if ev_name and ev_name not in alive_ev_names and is_remnant_enemy(sm, enemies_codex):
                 initial_remnant_kills += 1
 
         for m in rroom.monsters:
@@ -372,6 +388,7 @@ class ResidualRouteEnv:
                 continue
             skills = m.get("skills") or {}
             aura_bonus = _parse_aura_value(skills["不屈号令"]) if isinstance(skills, dict) and "不屈号令" in skills else 0.0
+            aura_atk = _parse_aura_value(skills["愤怒之火"]) if isinstance(skills, dict) and "愤怒之火" in skills else 0.0
             eid = len(self.events)
             name = str(m.get("name") or "")
             self.events.append(
@@ -383,8 +400,10 @@ class ResidualRouteEnv:
                     pos=pos,
                     raw=m,
                     is_blocker=True,
-                    is_remnant=("遗骸" in name),
+                    is_remnant=is_remnant_enemy(m, enemies_codex),
+                    is_ice=is_ice_element_enemy(m, enemies_codex),
                     aura_bonus=aura_bonus,
+                    aura_atk_bonus=aura_atk,
                     aura_key=str(name or m.get("enemy_id") or ""),
                 )
             )
@@ -599,20 +618,35 @@ class ResidualRouteEnv:
         self._frontier_cache[blocker_mask] = res
         return res
 
-    def room_aura_and_remnants(self, room_id: str, done_mask: int) -> tuple[float, int]:
+    def room_combat_context(self, room_id: str, done_mask: int) -> tuple[float, float, int, int, int]:
+        """Return `(aura_hp, aura_atk, remnant_kills, alive_remnants, alive_ice)` for `done_mask`."""
         croom = self.rooms.get(room_id)
         if croom is None:
-            return 0.0, 0
-        aura_by_key: dict[str, float] = {}
+            return 0.0, 0.0, 0, 0, 0
+        hp_aura: dict[str, float] = {}
+        atk_aura: dict[str, float] = {}
         remnant_kills = croom.initial_remnant_kills
+        alive_remnants = 0
+        alive_ice = 0
         for meid in croom.monster_eids:
             ev = self.events[meid]
             if done_mask & (1 << meid):
                 if ev.is_remnant:
                     remnant_kills += 1
-            elif ev.aura_bonus > 0.0:
-                aura_by_key[ev.aura_key] = max(aura_by_key.get(ev.aura_key, 0.0), ev.aura_bonus)
-        return sum(aura_by_key.values()), remnant_kills
+            else:
+                if ev.is_remnant:
+                    alive_remnants += 1
+                if ev.is_ice:
+                    alive_ice += 1
+                if ev.aura_bonus > 0.0:
+                    hp_aura[ev.aura_key] = max(hp_aura.get(ev.aura_key, 0.0), ev.aura_bonus)
+                if ev.aura_atk_bonus > 0.0:
+                    atk_aura[ev.aura_key] = max(atk_aura.get(ev.aura_key, 0.0), ev.aura_atk_bonus)
+        return sum(hp_aura.values()), sum(atk_aura.values()), remnant_kills, alive_remnants, alive_ice
+
+    def room_aura_and_remnants(self, room_id: str, done_mask: int) -> tuple[float, int]:
+        aura_hp, _, rem_kills, _, _ = self.room_combat_context(room_id, done_mask)
+        return aura_hp, rem_kills
 
     def _is_auto_free_event(self, ev: IndexedEvent, state: SimState) -> bool:
         if ev.kind == "consumable":
@@ -821,12 +855,17 @@ class ResidualRouteEnv:
 
             if item_id in _DOOR_KEY_INDEX:
                 kidx = _DOOR_KEY_INDEX[item_id]
-                if keys[kidx] < cost_val:
+                if keys[kidx] >= cost_val:
+                    if cost_item:
+                        keys[kidx] -= cost_val
+                        keys_spent += cost_val
+                    cost_desc = f"{_KEY_NAMES[kidx]}×{cost_val}" if cost_item else f"检验{_KEY_NAMES[kidx]}"
+                elif cost_item and item_id in (1, 2, 3) and hero.blood_point >= cost_val:
+                    hero = replace(hero, blood_point=hero.blood_point - cost_val)
+                    bp_spent += cost_val
+                    cost_desc = f"血点强开×{cost_val}（替{_KEY_NAMES[kidx]}）"
+                else:
                     return None
-                if cost_item:
-                    keys[kidx] -= cost_val
-                    keys_spent += cost_val
-                cost_desc = f"{_KEY_NAMES[kidx]}×{cost_val}" if cost_item else f"检验{_KEY_NAMES[kidx]}"
             elif item_id == 97 or "血" in str(d.get("check_item_name") or ""):
                 if hero.blood_point >= cost_val:
                     hero = replace(hero, blood_point=hero.blood_point - cost_val)
@@ -876,20 +915,23 @@ class ResidualRouteEnv:
             if eid not in front_mons or (state.blocker_mask & (1 << eid)):
                 return None
             ev = self.events[eid]
-            aura_bonus, remnant_kills = self.room_aura_and_remnants(ev.room_id, state.done_mask)
+            aura_hp, aura_atk, rem_kills, alive_rem, alive_ice = self.room_combat_context(ev.room_id, state.done_mask)
             assess = assess_monster_combat(
                 state.hero,
                 ev.raw,
                 room_id=ev.room_id,
-                aura_max_hp_bonus=aura_bonus,
-                remnant_kills_on_map=remnant_kills,
+                aura_max_hp_bonus=aura_hp,
+                aura_atk_bonus=aura_atk,
+                remnant_kills_on_map=rem_kills,
+                alive_remnants_on_map=alive_rem,
+                alive_ice_on_map=alive_ice,
                 evaluate_q_chip=(action.kind == "battle_q"),
             )
             if action.kind == "battle":
                 if assess.loss is None or assess.loss >= state.hero.hp:
                     return None
                 net_loss = assess.loss
-                mp_delta = 1
+                mp_delta = assess.post_battle_mp_gain
                 q_casts = 0
                 cost_desc = f"战损 {assess.loss} HP"
                 title = f"击杀 {assess.name}"
@@ -901,7 +943,7 @@ class ResidualRouteEnv:
                 if assess.q_net_hp_loss >= state.hero.hp:
                     return None
                 net_loss = assess.q_net_hp_loss
-                mp_delta = -assess.q_mp_cost + (0 if assess.q_kills_without_melee else 1)
+                mp_delta = -assess.q_mp_cost + (0 if assess.q_kills_without_melee else assess.post_battle_mp_gain)
                 q_casts = assess.q_casts
                 if assess.q_kills_without_melee:
                     cost_desc = f"Q×{q_casts} (-{assess.q_mp_cost}MP, 净回 {-net_loss} HP)"
@@ -910,10 +952,10 @@ class ResidualRouteEnv:
                     cost_desc = f"Q×{q_casts} (-{assess.q_mp_cost}MP) + 净损 {net_loss} HP"
                     title = f"Q×{q_casts} 削血击杀 {assess.name}"
 
-            new_hp = min(state.hero.max_hp, state.hero.hp - net_loss)
+            new_hp = min(state.hero.max_hp, state.hero.hp - net_loss) if net_loss < 0 else (state.hero.hp - net_loss)
             if new_hp <= 0:
                 return None
-            new_mp = max(0, min(state.hero.max_mp, state.hero.mp + mp_delta))
+            new_mp = max(0, min(state.hero.max_mp, state.hero.mp + mp_delta)) if mp_delta > 0 else max(0, state.hero.mp + mp_delta)
             hero_post = replace(
                 state.hero,
                 hp=new_hp,
@@ -949,6 +991,8 @@ class ResidualRouteEnv:
                 if q_casts > 0
                 else (f"触发升级 Lv.{hero_after.level}" if lvls > 0 else "推进通道并积累经验/回魔")
             )
+            if assess.overworld_hazards:
+                reason += f"（⚠地图机制：{'/'.join(assess.overworld_hazards)}）"
             step = RouteStep(
                 step_index=0,
                 action_type=action.kind,
@@ -1093,13 +1137,16 @@ def _generate_candidate_actions(
     # 2. Frontier monsters (melee + high-value Q chip/kill)
     for meid in front_mons:
         ev = env.events[meid]
-        aura_bonus, remnant_kills = env.room_aura_and_remnants(ev.room_id, state.done_mask)
+        aura_hp, aura_atk, rem_kills, alive_rem, alive_ice = env.room_combat_context(ev.room_id, state.done_mask)
         assess = assess_monster_combat(
             state.hero,
             ev.raw,
             room_id=ev.room_id,
-            aura_max_hp_bonus=aura_bonus,
-            remnant_kills_on_map=remnant_kills,
+            aura_max_hp_bonus=aura_hp,
+            aura_atk_bonus=aura_atk,
+            remnant_kills_on_map=rem_kills,
+            alive_remnants_on_map=alive_rem,
+            alive_ice_on_map=alive_ice,
             evaluate_q_chip=True,
         )
         if assess.loss is not None and assess.loss < state.hero.hp:
@@ -1116,14 +1163,17 @@ def _generate_candidate_actions(
             prio_q = assess.exp * 3.0 + assess.q_hp_saved * 1.2 - assess.q_net_hp_loss * 0.7 - assess.q_mp_cost * 12.0
             actions.append((prio_q, SimAction(kind="battle_q", target_eid=meid, q_casts=assess.q_casts)))
 
-    # 3. Frontier doors
+    # 3. Frontier doors (keys or blood-point fallback on yellow/blue/red doors)
     if allow_doors:
         for deid in front_doors:
             d = env.events[deid].raw
             item_id = int(d.get("check_item_id", 0) or 0)
             cost_val = max(1, int(d.get("check_item_value", 1) or 1))
+            cost_item = bool(d.get("cost_item", True))
             if item_id in _DOOR_KEY_INDEX and state.keys[_DOOR_KEY_INDEX[item_id]] >= cost_val:
                 actions.append((120.0 - cost_val * 25.0, SimAction(kind="open_door", target_eid=deid)))
+            elif cost_item and item_id in (1, 2, 3) and state.hero.blood_point >= cost_val:
+                actions.append((55.0 - cost_val * 35.0, SimAction(kind="open_door", target_eid=deid)))
             elif (item_id == 97 or "血" in str(d.get("check_item_name") or "")) and state.hero.blood_point >= cost_val:
                 actions.append((60.0 - cost_val * 40.0, SimAction(kind="open_door", target_eid=deid)))
 

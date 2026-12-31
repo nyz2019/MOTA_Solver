@@ -11,11 +11,11 @@ mod py_bindings {
 
     use crate::combat::{
         compute_atb_enemy_attacks, compute_blood_slash_q, compute_swift_wing_battle_loss,
-        compute_vanilla_battle_loss,
+        compute_vanilla_battle_loss, simulate_cradle_v4_battle,
     };
     use crate::model::{
-        ActionCore, BattleSpec, EnemyTraitProfile, EventKindCore, EventSpecCore, ObjectiveCore,
-        PickupSpec, StateCore, WorldCore,
+        ActionCore, BattleSpec, CradleV4Traits, EnemyTraitProfile, EventKindCore, EventSpecCore,
+        ObjectiveCore, PickupSpec, StateCore, WorldCore,
     };
     use crate::search::{solve_beam_core, solve_exact_core, SearchResultCore};
 
@@ -80,6 +80,64 @@ mod py_bindings {
     #[pyfunction]
     fn py_compute_blood_slash_q(atk: i32, hp_cur: i32, hp_max: i32, kuxiu: bool) -> (i32, i32) {
         compute_blood_slash_q(atk, hp_cur, hp_max, kuxiu)
+    }
+
+    fn decode_v4_traits(p: &[i32]) -> CradleV4Traits {
+        let g = |i: usize| p.get(i).copied().unwrap_or(0);
+        CradleV4Traits {
+            enemy_mp: g(0),
+            swagger_bps: g(1),
+            quench_bonus: g(2),
+            swift_wing_bps: g(3),
+            ether_blade_bps: g(4),
+            shield_block_flat: g(5),
+            shield_block_def_bps: g(6),
+            bite_bps: g(7),
+            burst_uses: g(8),
+            burst_mult_bps: g(9),
+            burst_stun: g(10),
+            firestar_uses: g(11),
+            firestar_charge: g(12),
+            firestar_mult_bps: g(13),
+            thorns_bps: g(14),
+            kuxiu_bps: g(15),
+            immune_map_damage: g(16) != 0,
+            unbeatable_melee: g(17) != 0,
+            bone_harvest_bps: g(18),
+            aura_max_hp_bps: g(19),
+            remnant_kills: g(20),
+        }
+    }
+
+    #[pyfunction]
+    #[pyo3(signature = (hero_atk, hero_def, hero_shield, hero_speed, enemy_cur_hp, enemy_max_hp, enemy_atk, enemy_def, enemy_speed, enemy_phys_res, trait_ints))]
+    fn py_simulate_cradle_battle(
+        hero_atk: i32,
+        hero_def: i32,
+        hero_shield: i32,
+        hero_speed: i32,
+        enemy_cur_hp: i32,
+        enemy_max_hp: i32,
+        enemy_atk: i32,
+        enemy_def: i32,
+        enemy_speed: i32,
+        enemy_phys_res: f64,
+        trait_ints: Vec<i32>,
+    ) -> Option<i32> {
+        let t = decode_v4_traits(&trait_ints);
+        simulate_cradle_v4_battle(
+            hero_atk,
+            hero_def,
+            hero_shield,
+            hero_speed,
+            enemy_cur_hp,
+            enemy_max_hp,
+            enemy_atk,
+            enemy_def,
+            enemy_speed,
+            enemy_phys_res,
+            &t,
+        )
     }
 
     /// Tuple encoding for a single event from Python:
@@ -220,6 +278,14 @@ mod py_bindings {
                             1 => EnemyTraitProfile::SwiftWing {
                                 extra_ratio_bps: payload[5],
                             },
+                            3 => {
+                                if payload.len() < 30 {
+                                    return Err(PyValueError::new_err(
+                                        "CradleV4 battle payload requires 30 ints",
+                                    ));
+                                }
+                                EnemyTraitProfile::CradleV4(decode_v4_traits(&payload[9..30]))
+                            }
                             _ => EnemyTraitProfile::Unverified,
                         };
                         EventKindCore::Battle(BattleSpec {
@@ -325,6 +391,7 @@ mod py_bindings {
         m.add_function(wrap_pyfunction!(py_compute_vanilla_battle_loss, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_swift_wing_battle_loss, m)?)?;
         m.add_function(wrap_pyfunction!(py_compute_blood_slash_q, m)?)?;
+        m.add_function(wrap_pyfunction!(py_simulate_cradle_battle, m)?)?;
         Ok(())
     }
 }
@@ -470,5 +537,60 @@ mod tests {
         assert_eq!(beam.status, "HEURISTIC");
         assert!(beam.replay_valid);
         assert_eq!(beam.hp_loss, 0);
+    }
+
+    #[test]
+    fn test_cradle_v4_traits_parity() {
+        use crate::combat::{compute_blood_slash_q_v4, simulate_cradle_v4_battle};
+        use crate::model::CradleV4Traits;
+
+        // 1. 虚张声势 (+30% ATK at full HP only)
+        let swagger = CradleV4Traits {
+            swagger_bps: 3000,
+            ..Default::default()
+        };
+        let full_loss = simulate_cradle_v4_battle(12, 8, 5, 6, 100, 100, 20, 6, 5, 0.0, &swagger).unwrap();
+        let chip_loss = simulate_cradle_v4_battle(12, 8, 5, 6, 99, 100, 20, 6, 5, 0.0, &swagger).unwrap();
+        assert!(full_loss > chip_loss);
+
+        // 2. 盾牌格挡 reduces both melee and Q Blood Slash
+        let sb = CradleV4Traits {
+            shield_block_flat: 3,
+            shield_block_def_bps: 2500,
+            ..Default::default()
+        };
+        let (q_dmg, _) = compute_blood_slash_q_v4(10, 1100, 1100, 8, 0.0, &sb);
+        let (q_plain, _) = compute_blood_slash_q_v4(10, 1100, 1100, 8, 0.0, &CradleV4Traits::default());
+        assert_eq!(q_plain - q_dmg, 5); // 3 + 0.25*8 = 5
+
+        // 3. 爆裂化合物 + 焰火飞星 active ATB loop & 荆棘环身 reflect
+        let mage = CradleV4Traits {
+            enemy_mp: 10,
+            burst_uses: 1,
+            burst_mult_bps: 10_000,
+            burst_stun: 2,
+            firestar_uses: 5,
+            firestar_charge: 4,
+            firestar_mult_bps: 60_000,
+            ..Default::default()
+        };
+        let mage_loss = simulate_cradle_v4_battle(15, 10, 10, 5, 120, 120, 20, 5, 5, 0.0, &mage).unwrap();
+        assert!(mage_loss > 0);
+
+        let thorns = CradleV4Traits {
+            thorns_bps: 2500,
+            ..Default::default()
+        };
+        let t_loss = simulate_cradle_v4_battle(20, 20, 0, 10, 100, 100, 10, 5, 5, 0.0, &thorns).unwrap();
+        assert_eq!(t_loss, 25); // 25% of 100 dealt
+
+        // 4. 命落终影 & 长河虚像
+        let boss = CradleV4Traits {
+            immune_map_damage: true,
+            unbeatable_melee: true,
+            ..Default::default()
+        };
+        assert_eq!(compute_blood_slash_q_v4(15, 1100, 1100, 0, 0.0, &boss).0, 0);
+        assert_eq!(simulate_cradle_v4_battle(99, 99, 99, 99, 100, 100, 10, 0, 5, 0.0, &boss), None);
     }
 }
