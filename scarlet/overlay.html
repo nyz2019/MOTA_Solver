@@ -3,132 +3,1064 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>绯红编年史 · 实时战术顾问 &amp; 多路线求解器 (Scarlet Tactical Advisor)</title>
+  <title>绯红编年史 · 实时战术顾问</title>
   <style>
     :root {
-      --bg: #110c10; --panel: #1b1319; --panel-2: #241821; --border: #3c2332;
-      --text: #f5eaf0; --muted: #a88b9b; --crimson: #ff4d6d;
-      --gold: #f4c95d; --good: #52d681; --cyan: #67d4ff;
+      --bg: #2e3440;
+      --bg-glow: transparent;
+      --panel: #3b4252;
+      --panel-2: #434c5e;
+      --panel-3: #4c566a;
+      --border: #4c566a;
+      --border-strong: #88c0d0;
+      --text: #eceff4;
+      --muted: #a7b1c2;
+      --crimson: #88c0d0;
+      --crimson-soft: rgba(136, 192, 208, 0.14);
+      --gold: #ebcb8b;
+      --gold-soft: rgba(235, 203, 139, 0.14);
+      --good: #a3be8c;
+      --good-soft: rgba(163, 190, 140, 0.14);
+      --cyan: #88c0d0;
+      --cyan-soft: rgba(136, 192, 208, 0.12);
+      --violet: #b48ead;
+      --violet-soft: rgba(180, 142, 173, 0.14);
+      --radius: 8px;
+      --radius-sm: 6px;
+      --shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
     }
+
     * { box-sizing: border-box; }
-    body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); }
-    header { padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-    header h1 { margin: 0; font-size: 16px; color: var(--crimson); letter-spacing: 0.02em; }
-    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-    button { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; cursor: pointer; font-size: 12px; }
-    button:hover { border-color: var(--crimson); }
-    button.active { border-color: var(--good); color: var(--good); }
-    .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #2c1a24; color: var(--muted); border: 1px solid var(--border); }
-    main { max-width: 1240px; margin: 0 auto; padding: 14px 18px 28px; display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 14px; }
-    .full { grid-column: 1 / -1; }
-    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 14px; }
-    .card h2 { margin: 0 0 10px; font-size: 12px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
-    .stats-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
-    .metric { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
-    .metric .k { font-size: 11px; color: var(--muted); }
-    .metric .v { font-size: 16px; font-weight: 700; margin-top: 2px; }
-    .route-highlights { background: rgba(103, 212, 255, 0.08); border: 1px solid rgba(103, 212, 255, 0.3); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--cyan); margin-bottom: 10px; line-height: 1.5; }
-    .route-tabs { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-bottom: 12px; }
-    .route-tab { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; text-align: left; transition: border-color 0.15s; }
-    .route-tab:hover { border-color: var(--crimson); }
-    .route-tab.selected { border-color: var(--crimson); box-shadow: 0 0 0 1px rgba(255, 77, 109, 0.35); background: #2b1925; }
-    .route-tab.best { border-top: 3px solid var(--gold); }
-    .route-title { font-size: 13.5px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
-    .route-summary { font-size: 12px; color: #e4d4dc; margin-top: 5px; line-height: 1.4; }
-    .route-detail { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
-    .step-row { display: grid; grid-template-columns: 28px 1.3fr 1fr 1fr; gap: 8px; padding: 7px 0; border-bottom: 1px solid #261620; font-size: 12.5px; align-items: baseline; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: "Microsoft YaHei UI", "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+      overflow-x: hidden;
+    }
+
+    /* Scrollbar */
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.14); border-radius: 99px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(255,77,109,0.45); }
+
+    /* Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      background: rgba(21, 16, 27, 0.88);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+    .brand-mark {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      background: #1f242c;
+      border: 1px solid #2b313a;
+      color: #e6edf3;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+      font-weight: 700;
+      flex: none;
+    }
+    .brand-text { min-width: 0; }
+    .brand-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .brand-sub {
+      font-size: 11px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 36vw;
+    }
+    .sync-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--muted);
+      display: inline-block;
+      flex: none;
+      transition: background 0.2s, box-shadow 0.2s;
+    }
+    .sync-dot.ok { background: var(--good); box-shadow: 0 0 8px rgba(76, 217, 139, 0.75); }
+    .sync-dot.warn { background: var(--gold); box-shadow: 0 0 8px rgba(245, 200, 76, 0.75); }
+    .sync-dot.err { background: var(--crimson); box-shadow: 0 0 8px rgba(255, 77, 109, 0.8); }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--panel-2);
+      color: var(--text);
+      border-radius: 7px;
+      padding: 5px 9px;
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: border-color 0.15s, background 0.15s, transform 0.08s;
+      white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--border-strong); background: var(--panel-3); }
+    .btn:active { transform: translateY(1px); }
+    .btn.active { border-color: rgba(76, 217, 139, 0.5); color: var(--good); background: rgba(76, 217, 139, 0.08); }
+    .btn.primary {
+      background: #3b82f6;
+      border-color: #3b82f6;
+      color: #fff;
+      padding: 8px 14px;
+      font-size: 12.5px;
+    }
+    .btn.primary:hover { background: #2563eb; border-color: #2563eb; }
+    .btn.danger { border-color: rgba(255, 77, 109, 0.4); color: var(--crimson); background: rgba(255, 77, 109, 0.08); }
+    .btn.icon-only { padding: 5px 8px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 600;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .pill.good { color: var(--good); border-color: rgba(76, 217, 139, 0.35); background: var(--good-soft); }
+    .pill.warn { color: var(--gold); border-color: rgba(245, 200, 76, 0.38); background: var(--gold-soft); }
+    .pill.crimson { color: var(--crimson); border-color: rgba(255, 77, 109, 0.38); background: var(--crimson-soft); }
+    .pill.cyan { color: var(--cyan); border-color: rgba(92, 214, 255, 0.35); background: var(--cyan-soft); }
+    .pill.violet { color: var(--violet); border-color: rgba(167, 139, 250, 0.35); background: var(--violet-soft); }
+
+    /* Shell */
+    .shell {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 12px 12px 26px;
+    }
+    .hidden { display: none !important; }
+
+    /* Unlock / First-run Gate Card */
+    .unlock-wrap {
+      max-width: 480px;
+      margin: 28px auto;
+      background: linear-gradient(180deg, rgba(29, 22, 37, 0.96), rgba(21, 16, 27, 0.98));
+      border: 1px solid rgba(255, 77, 109, 0.28);
+      border-radius: 16px;
+      padding: 22px;
+      box-shadow: var(--shadow);
+    }
+    .unlock-title {
+      font-size: 17px;
+      font-weight: 800;
+      margin: 0 0 6px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .unlock-desc {
+      margin: 0 0 14px;
+      font-size: 12.5px;
+      color: var(--muted);
+      line-height: 1.55;
+    }
+    .field { margin-bottom: 12px; }
+    .field label {
+      display: block;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: #d8cce2;
+      margin-bottom: 5px;
+    }
+    .input-row {
+      display: flex;
+      gap: 6px;
+    }
+    input[type="text"], input[type="password"], select {
+      width: 100%;
+      background: #0e0a13;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color 0.15s;
+    }
+    input:focus, select:focus { border-color: var(--crimson); }
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: #ddd2e6;
+      margin: 8px 0 14px;
+      cursor: pointer;
+    }
+    .check-row input { width: auto; accent-color: var(--crimson); }
+    .form-msg {
+      margin-top: 10px;
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      line-height: 1.45;
+    }
+    .form-msg.err { background: var(--crimson-soft); border: 1px solid rgba(255,77,109,0.4); color: #ff9cb0; }
+    .form-msg.ok { background: var(--good-soft); border: 1px solid rgba(76,217,139,0.4); color: #9af0bf; }
+    .cfg-path {
+      margin-top: 12px;
+      font-size: 11px;
+      color: var(--muted);
+      word-break: break-all;
+      background: rgba(0,0,0,0.22);
+      padding: 7px 9px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+    }
+
+    /* Hero Ribbon */
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 12px 13px;
+      box-shadow: 0 6px 18px rgba(0,0,0,0.22);
+    }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 9px;
+    }
+    .card-title {
+      font-size: 11.5px;
+      font-weight: 700;
+      letter-spacing: 0.05em;
+      color: var(--muted);
+      text-transform: uppercase;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .hero-ribbon { margin-bottom: 11px; }
+    .hero-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 8px;
+    }
+    .hero-loc {
+      font-size: 13.5px;
+      font-weight: 700;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+    }
+    .bars-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 9px;
+      margin-bottom: 9px;
+    }
+    .bar-box {
+      background: #0f0b14;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 7px 9px;
+    }
+    .bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      margin-bottom: 5px;
+    }
+    .bar-track {
+      height: 7px;
+      background: rgba(255,255,255,0.08);
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 99px;
+      transition: width 0.25s ease;
+    }
+    .bar-fill.hp { background: #bf616a; }
+    .bar-fill.mp { background: #88c0d0; }
+    .bar-fill.exp { background: #ebcb8b; }
+
+    .stat-strip {
+      display: grid;
+      grid-template-columns: repeat(6, 1fr);
+      gap: 7px;
+    }
+    .stat-cell {
+      background: #0f0b14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 8px;
+      text-align: center;
+    }
+    .stat-cell .k { font-size: 10px; color: var(--muted); }
+    .stat-cell .v { font-size: 14px; font-weight: 800; margin-top: 2px; }
+    .keys-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 8px;
+    }
+    .key-pills { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
+    .key-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      background: rgba(255,255,255,0.04);
+      border: 1px solid var(--border);
+    }
+    .kdot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
+    .delta-strip { display: flex; gap: 5px; flex-wrap: wrap; margin-top: 7px; }
+    .exp-line {
+      margin-top: 8px;
+      display: grid;
+      grid-template-columns: 1fr auto;
+      gap: 8px;
+      align-items: center;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    /* Warnings */
+    .warn-box {
+      background: var(--gold-soft);
+      border: 1px solid rgba(245, 200, 76, 0.36);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 11.5px;
+      color: #fae094;
+      margin-bottom: 7px;
+      line-height: 1.45;
+    }
+
+    /* Mobile / Docked Navigation Tabs */
+    .view-tabs {
+      display: none;
+      position: sticky;
+      top: 52px;
+      z-index: 25;
+      background: rgba(12, 9, 16, 0.92);
+      backdrop-filter: blur(10px);
+      padding: 6px 0 8px;
+      gap: 6px;
+      margin-bottom: 4px;
+    }
+    .view-tab {
+      flex: 1;
+      text-align: center;
+      padding: 7px 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      border-radius: 8px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .view-tab.active {
+      color: var(--text);
+      border-color: var(--border-strong);
+      background: var(--crimson-soft);
+    }
+
+    /* Bento Grid */
+    .bento {
+      display: grid;
+      grid-template-columns: 1.2fr 0.8fr;
+      gap: 11px;
+      align-items: start;
+    }
+    .span-2 { grid-column: 1 / -1; }
+    .col-stack { display: flex; flex-direction: column; gap: 11px; }
+
+    /* Routes */
+    .highlights {
+      background: var(--cyan-soft);
+      border: 1px solid rgba(92, 214, 255, 0.28);
+      border-radius: 8px;
+      padding: 7px 10px;
+      font-size: 12px;
+      color: #b7edff;
+      margin-bottom: 9px;
+      line-height: 1.45;
+    }
+    .route-tabs {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(185px, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .route-tab {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 9px 10px;
+      cursor: pointer;
+      text-align: left;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .route-tab:hover { border-color: var(--border-strong); }
+    .route-tab.best { border-top: 2.5px solid var(--gold); }
+    .route-tab.selected {
+      border-color: var(--crimson);
+      background: #27192d;
+      box-shadow: 0 0 0 1px rgba(255, 77, 109, 0.28);
+    }
+    .route-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .route-summary {
+      font-size: 11.5px;
+      color: #dfd4e8;
+      margin-top: 4px;
+      line-height: 1.4;
+    }
+    .route-detail {
+      background: #0f0b14;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 10px 11px;
+    }
+    .step-row {
+      display: grid;
+      grid-template-columns: 28px 1.25fr 0.9fr 1fr;
+      gap: 8px;
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      font-size: 12px;
+      align-items: baseline;
+    }
     .step-row:last-child { border-bottom: none; }
-    .step-idx { font-weight: 700; color: var(--crimson); }
-    .rec-card { background: var(--panel-2); border: 1px solid var(--border); border-left: 3px solid var(--crimson); border-radius: 8px; padding: 10px 12px; margin-bottom: 10px; }
+    .step-num {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: var(--crimson-soft);
+      color: var(--crimson);
+      font-weight: 800;
+      font-size: 11px;
+      display: grid;
+      place-items: center;
+    }
+
+    /* Single-step Recommendations */
+    .rec-card {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--crimson);
+      border-radius: 9px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
+    }
+    .rec-card:last-child { margin-bottom: 0; }
     .rec-card.pickup { border-left-color: var(--good); }
     .rec-card.door { border-left-color: var(--gold); }
-    .rec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-    .rec-title { font-size: 14px; font-weight: 700; }
-    .rec-loc { font-size: 12px; color: var(--cyan); }
-    .reasons { margin: 6px 0 0; padding-left: 18px; font-size: 12.5px; color: #e4d4dc; line-height: 1.5; }
-    .row { padding: 8px 0; border-bottom: 1px solid #2b1822; font-size: 12.5px; display: flex; justify-content: space-between; gap: 10px; }
-    .row:last-child { border-bottom: none; }
-    .badge { font-size: 10px; padding: 1px 6px; border-radius: 4px; background: rgba(255, 77, 109, 0.2); color: var(--crimson); margin-left: 6px; white-space: nowrap; }
-    .badge.best { background: rgba(244, 201, 93, 0.22); color: var(--gold); }
-    .badge.approx { background: rgba(244, 201, 93, 0.2); color: var(--gold); }
-    .warn-box { background: rgba(244, 201, 93, 0.1); border: 1px solid rgba(244, 201, 93, 0.4); border-radius: 8px; padding: 8px 12px; font-size: 12.5px; color: var(--gold); margin-bottom: 8px; }
-    .good { color: var(--good); } .warn { color: var(--gold); } .muted { color: var(--muted); }
-    @media (max-width: 900px) { main { grid-template-columns: 1fr; } .stats-grid { grid-template-columns: repeat(3, 1fr); } .step-row { grid-template-columns: 24px 1fr; } }
+    .rec-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rec-title { font-size: 13px; font-weight: 700; }
+    .rec-loc { font-size: 11px; color: var(--cyan); }
+    .reasons {
+      margin: 5px 0 0;
+      padding-left: 16px;
+      font-size: 11.5px;
+      color: #dcd0e6;
+      line-height: 1.48;
+    }
+
+    /* Minimap */
+    .minimap-wrap {
+      background: #0c0910;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+    .minimap-svg {
+      width: 100%;
+      height: auto;
+      display: block;
+      border-radius: 6px;
+      background: #120d18;
+    }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 9px;
+      font-size: 10.5px;
+      color: var(--muted);
+    }
+    .legend span { display: inline-flex; align-items: center; gap: 4px; }
+    .ldot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+
+    /* Insights rows */
+    .insight-row {
+      padding: 7px 0;
+      border-bottom: 1px solid rgba(255,255,255,0.06);
+      font-size: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+    .insight-row:last-child { border-bottom: none; }
+    .radar-bar {
+      height: 4px;
+      border-radius: 99px;
+      background: rgba(255,255,255,0.08);
+      margin-top: 4px;
+      overflow: hidden;
+    }
+    .radar-bar > div { height: 100%; background: linear-gradient(90deg, #4cd98b, #5cd6ff); border-radius: 99px; }
+
+    .good { color: var(--good); }
+    .warn { color: var(--gold); }
+    .crimson { color: var(--crimson); }
+    .muted { color: var(--muted); }
+    .empty { font-size: 12px; color: var(--muted); padding: 6px 0; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      z-index: 60;
+      background: rgba(6, 4, 10, 0.72);
+      backdrop-filter: blur(6px);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .modal {
+      width: 100%;
+      max-width: 460px;
+      background: linear-gradient(180deg, #1d1625, #140f1a);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 15px;
+      padding: 18px;
+      box-shadow: var(--shadow);
+    }
+    .modal-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 12px;
+    }
+    .modal-title { font-size: 15px; font-weight: 800; }
+    .modal-actions {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-top: 12px;
+    }
+
+    @media (max-width: 760px) {
+      .brand-sub { max-width: 48vw; }
+      .stat-strip { grid-template-columns: repeat(3, 1fr); }
+      .bars-row { grid-template-columns: 1fr; }
+      .view-tabs { display: flex; }
+      .bento { grid-template-columns: 1fr; }
+      .span-2 { grid-column: auto; }
+      .step-row { grid-template-columns: 26px 1fr; gap: 6px; }
+      .step-extra { grid-column: 2; }
+      body[data-tab="routes"] [data-panel]:not([data-panel="routes"]),
+      body[data-tab="recs"] [data-panel]:not([data-panel="recs"]),
+      body[data-tab="map"] [data-panel]:not([data-panel="map"]),
+      body[data-tab="insights"] [data-panel]:not([data-panel="insights"]) {
+        display: none;
+      }
+    }
   </style>
 </head>
-<body>
-  <header>
-    <div>
-      <h1>绯红编年史 · 实时战术与多路线顾问</h1>
-      <div id="subtitle" style="font-size:12px;color:var(--muted);margin-top:2px;">等待连接本地存档监听...</div>
+<body data-tab="routes">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark">绯</div>
+      <div class="brand-text">
+        <div class="brand-title">
+          <span class="sync-dot" id="syncDot"></span>
+          <span>绯红编年史 · 实时战术顾问</span>
+        </div>
+        <div class="brand-sub" id="subtitle">正在连接本地存档监听...</div>
+      </div>
     </div>
     <div class="controls">
-      <button id="toggleAuto" class="active">● 自动同步 (1.2s)</button>
-      <button id="refreshBtn">↻ 立即刷新</button>
-      <span id="statusPill" class="pill">初始化中</span>
+      <span class="pill" id="statusPill">初始化</span>
+      <button class="btn hidden" id="pinBtn" title="切换窗口置顶">置顶</button>
+      <button class="btn hidden" id="dockBtn" title="切换停靠位置：右 / 左 / 自由">停靠:右</button>
+      <button class="btn active" id="toggleAuto" title="暂停或恢复自动同步">● 同步</button>
+      <button class="btn icon-only" id="refreshBtn" title="立即刷新">↻</button>
+      <button class="btn icon-only" id="settingsBtn" title="设置与存档密钥">⚙</button>
     </div>
   </header>
 
-  <main>
-    <section class="card full">
-      <h2>
-        <span>当前角色状态与战役进度</span>
-        <span id="progressMeta" class="muted" style="font-weight:400;text-transform:none;">-</span>
-      </h2>
-      <div id="warnings"></div>
-      <div class="stats-grid">
-        <div class="metric"><div class="k">HP / MaxHP</div><div class="v" id="mHp">-</div></div>
-        <div class="metric"><div class="k">MP / MaxMP</div><div class="v" id="mMp">-</div></div>
-        <div class="metric"><div class="k">有效攻 / 防</div><div class="v" id="mAtkDef">-</div></div>
-        <div class="metric"><div class="k">护盾 / 速度</div><div class="v" id="mMdefSpd">-</div></div>
-        <div class="metric"><div class="k">黄/蓝/红/绿钥匙</div><div class="v" id="mKeys">-</div></div>
-        <div class="metric"><div class="k">等级 / 血点</div><div class="v" id="mLvlBp">-</div></div>
+  <main class="shell">
+    <!-- First-run / Unlock View -->
+    <section id="unlockView" class="unlock-wrap hidden">
+      <h2 class="unlock-title">🔑 解锁本地存档监控</h2>
+      <p class="unlock-desc" id="unlockReason">
+        请输入《绯红编年史》Godot 存档加密口令（不是 API Key 或 PCK 密钥）。验证通过后将自动保存在本机用户目录，不写入代码仓库，下次启动无需再次输入。
+      </p>
+      <div class="field">
+        <label for="uDirSelect">自动检测到的存档目录</label>
+        <select id="uDirSelect" class="hidden" style="margin-bottom:6px;"></select>
+        <input type="text" id="uDirInput" placeholder="例如 C:\Users\...\AppData\Roaming\Godot\app_userdata\Chronicle of Scarlet" />
       </div>
-      <div id="nextLvlBar" style="margin-top:8px;font-size:12px;color:var(--muted);"></div>
+      <div class="field">
+        <label for="uPassInput">存档加密口令（输入一次即可记住）</label>
+        <div class="input-row">
+          <input type="password" id="uPassInput" placeholder="输入游戏存档加密口令" autocomplete="off" />
+          <button class="btn icon-only" id="uToggleEye" type="button" title="显示/隐藏">👁</button>
+        </div>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="uRemember" checked />
+        <span>记住密钥（仅保存本机，只需输入一次）</span>
+      </label>
+      <button class="btn primary" id="uSubmitBtn" style="width:100%;justify-content:center;">验证并启动监控</button>
+      <div id="uMsg"></div>
+      <div class="cfg-path" id="uCfgPath"></div>
     </section>
 
-    <section class="card full">
-      <h2>
-        <span>可行多步路线对比与最优结果 (Top-K Multi-Step Routes)</span>
-        <span id="routeMeta" class="muted" style="font-weight:400;text-transform:none;">-</span>
-      </h2>
-      <div id="routeHighlights"></div>
-      <div id="routeTabs" class="route-tabs"></div>
-      <div id="routeDetail" class="route-detail"></div>
+    <!-- Main Dashboard -->
+    <section id="dashboardView" class="hidden">
+      <div class="card hero-ribbon">
+        <div class="hero-top">
+          <div class="hero-loc">
+            <span id="levelName">-</span>
+            <span class="pill violet" id="modeBadge">-</span>
+            <span class="pill cyan" id="roomBadge">-</span>
+          </div>
+          <span class="muted" style="font-size:11px;" id="progressMeta"></span>
+        </div>
+
+        <div id="warnings"></div>
+
+        <div class="bars-row">
+          <div class="bar-box">
+            <div class="bar-label"><span class="muted">生命 HP</span><strong id="hpText">-</strong></div>
+            <div class="bar-track"><div class="bar-fill hp" id="hpBar" style="width:0%"></div></div>
+          </div>
+          <div class="bar-box">
+            <div class="bar-label"><span class="muted">魔力 MP</span><strong id="mpText">-</strong></div>
+            <div class="bar-track"><div class="bar-fill mp" id="mpBar" style="width:0%"></div></div>
+          </div>
+        </div>
+
+        <div class="stat-strip">
+          <div class="stat-cell"><div class="k">攻击</div><div class="v" id="sAtk">-</div></div>
+          <div class="stat-cell"><div class="k">防御</div><div class="v" id="sDef">-</div></div>
+          <div class="stat-cell"><div class="k">护盾</div><div class="v" id="sMdef">-</div></div>
+          <div class="stat-cell"><div class="k">速度</div><div class="v" id="sSpd">-</div></div>
+          <div class="stat-cell"><div class="k">等级</div><div class="v" id="sLvl">-</div></div>
+          <div class="stat-cell"><div class="k">血点</div><div class="v" id="sBp">-</div></div>
+        </div>
+
+        <div class="keys-row">
+          <div class="key-pills" id="keyPills"></div>
+          <div class="delta-strip" id="deltaStrip"></div>
+        </div>
+
+        <div class="exp-line">
+          <div class="bar-track"><div class="bar-fill exp" id="expBar" style="width:0%"></div></div>
+          <span id="nextLvlText">-</span>
+        </div>
+      </div>
+
+      <!-- Narrow viewport tabs -->
+      <nav class="view-tabs" id="viewTabs">
+        <div class="view-tab active" data-go="routes">多步路线</div>
+        <div class="view-tab" data-go="recs">单步首选</div>
+        <div class="view-tab" data-go="map">房间小地图</div>
+        <div class="view-tab" data-go="insights">减损取舍</div>
+      </nav>
+
+      <div class="bento">
+        <section class="card span-2" data-panel="routes">
+          <div class="card-head">
+            <div class="card-title">可行多步路线对比与最优结果 · TOP-K ROUTES</div>
+            <span class="muted" style="font-size:11px;" id="routeMeta">-</span>
+          </div>
+          <div id="routeHighlights"></div>
+          <div id="routeTabs" class="route-tabs"></div>
+          <div id="routeDetail" class="route-detail"></div>
+        </section>
+
+        <div class="col-stack" data-panel="recs">
+          <section class="card">
+            <div class="card-head">
+              <div class="card-title">单步推荐行动 · NEXT BEST</div>
+              <span class="muted" style="font-size:11px;" id="frontierMeta"></span>
+            </div>
+            <div id="recs"></div>
+          </section>
+        </div>
+
+        <div class="col-stack" data-panel="map">
+          <section class="card">
+            <div class="card-head">
+              <div class="card-title">当前房间小地图 · LIVE MAP</div>
+              <span class="muted" style="font-size:11px;" id="mapMeta">-</span>
+            </div>
+            <div class="minimap-wrap">
+              <svg id="minimapSvg" class="minimap-svg" viewBox="0 0 250 150"></svg>
+              <div class="legend">
+                <span><i class="ldot" style="background:#5cd6ff"></i>我方</span>
+                <span><i class="ldot" style="background:#ff4d6d"></i>怪物</span>
+                <span><i class="ldot" style="background:#4cd98b"></i>补给/道具</span>
+                <span><i class="ldot" style="background:#f5c84c"></i>门 / 路线步号</span>
+                <span><i class="ldot" style="background:#a78bfa"></i>传送</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <section class="card span-2" data-panel="insights">
+          <div class="bento" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px;">
+            <div>
+              <div class="card-head"><div class="card-title">临界点减损雷达 · WHAT-IF</div></div>
+              <div id="radar"></div>
+            </div>
+            <div>
+              <div class="card-head"><div class="card-title">Q 血嗜斩高性价比目标</div></div>
+              <div id="qSkill"></div>
+            </div>
+            <div>
+              <div class="card-head"><div class="card-title">门 / 钥匙 / 血点取舍</div></div>
+              <div id="doors"></div>
+            </div>
+            <div id="equipWrap" class="hidden">
+              <div class="card-head"><div class="card-title">可更换装备收益</div></div>
+              <div id="equips"></div>
+            </div>
+          </div>
+        </section>
+      </div>
     </section>
 
-    <section class="card">
-      <h2><span>Top-K 单步推荐行动与理由</span><span id="frontierMeta" class="muted" style="text-transform:none;"></span></h2>
-      <div id="recs"></div>
-    </section>
-
-    <section class="card">
-      <h2><span>临界点减损雷达（What-If 收益）</span></h2>
-      <div id="radar"></div>
-
-      <h2 style="margin-top:16px;"><span>Q 血嗜斩高性价比目标</span></h2>
-      <div id="qSkill"></div>
-
-      <h2 style="margin-top:16px;"><span>门 / 钥匙 / 血点取舍</span></h2>
-      <div id="doors"></div>
+    <!-- Waiting state (no save file yet) -->
+    <section id="emptyView" class="unlock-wrap hidden" style="text-align:center;">
+      <h2 class="unlock-title" style="justify-content:center;">⏳ 等待游戏存档更新</h2>
+      <p class="unlock-desc" id="emptyMsg">已连接并解锁监控。进入游戏任意关卡并产生一次自动存档后，这里会自动显示最优路线与实时战术建议。</p>
+      <button class="btn" id="emptyOpenSettings">⚙ 检查存档目录 / 密钥设置</button>
     </section>
   </main>
 
+  <!-- Settings Modal -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <div class="modal-title">⚙ 存档与密钥设置</div>
+        <button class="btn icon-only" id="mCloseBtn">✕</button>
+      </div>
+      <div style="margin-bottom:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+        <span class="muted" style="font-size:11.5px;">密钥状态：</span>
+        <span class="pill" id="mKeyState">-</span>
+      </div>
+      <div class="field">
+        <label for="mDirSelect">已发现的存档目录</label>
+        <select id="mDirSelect" class="hidden" style="margin-bottom:6px;"></select>
+        <input type="text" id="mDirInput" placeholder="Godot app_userdata 存档目录路径" />
+      </div>
+      <div class="field">
+        <label for="mPassInput">更新存档加密口令（留空则保持当前密钥不变）</label>
+        <div class="input-row">
+          <input type="password" id="mPassInput" placeholder="输入新的存档口令" autocomplete="off" />
+          <button class="btn icon-only" id="mToggleEye" type="button">👁</button>
+        </div>
+      </div>
+      <label class="check-row">
+        <input type="checkbox" id="mRemember" checked />
+        <span>保存到本机配置文件（下次启动自动记住）</span>
+      </label>
+      <div id="mMsg"></div>
+      <div class="cfg-path" id="mCfgPath"></div>
+      <div class="modal-actions">
+        <button class="btn danger" id="mClearBtn" type="button">清除已记住密钥</button>
+        <div style="display:flex;gap:6px;">
+          <button class="btn" id="mCancelBtn" type="button">取消</button>
+          <button class="btn primary" id="mSaveBtn" type="button" style="padding:6px 14px;">验证并保存</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     const el = (id) => document.getElementById(id);
+    const EVENT_LABELS = {
+      initial: "已同步",
+      unchanged: "实时",
+      step: "新步骤",
+      room_change: "切房",
+      undo_or_load: "撤回/读档",
+      mission_change: "切换关卡",
+      auth_required: "需密钥",
+      auth_invalid: "密钥错误",
+      unconfigured: "待配置",
+    };
+    const SOURCE_LABELS = {
+      user_config: "已记住（本机配置）",
+      env: "来自环境变量",
+      env_config: "来自 MOTA_SCARLET_CONFIG",
+      arg: "来自启动参数",
+      ui: "本次会话已输入",
+      none: "未配置",
+    };
+    const DOCK_LABELS = { right: "停靠:右", left: "停靠:左", free: "停靠:自由" };
+    const DOCK_ORDER = ["right", "left", "free"];
+    const DOOR_COLORS = { yellow: "#f5c84c", blue: "#5cd6ff", red: "#ff4d6d", green: "#4cd98b", generic: "#c8b6d9" };
+    const DELTA_LABELS = { hp: "HP", max_hp: "MaxHP", mp: "MP", atk: "攻", def: "防", mdef: "盾", spd: "速", exp: "EXP", gold: "金", blood_point: "血点", level: "Lv" };
+
     let autoEnabled = true;
     let timerId = null;
     let selectedRouteId = null;
     let lastRoutes = [];
+    let lastRoomMap = null;
+    let settingsCache = null;
+    let windowState = { topmost: true, dock_side: "right" };
+    let windowControlsAvailable = false;
 
     function esc(s) {
       return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     }
 
+    function setSyncState(mode, pillText, subText) {
+      const dot = el("syncDot");
+      dot.className = "sync-dot" + (mode ? " " + mode : "");
+      if (pillText !== undefined) el("statusPill").textContent = pillText;
+      if (subText !== undefined) el("subtitle").textContent = subText;
+    }
+
+    function populateDirControls(selectEl, inputEl, settings) {
+      const list = (settings && settings.discovered_userdata_dirs) || [];
+      if (list.length > 0) {
+        selectEl.classList.remove("hidden");
+        selectEl.innerHTML = list.map((d) => `<option value="${esc(d)}">${esc(d)}</option>`).join("");
+        if (settings.userdata_dir && list.includes(settings.userdata_dir)) {
+          selectEl.value = settings.userdata_dir;
+        }
+        selectEl.onchange = () => { inputEl.value = selectEl.value; };
+      } else {
+        selectEl.classList.add("hidden");
+      }
+      if (!inputEl.value) {
+        inputEl.value = (settings && settings.userdata_dir) || list[0] || "";
+      }
+    }
+
+    function renderWindowButtons() {
+      const pinBtn = el("pinBtn");
+      const dockBtn = el("dockBtn");
+      if (!windowControlsAvailable) {
+        pinBtn.classList.add("hidden");
+        dockBtn.classList.add("hidden");
+        return;
+      }
+      pinBtn.classList.remove("hidden");
+      dockBtn.classList.remove("hidden");
+      pinBtn.classList.toggle("active", !!windowState.topmost);
+      pinBtn.textContent = windowState.topmost ? "📌 置顶" : "置顶:关";
+      dockBtn.textContent = DOCK_LABELS[windowState.dock_side] || "停靠:右";
+    }
+
+    async function loadSettings() {
+      try {
+        const res = await fetch("/api/scarlet/settings");
+        const data = await res.json();
+        settingsCache = data;
+        windowControlsAvailable = !!data.window_controls_available;
+        if (data.window_state) windowState = data.window_state;
+        renderWindowButtons();
+        populateDirControls(el("uDirSelect"), el("uDirInput"), data);
+        populateDirControls(el("mDirSelect"), el("mDirInput"), data);
+        el("uCfgPath").textContent = "本地配置路径（不进入 git 仓库）：" + (data.config_path || "");
+        el("mCfgPath").textContent = "本地配置路径：" + (data.config_path || "");
+        const keyState = el("mKeyState");
+        keyState.textContent = SOURCE_LABELS[data.passphrase_source] || data.passphrase_source || "未配置";
+        keyState.className = "pill " + (data.has_passphrase ? "good" : "warn");
+      } catch (e) {
+        // Ignore transient startup failure
+      }
+    }
+
+    async function saveSettings({ userdataDir, passphrase, remember, clearPassphrase, msgEl }) {
+      msgEl.innerHTML = `<div class="form-msg" style="background:var(--panel-2);border:1px solid var(--border);color:var(--muted);">正在验证存档与密钥...</div>`;
+      const payload = { remember: !!remember };
+      if (userdataDir !== undefined && userdataDir.trim()) payload.userdata_dir = userdataDir.trim();
+      if (clearPassphrase) {
+        payload.clear_passphrase = true;
+      } else if (passphrase !== undefined && passphrase !== "") {
+        payload.save_passphrase = passphrase;
+      }
+      try {
+        const res = await fetch("/api/scarlet/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          msgEl.innerHTML = `<div class="form-msg err">✕ ${esc(data.error || "验证失败")}</div>`;
+          return false;
+        }
+        const notes = [];
+        if (data.verified_save) notes.push(`已通过 ${data.verified_save} 校验`);
+        if (data.remembered && !clearPassphrase) notes.push("已记住至本机配置");
+        if (clearPassphrase) notes.push("已清除已记住的密钥");
+        msgEl.innerHTML = `<div class="form-msg ok">✓ ${esc(notes.join(" · ") || "设置已保存")}</div>`;
+        await loadSettings();
+        return true;
+      } catch (err) {
+        msgEl.innerHTML = `<div class="form-msg err">✕ 请求失败：${esc(err.message)}</div>`;
+        return false;
+      }
+    }
+
+    function renderMinimap(roomMap, activeRoute) {
+      const svg = el("minimapSvg");
+      const meta = el("mapMeta");
+      if (!roomMap) {
+        svg.innerHTML = `<text x="125" y="78" text-anchor="middle" fill="#a696b3" font-size="11">当前房间暂无拓扑数据</text>`;
+        meta.textContent = "-";
+        return;
+      }
+      const W = roomMap.width || 25;
+      const H = roomMap.height || 15;
+      const cell = 12;
+      svg.setAttribute("viewBox", `0 0 ${W * cell} ${H * cell}`);
+      meta.textContent = `${roomMap.map_name || roomMap.room_id} (${W}×${H})`;
+
+      const parts = [];
+      // Floor grid background
+      parts.push(`<rect x="0" y="0" width="${W * cell}" height="${H * cell}" fill="#171120"/>`);
+      for (const [x, y] of (roomMap.walls || [])) {
+        parts.push(`<rect x="${x * cell}" y="${y * cell}" width="${cell}" height="${cell}" fill="#2b2136" stroke="#1b1423" stroke-width="0.4"/>`);
+      }
+      for (const [x, y] of (roomMap.water || [])) {
+        parts.push(`<rect x="${x * cell}" y="${y * cell}" width="${cell}" height="${cell}" fill="#183854"/>`);
+      }
+      for (const t of (roomMap.teleports || [])) {
+        const [x, y] = t.pos;
+        parts.push(`<rect x="${x * cell + 1.5}" y="${y * cell + 1.5}" width="${cell - 3}" height="${cell - 3}" rx="2" fill="#a78bfa" fill-opacity="0.75"><title>传送 → ${esc(t.target_room)} (${x},${y})</title></rect>`);
+      }
+      for (const d of (roomMap.doors || [])) {
+        const [x, y] = d.pos;
+        const c = DOOR_COLORS[d.color] || DOOR_COLORS.generic;
+        parts.push(`<rect x="${x * cell + 1.5}" y="${y * cell + 1.5}" width="${cell - 3}" height="${cell - 3}" rx="1.5" fill="${c}" stroke="#0c0910" stroke-width="0.8"><title>${esc(d.name)} (${x},${y})</title></rect>`);
+      }
+      for (const p of (roomMap.pickups || [])) {
+        const [x, y] = p.pos;
+        const fill = p.is_seed ? "#f5c84c" : "#4cd98b";
+        parts.push(`<circle cx="${x * cell + cell / 2}" cy="${y * cell + cell / 2}" r="3.4" fill="${fill}"><title>${esc(p.name)} (${x},${y})</title></circle>`);
+      }
+      for (const m of (roomMap.monsters || [])) {
+        const [x, y] = m.pos;
+        parts.push(`<circle cx="${x * cell + cell / 2}" cy="${y * cell + cell / 2}" r="3.8" fill="#ff4d6d"><title>${esc(m.name)} (${x},${y})</title></circle>`);
+      }
+
+      // Highlight selected route steps inside current room
+      if (activeRoute && activeRoute.steps) {
+        const inRoom = activeRoute.steps.filter((s) => s.room_id === roomMap.room_id && Array.isArray(s.pos));
+        if (inRoom.length && roomMap.hero_pos) {
+          const pts = [`${roomMap.hero_pos[0] * cell + cell / 2},${roomMap.hero_pos[1] * cell + cell / 2}`];
+          for (const st of inRoom) {
+            pts.push(`${st.pos[0] * cell + cell / 2},${st.pos[1] * cell + cell / 2}`);
+          }
+          parts.push(`<polyline points="${pts.join(" ")}" fill="none" stroke="#f5c84c" stroke-width="1.4" stroke-dasharray="2.5,2" opacity="0.88"/>`);
+        }
+        for (const st of inRoom) {
+          const [x, y] = st.pos;
+          const cx = x * cell + cell / 2;
+          const cy = y * cell + cell / 2;
+          parts.push(`<circle cx="${cx}" cy="${cy}" r="5.1" fill="#0c0910" stroke="#f5c84c" stroke-width="1.4"><title>#${st.step_index} ${esc(st.title)} (${x},${y})</title></circle>`);
+          parts.push(`<text x="${cx}" y="${cy + 3}" text-anchor="middle" fill="#f5c84c" font-size="6.8" font-weight="800">${st.step_index}</text>`);
+        }
+      }
+
+      // Hero marker on top
+      if (roomMap.hero_pos) {
+        const [hx, hy] = roomMap.hero_pos;
+        const cx = hx * cell + cell / 2;
+        const cy = hy * cell + cell / 2;
+        parts.push(`<circle cx="${cx}" cy="${cy}" r="5.8" fill="none" stroke="#5cd6ff" stroke-width="1.3" opacity="0.65"/>`);
+        parts.push(`<circle cx="${cx}" cy="${cy}" r="3.6" fill="#5cd6ff" stroke="#0c0910" stroke-width="1"><title>当前位置 (${hx},${hy})</title></circle>`);
+      }
+
+      svg.innerHTML = parts.join("");
+    }
+
     function renderSelectedRoute() {
       const box = el("routeDetail");
       if (!lastRoutes.length) {
-        box.innerHTML = `<div class="muted" style="font-size:12.5px;">暂无可行多步路线</div>`;
+        box.innerHTML = `<div class="empty">当前可达范围内暂无可规划多步路线</div>`;
+        renderMinimap(lastRoomMap, null);
         return;
       }
       const rt = lastRoutes.find((r) => r.route_id === selectedRouteId) || lastRoutes[0];
@@ -137,25 +1069,29 @@
         node.classList.toggle("selected", node.dataset.rid === selectedRouteId);
       });
       const fs = rt.final_state || {};
-      const whyHtml = (rt.why_choose || []).map((w) => `<span class="pill" style="margin-right:6px;">${esc(w)}</span>`).join("");
+      const whyHtml = (rt.why_choose || []).map((w) => `<span class="pill">${esc(w)}</span>`).join("");
       const stepsHtml = (rt.steps || []).map((st) => `
         <div class="step-row">
-          <div class="step-idx">#${st.step_index}</div>
+          <div class="step-num">${st.step_index}</div>
           <div><b>${esc(st.title)}</b> <span class="muted">@ ${esc(st.room_name)} (${st.pos[0]},${st.pos[1]})</span></div>
-          <div class="warn">${esc(st.cost_summary)}</div>
-          <div class="good">${esc(st.gain_summary)} <span class="muted">(${st.hp_before}→${st.hp_after} HP)</span></div>
+          <div class="warn step-extra">${esc(st.cost_summary)}</div>
+          <div class="good step-extra">${esc(st.gain_summary)} <span class="muted">(${st.hp_before}→${st.hp_after})</span></div>
         </div>
       `).join("");
       box.innerHTML = `
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
-          <div style="font-size:13px;font-weight:700;">
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:7px;">
+          <div style="font-size:12.5px;font-weight:700;">
             ${esc(rt.strategy_label)} 终态：HP ${fs.hp}/${fs.max_hp} · MP ${fs.mp}/${fs.max_mp} · Lv.${fs.level} · 攻${fs.atk}/防${fs.defense}/盾${fs.mdef}
           </div>
-          <div class="muted" style="font-size:11.5px;">独立回放验算: ${rt.replay_valid ? "PASS" : "FAIL"} · 精度: ${rt.exact ? "源码精确" : "含近似特技"}</div>
+          <div style="display:flex;gap:5px;">
+            <span class="pill ${rt.replay_valid ? "good" : "crimson"}">回放${rt.replay_valid ? "通过" : "异常"}</span>
+            <span class="pill ${rt.exact ? "cyan" : "warn"}">${rt.exact ? "精确" : "含近似"}</span>
+          </div>
         </div>
-        <div style="margin-bottom:8px;display:flex;flex-wrap:wrap;gap:4px;">${whyHtml}</div>
+        ${whyHtml ? `<div style="display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px;">${whyHtml}</div>` : ""}
         <div>${stepsHtml}</div>
       `;
+      renderMinimap(lastRoomMap, rt);
     }
 
     function renderRoutes(rp) {
@@ -172,96 +1108,186 @@
         selectedRouteId = rp.best_route_id || lastRoutes[0].route_id;
       }
       const st = rp.search_stats || {};
-      el("routeMeta").textContent = `发现 ${lastRoutes.length} 条可行路线 · 覆盖 ${st.rooms_in_scope || 0} 房 · 耗时 ${st.elapsed_ms || 0}ms`;
+      el("routeMeta").textContent = `${lastRoutes.length} 条方案 · ${st.rooms_in_scope || 0} 房 · ${st.elapsed_ms || 0}ms`;
       el("routeHighlights").innerHTML = (rp.comparison_highlights || []).length
-        ? `<div class="route-highlights">${rp.comparison_highlights.map((h) => `<div>✦ ${esc(h)}</div>`).join("")}</div>`
+        ? `<div class="highlights">${rp.comparison_highlights.map((h) => `<div>✦ ${esc(h)}</div>`).join("")}</div>`
         : "";
-      el("routeTabs").innerHTML = lastRoutes.map((r) => {
-        const bestBadge = r.is_best ? `<span class="badge best">★ 推荐最优</span>` : "";
-        const approxBadge = r.exact ? "" : `<span class="badge approx">近似</span>`;
-        return `<div class="route-tab ${r.is_best ? "best" : ""} ${r.route_id === selectedRouteId ? "selected" : ""}" data-rid="${esc(r.route_id)}">
-          <div class="route-title"><span>${esc(r.strategy_label)}</span><span>${bestBadge}${approxBadge}</span></div>
+      el("routeTabs").innerHTML = lastRoutes.map((r) => `
+        <div class="route-tab ${r.is_best ? "best" : ""} ${r.route_id === selectedRouteId ? "selected" : ""}" data-rid="${esc(r.route_id)}">
+          <div class="route-title">
+            <span>${esc(r.strategy_label)}</span>
+            <span style="display:flex;gap:4px;">
+              ${r.is_best ? `<span class="pill warn">★最优</span>` : ""}
+              ${r.exact ? "" : `<span class="pill crimson">近似</span>`}
+            </span>
+          </div>
           <div class="route-summary">${esc(r.summary)}</div>
-        </div>`;
-      }).join("");
+        </div>
+      `).join("");
       document.querySelectorAll(".route-tab").forEach((node) => {
         node.onclick = () => { selectedRouteId = node.dataset.rid; renderSelectedRoute(); };
       });
       renderSelectedRoute();
     }
 
+    function showSection(name) {
+      el("unlockView").classList.toggle("hidden", name !== "unlock");
+      el("dashboardView").classList.toggle("hidden", name !== "dashboard");
+      el("emptyView").classList.toggle("hidden", name !== "empty");
+    }
+
     function render(payload) {
-      if (payload.status !== "OK" || !payload.advice) {
-        el("statusPill").textContent = payload.status || "WAITING";
-        el("subtitle").textContent = payload.hint || payload.error || "暂未检测到存档更新";
+      const status = payload.status || "WAITING";
+      if (status === "PASSPHRASE_REQUIRED" || status === "PASSPHRASE_INVALID" || status === "NO_USERDATA_CONFIGURED") {
+        showSection("unlock");
+        setSyncState("warn", EVENT_LABELS[payload.event] || "需配置", payload.hint || "需要配置存档目录与口令");
+        if (payload.hint) {
+          el("unlockReason").textContent = payload.hint + "。验证通过后将自动保存在本机配置文件中，不写入代码仓库，下次启动自动生效。";
+        }
+        if (status === "PASSPHRASE_INVALID") {
+          el("uMsg").innerHTML = `<div class="form-msg err">✕ 存档口令验证失败，请确认后重新输入</div>`;
+        }
         return;
       }
+      if (status === "EMPTY") {
+        showSection("empty");
+        setSyncState("ok", "等待存档", "已解锁监控，等待游戏生成存档");
+        return;
+      }
+      if (status !== "OK" || !payload.advice) {
+        setSyncState("err", status, payload.error || payload.hint || "读取存档异常");
+        return;
+      }
+
+      showSection("dashboard");
       const adv = payload.advice;
       const lv = adv.level;
       const h = adv.hero;
       const mp = adv.mission_progress || {};
       const nl = adv.next_level || {};
+      lastRoomMap = payload.room_map || null;
 
-      el("subtitle").textContent = `${lv.name} (${lv.id}) · ${lv.map_name} (${lv.pos[0]}, ${lv.pos[1]}) · ${lv.mode === "challenge" ? "挑战模式" : "主线/支线"}`;
-      el("statusPill").textContent = `${payload.event} · ${payload.elapsed_ms}ms`;
+      const evText = EVENT_LABELS[payload.event] || payload.event || "实时";
+      setSyncState("ok", `${evText} · ${payload.elapsed_ms}ms`, `${lv.name} · ${lv.map_name} (${lv.pos[0]},${lv.pos[1]})`);
+
+      el("levelName").textContent = lv.name;
+      el("modeBadge").textContent = lv.mode === "challenge" ? "挑战模式" : (lv.mode === "side" ? "支线" : "主线");
+      el("roomBadge").textContent = `${lv.map_name} (${lv.pos[0]}, ${lv.pos[1]})`;
       el("progressMeta").textContent = mp.aligned
-        ? `剩余经验怪 ${mp.remaining_exp_monsters}/${mp.total_exp_monsters} · 能力之种 ${mp.collected_ability_seeds}/${mp.total_ability_seeds} · 已探房间 ${mp.visited_rooms}/${mp.total_rooms}`
+        ? `经验怪 ${mp.remaining_exp_monsters}/${mp.total_exp_monsters} · 能力之种 ${mp.collected_ability_seeds}/${mp.total_ability_seeds} · 已探 ${mp.visited_rooms}/${mp.total_rooms}`
         : "";
 
-      el("mHp").textContent = `${h.hp} / ${h.max_hp}`;
-      el("mMp").textContent = `${h.mp} / ${h.max_mp}`;
-      el("mAtkDef").textContent = `${h.atk} / ${h.def}`;
-      el("mMdefSpd").textContent = `${h.mdef} / ${h.spd}`;
-      el("mKeys").textContent = `${h.keys.yellow}/${h.keys.blue}/${h.keys.red}/${h.keys.green}`;
-      el("mLvlBp").textContent = `Lv.${h.level} · 血点 ${h.blood_point}`;
+      const hpPct = h.max_hp > 0 ? Math.max(0, Math.min(100, (h.hp / h.max_hp) * 100)) : 0;
+      const mpPct = h.max_mp > 0 ? Math.max(0, Math.min(100, (h.mp / h.max_mp) * 100)) : 0;
+      el("hpText").textContent = `${h.hp} / ${h.max_hp}`;
+      el("mpText").textContent = `${h.mp} / ${h.max_mp}`;
+      el("hpBar").style.width = hpPct.toFixed(1) + "%";
+      el("mpBar").style.width = mpPct.toFixed(1) + "%";
 
-      el("nextLvlBar").textContent = nl.at_max_level
-        ? "已达满级"
-        : `升级预测：距 Lv.${nl.next_level} 还差 ${nl.exp_to_next} EXP（+${nl.gains.atk}攻 +${nl.gains.def}防 +${nl.gains.mdef}盾 +${nl.gains.spd}速 +${nl.gains.max_hp}上限）`;
+      el("sAtk").textContent = h.atk;
+      el("sDef").textContent = h.def;
+      el("sMdef").textContent = h.mdef;
+      el("sSpd").textContent = h.spd;
+      el("sLvl").textContent = `Lv.${h.level}`;
+      el("sBp").textContent = h.blood_point;
 
-      el("warnings").innerHTML = (adv.warnings || [])
-        .map((w) => `<div class="warn-box">⚠ ${esc(w)}</div>`)
-        .join("");
+      el("keyPills").innerHTML = [
+        ["#f5c84c", "黄", h.keys.yellow],
+        ["#5cd6ff", "蓝", h.keys.blue],
+        ["#ff4d6d", "红", h.keys.red],
+        ["#4cd98b", "绿", h.keys.green],
+      ].map(([c, label, n]) => `<span class="key-pill"><i class="kdot" style="background:${c}"></i>${label} ${n}</span>`).join("");
+
+      const deltaEntries = Object.entries(payload.delta_stats || {}).filter(([k, v]) => v !== 0 && DELTA_LABELS[k]);
+      el("deltaStrip").innerHTML = deltaEntries.map(([k, v]) => {
+        const cls = v > 0 ? "good" : "crimson";
+        return `<span class="pill ${cls}">${DELTA_LABELS[k]} ${v > 0 ? "+" : ""}${v}</span>`;
+      }).join("");
+
+      if (nl.settled_after_campaign) {
+        el("expBar").style.width = "0%";
+        el("nextLvlText").textContent = "升级于战役结束后结算";
+      } else if (nl.at_max_level) {
+        el("expBar").style.width = "100%";
+        el("nextLvlText").textContent = "已达满级";
+      } else {
+        const expNeed = nl.exp_to_next || 0;
+        const expCur = h.exp || 0;
+        const expTot = expCur + expNeed;
+        el("expBar").style.width = (expTot > 0 ? Math.min(100, (expCur / expTot) * 100) : 0).toFixed(1) + "%";
+        el("nextLvlText").textContent = `距 Lv.${nl.next_level} 差 ${expNeed} EXP (+${nl.gains.atk}攻 +${nl.gains.def}防 +${nl.gains.mdef}盾 +${nl.gains.spd}速 +${nl.gains.max_hp}HP)`;
+      }
+
+      el("warnings").innerHTML = (adv.warnings || []).map((w) => `<div class="warn-box">⚠ ${esc(w)}</div>`).join("");
 
       renderRoutes(adv.route_plans || payload.route_plans);
 
       const fs = adv.frontier_summary || {};
-      el("frontierMeta").textContent = `可达 ${fs.reachable_rooms || 0} 房 · 前沿怪 ${fs.frontier_monsters || 0}（可击杀 ${fs.survivable_monsters || 0}）`;
-
+      el("frontierMeta").textContent = `可达 ${fs.reachable_rooms || 0} 房 · 前沿怪 ${fs.frontier_monsters || 0}（可杀 ${fs.survivable_monsters || 0}）`;
       el("recs").innerHTML = (adv.recommendations || []).map((r) => {
         const cls = r.action_type.startsWith("pickup") ? "pickup" : (r.action_type === "open_door" ? "door" : "");
-        const approx = r.exact ? "" : `<span class="badge approx">近似</span>`;
         const reasons = (r.reasons || []).map((t) => `<li>${esc(t)}</li>`).join("");
-        return `<div class="rec-card ${cls}">
-          <div class="rec-head">
-            <div class="rec-title">#${r.rank} ${esc(r.title)}${approx}</div>
-            <div class="rec-loc">${esc(r.room_name)} (${r.pos[0]}, ${r.pos[1]})</div>
+        return `
+          <div class="rec-card ${cls}">
+            <div class="rec-head">
+              <div class="rec-title">#${r.rank} ${esc(r.title)} ${r.exact ? "" : `<span class="pill warn">近似</span>`}</div>
+              <div class="rec-loc">${esc(r.room_name)} (${r.pos[0]},${r.pos[1]})</div>
+            </div>
+            <ul class="reasons">${reasons}</ul>
           </div>
-          <ul class="reasons">${reasons}</ul>
-        </div>`;
-      }).join("") || `<div class="muted" style="font-size:13px;">暂无可执行建议</div>`;
+        `;
+      }).join("") || `<div class="empty">暂无可执行建议</div>`;
 
-      el("radar").innerHTML = (adv.breakpoint_radar || []).map((b) => {
+      const radarList = adv.breakpoint_radar || [];
+      const maxSaved = Math.max(1, ...radarList.map((b) => b.total_hp_saved || 0));
+      el("radar").innerHTML = radarList.map((b) => {
         const ex = (b.top_examples || []).slice(0, 3).map((e) => `${esc(e.name)}(-${e.saved})`).join("、");
-        return `<div class="row">
-          <div><b>${esc(b.upgrade_label)}</b><div class="muted" style="font-size:11px;margin-top:2px;">影响 ${b.affected_monsters} 怪：${ex}</div></div>
-          <div class="good" style="white-space:nowrap;font-weight:700;">省 ${b.total_hp_saved} HP</div>
-        </div>`;
-      }).join("") || `<div class="muted" style="font-size:12.5px;">当前前沿无明显减损阈值</div>`;
+        const pct = Math.min(100, Math.round(((b.total_hp_saved || 0) / maxSaved) * 100));
+        return `
+          <div class="insight-row" style="display:block;">
+            <div style="display:flex;justify-content:space-between;gap:8px;">
+              <b>${esc(b.upgrade_label)}</b>
+              <span class="good" style="font-weight:700;white-space:nowrap;">省 ${b.total_hp_saved} HP</span>
+            </div>
+            <div class="muted" style="font-size:11px;margin-top:2px;">影响 ${b.affected_monsters} 怪：${ex}</div>
+            <div class="radar-bar"><div style="width:${pct}%"></div></div>
+          </div>
+        `;
+      }).join("") || `<div class="empty">当前前沿无明显减损阈值</div>`;
 
       const qList = (adv.what_if && adv.what_if.q_skill) || [];
       el("qSkill").innerHTML = qList.map((q) => `
-        <div class="row">
-          <div><b>${esc(q.name)}</b> <span class="muted">@ ${esc(q.room_name)}</span><div class="muted" style="font-size:11px;">Q×${q.q_casts} (-${q.mp_cost}MP) · 裸打 ${q.melee_loss ?? "不可破防"} → 净损 ${q.q_net_loss}</div></div>
-          <div class="good" style="white-space:nowrap;">省 ${q.hp_saved} HP (${q.hp_saved_per_mp}/MP)</div>
-        </div>`).join("") || `<div class="muted" style="font-size:12.5px;">当前无高收益 Q 削血目标</div>`;
+        <div class="insight-row">
+          <div>
+            <b>${esc(q.name)}</b> <span class="muted">@ ${esc(q.room_name)}</span>
+            <div class="muted" style="font-size:11px;margin-top:2px;">Q×${q.q_casts} (-${q.mp_cost}MP) · 裸打 ${q.melee_loss ?? "不破防"} → 净损 ${q.q_net_loss}</div>
+          </div>
+          <div class="good" style="white-space:nowrap;font-weight:700;">省 ${q.hp_saved} HP</div>
+        </div>
+      `).join("") || `<div class="empty">当前无高收益 Q 削血目标</div>`;
 
       const dList = (adv.what_if && adv.what_if.doors) || [];
       el("doors").innerHTML = dList.map((d) => `
-        <div class="row">
-          <div><b>${esc(d.door_name)}</b> <span class="muted">@ ${esc(d.room_name)} (${d.pos[0]}, ${d.pos[1]})</span><div class="muted" style="font-size:11px;">${esc(d.cost_desc)}${d.behind_loot && d.behind_loot.length ? " · 门后：" + esc(d.behind_loot.join("、")) : ""}</div></div>
-          <div class="${d.verdict === "推荐开启" ? "good" : "warn"}" style="white-space:nowrap;">${esc(d.verdict)}</div>
-        </div>`).join("") || `<div class="muted" style="font-size:12.5px;">当前前沿无待开之门</div>`;
+        <div class="insight-row">
+          <div>
+            <b>${esc(d.door_name)}</b> <span class="muted">@ ${esc(d.room_name)} (${d.pos[0]},${d.pos[1]})</span>
+            <div class="muted" style="font-size:11px;margin-top:2px;">${esc(d.cost_desc)}${d.behind_loot && d.behind_loot.length ? " · 门后：" + esc(d.behind_loot.join("、")) : ""}</div>
+          </div>
+          <span class="pill ${d.verdict === "推荐开启" ? "good" : "warn"}">${esc(d.verdict)}</span>
+        </div>
+      `).join("") || `<div class="empty">当前前沿无待开之门</div>`;
+
+      const eqList = (adv.what_if && adv.what_if.equip_swaps) || [];
+      el("equipWrap").classList.toggle("hidden", eqList.length === 0);
+      el("equips").innerHTML = eqList.map((eq) => `
+        <div class="insight-row">
+          <div>
+            <b>${esc(eq.name || eq.item_name || "装备")}</b>
+            <div class="muted" style="font-size:11px;margin-top:2px;">${esc(eq.summary || eq.reason || "")}</div>
+          </div>
+          <span class="good" style="white-space:nowrap;font-weight:700;">${eq.total_hp_saved ? "省 " + eq.total_hp_saved + " HP" : ""}</span>
+        </div>
+      `).join("");
     }
 
     async function refresh() {
@@ -269,8 +1295,7 @@
         const res = await fetch("/api/scarlet/live_advice?top_k=5&top_routes=4");
         render(await res.json());
       } catch (err) {
-        el("statusPill").textContent = "断开";
-        el("subtitle").textContent = "连接失败: " + err.message;
+        setSyncState("err", "断开", "连接失败: " + err.message);
       }
     }
 
@@ -279,16 +1304,111 @@
       if (autoEnabled) timerId = setInterval(refresh, 1200);
     }
 
+    function openSettings() {
+      el("mMsg").innerHTML = "";
+      el("mPassInput").value = "";
+      loadSettings().then(() => {
+        el("settingsModal").classList.remove("hidden");
+      });
+    }
+    function closeSettings() {
+      el("settingsModal").classList.add("hidden");
+    }
+
+    function bindEye(btnId, inputId) {
+      el(btnId).onclick = () => {
+        const inp = el(inputId);
+        inp.type = inp.type === "password" ? "text" : "password";
+      };
+    }
+
+    bindEye("uToggleEye", "uPassInput");
+    bindEye("mToggleEye", "mPassInput");
+
+    async function submitUnlock() {
+      const ok = await saveSettings({
+        userdataDir: el("uDirInput").value,
+        passphrase: el("uPassInput").value,
+        remember: el("uRemember").checked,
+        msgEl: el("uMsg"),
+      });
+      if (ok) {
+        el("uPassInput").value = "";
+        await refresh();
+      }
+    }
+    el("uSubmitBtn").onclick = submitUnlock;
+    el("uPassInput").addEventListener("keydown", (e) => { if (e.key === "Enter") submitUnlock(); });
+
+    el("settingsBtn").onclick = openSettings;
+    el("emptyOpenSettings").onclick = openSettings;
+    el("mCloseBtn").onclick = closeSettings;
+    el("mCancelBtn").onclick = closeSettings;
+    el("settingsModal").addEventListener("click", (e) => { if (e.target === el("settingsModal")) closeSettings(); });
+
+    el("mSaveBtn").onclick = async () => {
+      const ok = await saveSettings({
+        userdataDir: el("mDirInput").value,
+        passphrase: el("mPassInput").value,
+        remember: el("mRemember").checked,
+        msgEl: el("mMsg"),
+      });
+      if (ok) {
+        el("mPassInput").value = "";
+        setTimeout(() => { closeSettings(); refresh(); }, 450);
+      }
+    };
+    el("mClearBtn").onclick = async () => {
+      const ok = await saveSettings({
+        clearPassphrase: true,
+        remember: true,
+        msgEl: el("mMsg"),
+      });
+      if (ok) await refresh();
+    };
+
     el("refreshBtn").onclick = refresh;
     el("toggleAuto").onclick = () => {
       autoEnabled = !autoEnabled;
       el("toggleAuto").classList.toggle("active", autoEnabled);
-      el("toggleAuto").textContent = autoEnabled ? "● 自动同步 (1.2s)" : "○ 已暂停自动同步";
+      el("toggleAuto").textContent = autoEnabled ? "● 同步" : "○ 暂停";
       schedule();
     };
 
-    refresh();
-    schedule();
+    el("pinBtn").onclick = async () => {
+      try {
+        const res = await fetch("/api/scarlet/window", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ topmost: !windowState.topmost }),
+        });
+        const data = await res.json();
+        if (data.window_state) { windowState = data.window_state; renderWindowButtons(); }
+      } catch (e) {}
+    };
+    el("dockBtn").onclick = async () => {
+      const idx = DOCK_ORDER.indexOf(windowState.dock_side);
+      const next = DOCK_ORDER[(idx + 1) % DOCK_ORDER.length];
+      try {
+        const res = await fetch("/api/scarlet/window", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ dock_side: next, dock_now: next !== "free" }),
+        });
+        const data = await res.json();
+        if (data.window_state) { windowState = data.window_state; renderWindowButtons(); }
+      } catch (e) {}
+    };
+
+    document.querySelectorAll(".view-tab").forEach((tab) => {
+      tab.onclick = () => {
+        document.body.dataset.tab = tab.dataset.go;
+        document.querySelectorAll(".view-tab").forEach((t) => t.classList.toggle("active", t === tab));
+      };
+    });
+
+    // Quick startup
+    loadSettings().then(() => { refresh(); schedule(); });
   </script>
 </body>
 </html>

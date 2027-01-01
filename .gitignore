@@ -17,3 +17,8 @@ CORPUS_SCREEN_CATALOG.json
 *.pdb
 target/
 *.egg-info/
+
+# PyInstaller build artifacts.
+/build/
+/dist/
+*.spec

@@ -25,7 +25,7 @@ from typing import Optional
 import urllib.request
 import webbrowser
 
-from .companion import make_scarlet_server
+from .companion import DEFAULT_SCARLET_PORT, bind_scarlet_server
 from .context import TARGET_EXECUTABLE, probe_windows_process
 from .live_save import DEFAULT_SCARLET_DB_DIR
 
@@ -114,32 +114,91 @@ def compute_docked_geometry(
     return int(x), int(y), int(panel_width), int(height)
 
 
-def find_windows_game_rect(executable_name: str = TARGET_EXECUTABLE) -> Optional[WindowRect]:
-    """Read-only Windows HWND rect lookup by PID; returns None on non-Windows or if minimized."""
-    if platform.system() != "Windows":
+def compute_non_overlapping_dock_geometry(
+    game_rect: WindowRect,
+    *,
+    panel_width: int = 440,
+    screen_rect: Optional[WindowRect] = None,
+    screen_width: int = 1920,
+    screen_height: int = 1080,
+    side: str = "right",
+    gap: int = 8,
+    min_width: int = 340,
+) -> Optional[tuple[int, int, int, int]]:
+    """Compute `(x, y, width, height)` strictly OUTSIDE `game_rect`; returns None if it would overlap."""
+    sr = screen_rect if screen_rect is not None else WindowRect(0, 0, screen_width, screen_height)
+    right_space = sr.right - game_rect.right - gap
+    left_space = game_rect.left - sr.left - gap
+
+    order = ("right", "left") if side == "right" else ("left", "right")
+    chosen_side: Optional[str] = None
+    chosen_space = 0
+    for cand in order:
+        space = right_space if cand == "right" else left_space
+        if space >= min_width:
+            chosen_side = cand
+            chosen_space = space
+            break
+    if chosen_side is None:
         return None
-    probe = probe_windows_process()
-    pids = {int(c["pid"]) for c in probe.get("candidates", []) if c.get("image_name", "").casefold() == executable_name.casefold()}
-    if not pids:
+
+    w = min(int(panel_width), int(chosen_space))
+    h = max(480, min(game_rect.height, sr.height))
+    y = max(sr.top, min(game_rect.top, sr.bottom - h))
+    if chosen_side == "right":
+        x = game_rect.right + gap
+    else:
+        x = game_rect.left - w - gap
+    return int(x), int(y), int(w), int(h)
+
+
+def find_windows_game_rect(executable_name: str = TARGET_EXECUTABLE) -> Optional[WindowRect]:
+    """Zero-subprocess Win32 HWND rect lookup using DWM frame bounds + QueryFullProcessImageNameW."""
+    if platform.system() != "Windows":
         return None
 
     user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+    kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
+    dwmapi = getattr(ctypes.windll, "dwmapi", None)  # type: ignore[attr-defined]
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    DWMWA_EXTENDED_FRAME_BOUNDS = 9
+    target_cf = executable_name.casefold()
 
     class _RECT(ctypes.Structure):
         _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
 
     found: list[WindowRect] = []
     WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    buf = ctypes.create_unicode_buffer(1024)
 
     def _cb(hwnd, _lparam):
         if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
             return True
         pid = ctypes.c_ulong(0)
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-        if pid.value not in pids:
+        if not pid.value:
             return True
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            return True
+        try:
+            size = ctypes.c_ulong(len(buf))
+            if not kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                return True
+            if Path(buf.value).name.casefold() != target_cf:
+                return True
+        finally:
+            kernel32.CloseHandle(handle)
         rect = _RECT()
-        if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+        got_rect = False
+        if dwmapi is not None:
+            hr = dwmapi.DwmGetWindowAttribute(
+                hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ctypes.byref(rect), ctypes.sizeof(rect)
+            )
+            got_rect = (hr == 0)
+        if not got_rect:
+            got_rect = bool(user32.GetWindowRect(hwnd, ctypes.byref(rect)))
+        if got_rect:
             wr = WindowRect(rect.left, rect.top, rect.right, rect.bottom)
             if wr.width >= 320 and wr.height >= 240:
                 found.append(wr)
@@ -272,34 +331,56 @@ def launch_tk_overlay(
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Chronicle of Scarlet always-on-top docked desktop overlay launcher.")
+    parser = argparse.ArgumentParser(description="Chronicle of Scarlet modern desktop companion launcher.")
     parser.add_argument("--userdata", default=None, help="Godot userdata directory containing autoSave*.save (auto-detected if omitted)")
-    parser.add_argument("--passphrase", default=None, help="Optional save passphrase (or MOTA_SCARLET_SAVE_PASS)")
+    parser.add_argument("--passphrase", default=None, help="Optional save passphrase (or configure once inside the UI)")
     parser.add_argument("--db-dir", default=str(DEFAULT_SCARLET_DB_DIR))
-    parser.add_argument("--port", type=int, default=8766)
-    parser.add_argument("--side", choices=("right", "left"), default="right")
-    parser.add_argument("--width", type=int, default=440)
-    parser.add_argument("--mode", choices=("tk", "web"), default="tk", help="tk = docked tkinter side panel; web = open browser /overlay.html")
+    parser.add_argument("--port", type=int, default=DEFAULT_SCARLET_PORT)
+    parser.add_argument("--side", choices=("right", "left", "free"), default="right")
+    parser.add_argument("--width", type=int, default=460)
+    parser.add_argument("--height", type=int, default=820)
+    parser.add_argument(
+        "--mode",
+        choices=("qt", "web", "tk"),
+        default="qt",
+        help="qt = native PySide6 desktop app (default, no browser); web = browser tab; tk = legacy tkinter panel",
+    )
     args = parser.parse_args(argv)
 
+    if args.mode == "qt":
+        try:
+            from .qt_app import main as qt_main
+        except ImportError:
+            print("[scarlet.desktop_overlay] 未安装 PySide6，回退至 tkinter 面板。")
+            args.mode = "tk"
+        else:
+            qt_argv: list[str] = ["--side", args.side, "--width", str(args.width), "--height", str(args.height), "--db-dir", args.db_dir]
+            if args.userdata:
+                qt_argv.extend(["--userdata", args.userdata])
+            if args.passphrase:
+                qt_argv.extend(["--passphrase", args.passphrase])
+            return qt_main(qt_argv)
+
+    discovered = [str(p) for p in discover_scarlet_userdata_dirs()]
     userdata_dir = args.userdata
-    if not userdata_dir:
-        found = discover_scarlet_userdata_dirs()
-        if not found:
-            raise SystemExit("未自动发现 Godot 存档目录，请通过 --userdata 指定包含 autoSave*.save 的路径。")
-        userdata_dir = str(found[0])
+    if not userdata_dir and discovered:
+        userdata_dir = discovered[0]
         print(f"[scarlet.desktop_overlay] 自动识别存档目录: {userdata_dir}")
 
-    server = make_scarlet_server(
+    server, actual_port, used_fallback = bind_scarlet_server(
         host="127.0.0.1",
         port=args.port,
         userdata_dir=userdata_dir,
         save_passphrase=args.passphrase,
         db_dir=args.db_dir,
+        use_user_config=True,
+        discovered_userdata_dirs=discovered,
     )
+    if used_fallback:
+        print(f"[scarlet.desktop_overlay] 端口 {args.port} 不可用，已自动切换至 127.0.0.1:{actual_port}")
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    web_url = f"http://127.0.0.1:{args.port}/overlay.html"
+    web_url = f"http://127.0.0.1:{actual_port}/overlay.html"
     try:
         if args.mode == "web":
             print(f"[scarlet.desktop_overlay] Web HUD 运行中: {web_url} (按 Ctrl+C 退出)")
@@ -308,9 +389,9 @@ def main(argv: Optional[list[str]] = None) -> int:
                 time.sleep(1.0)
         else:
             launch_tk_overlay(
-                api_url=f"http://127.0.0.1:{args.port}/api/scarlet/live_advice?top_k=5&top_routes=4",
+                api_url=f"http://127.0.0.1:{actual_port}/api/scarlet/live_advice?top_k=5&top_routes=4",
                 web_url=web_url,
-                dock_side=args.side,
+                dock_side=("left" if args.side == "left" else "right"),
                 panel_width=args.width,
             )
     except KeyboardInterrupt:

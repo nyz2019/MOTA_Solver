@@ -105,6 +105,7 @@ def probe_windows_process() -> dict:
         errors="replace",
         timeout=5,
         check=False,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
     return {
         "status": "metadata_only" if result.returncode == 0 else "probe_failed",

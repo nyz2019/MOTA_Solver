@@ -962,15 +962,14 @@ class ResidualRouteEnv:
                 mp=new_mp,
                 gold=state.hero.gold + assess.gold,
             )
-            hero_after, lvls = apply_exp_gain(hero_post, assess.exp, self.db)
+            hero_after = replace(hero_post, exp=hero_post.exp + assess.exp)
+            lvls = 0
 
             gains: list[str] = []
             if assess.exp > 0:
                 gains.append(f"EXP+{assess.exp}")
             if assess.gold > 0:
                 gains.append(f"金币+{assess.gold}")
-            if lvls > 0:
-                gains.append(f"升至 Lv.{hero_after.level}!")
             if mp_delta > 0:
                 gains.append(f"MP+{mp_delta}")
 
@@ -982,14 +981,14 @@ class ResidualRouteEnv:
                 hp_lost=state.hp_lost + max(0, net_loss),
                 q_used=state.q_used + q_casts,
                 monsters_killed=state.monsters_killed + 1,
-                levels_gained=state.levels_gained + lvls,
+                levels_gained=state.levels_gained,
                 all_exact=state.all_exact and assess.exact,
                 unverified_skills=state.unverified_skills | frozenset(assess.unverified_skills),
             )
             reason = (
                 f"Q×{q_casts} 较裸打省 {assess.q_hp_saved} HP"
                 if q_casts > 0
-                else (f"触发升级 Lv.{hero_after.level}" if lvls > 0 else "推进通道并积累经验/回魔")
+                else "推进通道并积累资源"
             )
             if assess.overworld_hazards:
                 reason += f"（⚠地图机制：{'/'.join(assess.overworld_hazards)}）"
@@ -1389,8 +1388,6 @@ def plan_live_routes(
         balanced_score = _score_state(env, s0, replayed_end, "balanced_optimal")
 
         why: list[str] = []
-        if replayed_end.levels_gained > 0:
-            why.append(f"路线内升级 +{replayed_end.levels_gained} 级（到达 Lv.{replayed_end.hero.level}），显著降低后续战损")
         if replayed_end.ability_seeds > 0:
             why.append(f"收集 {replayed_end.ability_seeds} 颗能力之种，直接推进挑战目标")
         if end_rooms > init_rooms:

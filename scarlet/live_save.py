@@ -194,7 +194,55 @@ def derive_godot_pass_key(passphrase: str) -> bytes:
     return hashlib.md5(passphrase.encode("utf-8")).hexdigest().encode("ascii")
 
 
-def resolve_save_passphrase(explicit: Optional[str] = None) -> Optional[str]:
+def default_user_config_path() -> Path:
+    """Return the per-user untracked JSON config path for Scarlet Advisor."""
+    env_cfg = os.environ.get("MOTA_SCARLET_CONFIG")
+    if env_cfg:
+        return Path(env_cfg)
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        return Path(appdata) / "ScarletAdvisor" / "config.json"
+    return Path.home() / ".config" / "scarlet_advisor" / "config.json"
+
+
+def load_user_config(config_path: Optional[str | Path] = None) -> dict[str, Any]:
+    """Load the per-user untracked JSON config; returns `{}` if missing or invalid."""
+    path = Path(config_path) if config_path is not None else default_user_config_path()
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_user_config(
+    updates: dict[str, Any],
+    *,
+    remove_keys: tuple[str, ...] = (),
+    config_path: Optional[str | Path] = None,
+) -> Path:
+    """Atomically persist user-local settings outside the repository."""
+    path = Path(config_path) if config_path is not None else default_user_config_path()
+    current = load_user_config(path)
+    for k in remove_keys:
+        current.pop(k, None)
+    for k, v in updates.items():
+        if v is not None:
+            current[k] = v
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = path.with_name(f"{path.name}.tmp")
+    tmp_path.write_text(json.dumps(current, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp_path, path)
+    return path
+
+
+def resolve_save_passphrase(
+    explicit: Optional[str] = None,
+    *,
+    include_user_config: bool = False,
+) -> Optional[str]:
     """Resolve local save passphrase from arg, env vars, or local untracked config."""
     if explicit:
         return explicit
@@ -204,13 +252,15 @@ def resolve_save_passphrase(explicit: Optional[str] = None) -> Optional[str]:
             return val
     cfg_path = os.environ.get("MOTA_SCARLET_CONFIG")
     if cfg_path and Path(cfg_path).is_file():
-        try:
-            cfg = json.loads(Path(cfg_path).read_text(encoding="utf-8"))
-            val = cfg.get("save_passphrase") or cfg.get("save_pass")
-            if isinstance(val, str) and val:
-                return val
-        except (OSError, json.JSONDecodeError):
-            pass
+        cfg = load_user_config(cfg_path)
+        val = cfg.get("save_passphrase") or cfg.get("save_pass")
+        if isinstance(val, str) and val:
+            return val
+    if include_user_config:
+        cfg = load_user_config()
+        val = cfg.get("save_passphrase") or cfg.get("save_pass")
+        if isinstance(val, str) and val:
+            return val
     return None
 
 
@@ -1094,6 +1144,160 @@ def align_snapshot_to_database(
         mission_progress=mission_progress,
         resolved_loadout=loadout,
     )
+
+
+def build_challenge_initial_snapshot(
+    db: ScarletDatabase,
+    challenge_id_or_key: str | int,
+) -> Optional[LiveSaveSnapshot]:
+    """Build a step-0 `LiveSaveSnapshot` for Challenge Mode `C1..C6` from `datasets/scarlet`."""
+    entries = db.index.get("levels", {}).get("challenge", [])
+    needle = str(challenge_id_or_key).strip().casefold()
+    matched: Optional[dict[str, Any]] = None
+    for meta in entries:
+        keys = (
+            str(meta.get("id", "")).casefold(),
+            str(meta.get("mission_key", "")).casefold(),
+            str(meta.get("challenge_name", "")).casefold(),
+            str(meta.get("mission_id", "")).casefold(),
+            str(meta.get("challenge_id", "")).casefold(),
+            f"c{meta.get('challenge_id', '')}".casefold(),
+        )
+        if needle in keys:
+            matched = meta
+            break
+    if matched is None:
+        return None
+
+    lvl = db.load_level(matched["file"])
+    init = lvl.get("initial_state") or {}
+    start_map = str(init.get("start_map") or matched.get("start_map") or "")
+    start_pos = init.get("start_pos") or matched.get("start_pos") or [0, 0]
+    items_map = {
+        str(k): int(v.get("count", v) if isinstance(v, dict) else v)
+        for k, v in (init.get("items") or {}).items()
+    }
+    equip_map = {
+        slot: (str(val["id"]) if isinstance(val, dict) and val.get("id") is not None else (str(val) if val not in (None, "", "0") else None))
+        for slot, val in (init.get("equip") or {}).items()
+    }
+    talents_map = {
+        str(k): int(v.get("level", v) if isinstance(v, dict) else v)
+        for k, v in (init.get("talents") or {}).items()
+    }
+    skills_list = [
+        str(s["id"] if isinstance(s, dict) else s)
+        for s in (init.get("skills") or [])
+    ]
+    return LiveSaveSnapshot.from_save_dict(
+        {
+            "time": 0.0,
+            "gameData": {
+                "level": int(init.get("level", 1)),
+                "hp": int(init.get("hp", 0)),
+                "maxHp": int(init.get("max_hp", 0)),
+                "mp": int(init.get("mp", 0)),
+                "maxMp": int(init.get("max_mp", 0)),
+                "atk": int(init.get("atk", 0)),
+                "def": int(init.get("def", 0)),
+                "mdef": int(init.get("mdef", 0)),
+                "spd": int(init.get("spd", 0)),
+                "exp": int(init.get("exp", 0)),
+                "gold": int(init.get("gold", 0)),
+                "bloodPoint": int(init.get("blood_point", 0)),
+                "hp_pool": int(init.get("hp_pool", 0)),
+                "talent_point": 0,
+                "max_talent_point": 0,
+                "gameDifficulty": int(init.get("difficulty", 1)),
+                "item": items_map,
+                "equip": equip_map,
+                "talent": talents_map,
+                "skill": skills_list,
+                "formula": [],
+                "gameVariables": {
+                    "challengeMode": True,
+                    "SelectMissionId": lvl.get("mission_id"),
+                    "mapName": start_map,
+                    "EnteredMaps": [start_map] if start_map else [],
+                    "skills_battleReady": skills_list,
+                },
+            },
+            "playerData": {
+                "Player": {
+                    "mapKey": start_map,
+                    "position": f"({int(start_pos[0])}, {int(start_pos[1])})",
+                    "direction": 3,
+                }
+            },
+            "mapData": {},
+        },
+        source_path=f"challenge_init:{matched['id']}",
+    )
+
+
+_LOG_ROOM_RE = re.compile(r"^([A-Za-z0-9_-]{2,64})(?:已被卸载，正在重新加载|地图中出现了同类型事件)")
+_LOG_LOAD_RE = re.compile(r"^Load at (\d+)$")
+_LOG_MISSION_RE = re.compile(r"参数对象:(\{.*\})")
+
+
+def detect_godot_log_session_hint(
+    userdata_dir: str | Path,
+    *,
+    after_mtime_ns: int = 0,
+) -> Optional[dict[str, Any]]:
+    """Read-only tail scan of `logs/godot.log` to detect fresh game/challenge entries before first autosave."""
+    log_path = Path(userdata_dir) / "logs" / "godot.log"
+    try:
+        st = log_path.stat()
+    except OSError:
+        return None
+    if st.st_mtime_ns <= after_mtime_ns:
+        return None
+    try:
+        lines = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-160:]
+    except OSError:
+        return None
+
+    last_init_idx = -1
+    last_load_idx = -1
+    loaded_slot: Optional[int] = None
+    mission_id: Optional[int] = None
+    room_hints: list[str] = []
+
+    for idx, raw in enumerate(lines):
+        s = raw.strip()
+        if s in ("enter maingame procedure", "GameManager Initialize"):
+            last_init_idx = idx
+            room_hints.clear()
+            continue
+        m_load = _LOG_LOAD_RE.match(s)
+        if m_load:
+            last_load_idx = idx
+            loaded_slot = int(m_load.group(1))
+            continue
+        m_mis = _LOG_MISSION_RE.search(s)
+        if m_mis:
+            try:
+                obj = json.loads(m_mis.group(1))
+                if isinstance(obj, dict) and isinstance(obj.get("mission_id"), int):
+                    mission_id = int(obj["mission_id"])
+            except json.JSONDecodeError:
+                pass
+            continue
+        m_room = _LOG_ROOM_RE.match(s)
+        if m_room:
+            tok = m_room.group(1)
+            if tok not in room_hints:
+                room_hints.append(tok)
+
+    fresh_game_init = last_init_idx >= 0 and last_init_idx > last_load_idx
+    return {
+        "log_mtime_ns": st.st_mtime_ns,
+        "fresh_game_init": fresh_game_init,
+        "loaded_slot": loaded_slot if last_load_idx >= 0 else None,
+        "mission_id": mission_id,
+        "room_hints": room_hints[-6:],
+    }
 
 
 def main(argv: Optional[list[str]] = None) -> int:

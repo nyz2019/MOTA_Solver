@@ -460,3 +460,379 @@ def test_all_six_challenges_route_planning_replay_valid():
         assert all(r.replay_valid for r in bundle.routes), f"{fname} had invalid replay"
         assert bundle.search_stats["elapsed_ms"] < 2000.0
 
+
+def test_user_config_roundtrip_and_isolation(tmp_path, monkeypatch):
+    from scarlet.live_save import load_user_config, resolve_save_passphrase, save_user_config
+
+    cfg_file = tmp_path / "ScarletAdvisor" / "config.json"
+    monkeypatch.delenv("MOTA_SCARLET_SAVE_PASS", raising=False)
+    monkeypatch.delenv("SCARLET_SAVE_PASS", raising=False)
+    monkeypatch.delenv("MOTA_SCARLET_CONFIG", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path))
+
+    save_user_config({"save_passphrase": "remembered-secret", "userdata_dir": str(tmp_path)}, config_path=cfg_file)
+    loaded = load_user_config(cfg_file)
+    assert loaded["save_passphrase"] == "remembered-secret"
+
+    # Default call MUST ignore user config so unit tests never leak local secrets.
+    assert resolve_save_passphrase(include_user_config=False) is None
+    assert resolve_save_passphrase(include_user_config=True) == "remembered-secret"
+
+    save_user_config({}, remove_keys=("save_passphrase",), config_path=cfg_file)
+    assert "save_passphrase" not in load_user_config(cfg_file)
+
+
+def test_bind_scarlet_server_port_fallback(monkeypatch):
+    import scarlet.companion as companion_mod
+
+    orig_make = companion_mod.make_scarlet_server
+    attempts = []
+
+    def _fake_make(*args, port=8766, **kwargs):
+        attempts.append(port)
+        if port == 8766:
+            raise PermissionError(13, "WinError 10013")
+        return orig_make(*args, port=port, **kwargs)
+
+    monkeypatch.setattr(companion_mod, "make_scarlet_server", _fake_make)
+    server, actual_port, used_fallback = companion_mod.bind_scarlet_server(
+        host="127.0.0.1",
+        port=8766,
+        fallback_ports=[0],
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        assert attempts == [8766, 0]
+        assert used_fallback is True
+        assert actual_port != 8766
+        with urllib.request.urlopen(f"http://127.0.0.1:{actual_port}/health", timeout=2.0) as resp:
+            assert resp.status == 200
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_live_settings_unlock_remember_and_room_map(tmp_path):
+    if not (DEFAULT_SCARLET_DB_DIR / "index.json").is_file():
+        pytest.skip("datasets/scarlet not present")
+    import urllib.error
+    from scarlet.companion import make_scarlet_server
+    from scarlet.live_save import encode_godot_var_string, encrypt_godot_gdec
+
+    userdata = tmp_path / "userdata"
+    userdata.mkdir(parents=True)
+    save_dict = {
+        "time": 1750226300.0,
+        "gameData": {
+            "level": 2,
+            "hp": 1100,
+            "maxHp": 1100,
+            "mp": 10,
+            "maxMp": 10,
+            "atk": 6,
+            "def": 6,
+            "mdef": 3,
+            "spd": 5,
+            "exp": 84,
+            "gold": 182,
+            "bloodPoint": 3,
+            "gameDifficulty": 1,
+            "item": {"1": 2, "2": 0, "3": 0, "4": 0},
+            "equip": {"weapon": "2"},
+            "talent": {"2": 2},
+            "skill": ["10002"],
+            "formula": [],
+            "gameVariables": {
+                "challengeMode": True,
+                "SelectMissionId": 5,
+                "mapName": "Relic_01",
+                "EnteredMaps": ["Relic_01"],
+                "skills_battleReady": ["10002"],
+            },
+        },
+        "playerData": {"Player": {"mapKey": "Relic_01", "position": "(12, 11)", "direction": 3}},
+        "mapData": {},
+    }
+    var_buf = encode_godot_var_string(json.dumps(save_dict, ensure_ascii=False))
+    (userdata / "autoSave1.save").write_bytes(encrypt_godot_gdec(var_buf, passphrase="test-once-pass"))
+
+    cfg_file = tmp_path / "cfg" / "config.json"
+
+    def _post_json(url, body):
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return exc.code, json.loads(exc.read().decode("utf-8"))
+
+    # Server 1: starts with no passphrase
+    s1 = make_scarlet_server(
+        host="127.0.0.1",
+        port=0,
+        userdata_dir=str(userdata),
+        config_path=cfg_file,
+        use_user_config=True,
+    )
+    p1 = s1.server_address[1]
+    t1 = threading.Thread(target=s1.serve_forever, daemon=True)
+    t1.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{p1}/api/scarlet/live_advice", timeout=5.0) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+            assert d["status"] == "PASSPHRASE_REQUIRED"
+            assert d["needs_passphrase"] is True
+
+        # Wrong passphrase rejected without writing config
+        code, body = _post_json(
+            f"http://127.0.0.1:{p1}/api/scarlet/settings",
+            {"save_passphrase": "wrong-pass", "remember": True},
+        )
+        assert code == 400
+        assert body["status"] == "PASSPHRASE_INVALID"
+        assert not cfg_file.exists()
+
+        # Right passphrase accepted, remembered, never echoed back by GET /settings
+        code, body = _post_json(
+            f"http://127.0.0.1:{p1}/api/scarlet/settings",
+            {"save_passphrase": "test-once-pass", "remember": True},
+        )
+        assert code == 200
+        assert body["ok"] is True
+        assert body["remembered"] is True
+        assert cfg_file.is_file()
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{p1}/api/scarlet/settings", timeout=5.0) as resp:
+            raw_settings = resp.read().decode("utf-8")
+            assert "test-once-pass" not in raw_settings
+            sdata = json.loads(raw_settings)
+            assert sdata["has_passphrase"] is True
+            assert sdata["passphrase_source"] == "user_config"
+
+        with urllib.request.urlopen(f"http://127.0.0.1:{p1}/api/scarlet/live_advice", timeout=5.0) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+            assert d["status"] == "OK"
+            assert d["room_map"] is not None
+            assert d["room_map"]["room_id"] == "Relic_01"
+            assert d["room_map"]["width"] == 25
+            assert d["room_map"]["height"] == 15
+            assert d["room_map"]["hero_pos"] == [12, 11]
+    finally:
+        s1.shutdown()
+        s1.server_close()
+        t1.join(timeout=2)
+
+    # Server 2: restarts with NO passphrase arg; remembers from cfg_file
+    s2 = make_scarlet_server(
+        host="127.0.0.1",
+        port=0,
+        userdata_dir=str(userdata),
+        config_path=cfg_file,
+        use_user_config=True,
+    )
+    p2 = s2.server_address[1]
+    t2 = threading.Thread(target=s2.serve_forever, daemon=True)
+    t2.start()
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{p2}/api/scarlet/live_advice", timeout=5.0) as resp:
+            d = json.loads(resp.read().decode("utf-8"))
+            assert d["status"] == "OK"
+    finally:
+        s2.shutdown()
+        s2.server_close()
+        t2.join(timeout=2)
+
+
+def test_window_control_endpoint():
+    from scarlet.companion import make_scarlet_server
+
+    class _DummyCtrl:
+        def __init__(self):
+            self.topmost = True
+            self.dock_side = "right"
+
+        def get_state(self):
+            return {"topmost": self.topmost, "dock_side": self.dock_side, "panel_width": 460, "attached": True}
+
+        def update(self, *, topmost=None, dock_side=None, dock_now=False):
+            if topmost is not None:
+                self.topmost = bool(topmost)
+            if dock_side in ("right", "left", "free"):
+                self.dock_side = dock_side
+            return self.get_state()
+
+    ctrl = _DummyCtrl()
+    server = make_scarlet_server(host="127.0.0.1", port=0, window_controller=ctrl)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/scarlet/window",
+            data=json.dumps({"topmost": False, "dock_side": "left", "dock_now": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True
+            assert data["available"] is True
+            assert data["window_state"]["topmost"] is False
+            assert data["window_state"]["dock_side"] == "left"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_probe_windows_process_no_console_flash(monkeypatch):
+    import subprocess
+    from scarlet import context as ctx_mod
+
+    captured = {}
+
+    def _fake_run(cmd, **kwargs):
+        captured.update(kwargs)
+
+        class _Res:
+            returncode = 0
+            stdout = ""
+
+        return _Res()
+
+    monkeypatch.setattr(ctx_mod.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    ctx_mod.probe_windows_process()
+    assert captured.get("creationflags", 0) == getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def test_qt_app_offscreen_render_and_room_map(tmp_path, monkeypatch):
+    pytest.importorskip("PySide6")
+    if not (DEFAULT_SCARLET_DB_DIR / "index.json").is_file():
+        pytest.skip("datasets/scarlet not present")
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+
+    from PySide6.QtWidgets import QApplication
+    from scarlet.companion import build_room_map_payload
+    from scarlet.qt_app import AdvisorPollResult, ScarletAdvisorWindow
+
+    app = QApplication.instance() or QApplication([])
+    db = ScarletDatabase(DEFAULT_SCARLET_DB_DIR)
+    snap = _make_snapshot(room_id="Relic_01", pos="(12, 11)", hp=1100, atk=6, defense=6)
+    residual = align_snapshot_to_database(snap, db)
+    rm = build_room_map_payload(residual, db)
+    assert rm is not None
+    assert rm["room_id"] == "Relic_01"
+    assert rm["hero_pos"] == [12, 11]
+
+    report = generate_tactical_advice(residual, db, top_k=5, include_routes=True, top_routes=3)
+    win = ScarletAdvisorWindow(
+        db_dir=DEFAULT_SCARLET_DB_DIR,
+        userdata_dir=str(tmp_path),
+        config_path=tmp_path / "cfg.json",
+        persist_enabled=True,
+        auto_start_polling=False,
+    )
+    try:
+        # Initially unlock page (no passphrase configured)
+        win.apply_poll_result(AdvisorPollResult(status="PASSPHRASE_REQUIRED", event="auth_required", hint="test"))
+        assert win.page_stack.currentIndex() == 0
+
+        # Dashboard renders cleanly with live snapshot payload
+        win.apply_poll_result(
+            AdvisorPollResult(
+                status="OK",
+                event="initial",
+                elapsed_ms=12.5,
+                delta_stats={"hp": -20, "gold": 10},
+                advice=report.to_dict(),
+                room_map=rm,
+            )
+        )
+        assert win.page_stack.currentIndex() == 2
+        assert "1100 / 1100" in win.hp_label.text()
+        win.minimap.grab()
+        app.processEvents()
+    finally:
+        win.close()
+
+
+def test_no_mid_campaign_level_up_in_advisor_or_routes():
+    if not (DEFAULT_SCARLET_DB_DIR / "index.json").is_file():
+        pytest.skip("datasets/scarlet not present")
+    db = ScarletDatabase(DEFAULT_SCARLET_DB_DIR)
+    # Give player huge EXP right below Lv.3 threshold; advisor & routes must NOT level up mid-campaign!
+    snap = _make_snapshot(room_id="Relic_01", pos="(12, 11)", hp=1100, atk=6, defense=6, exp=349)
+    residual = align_snapshot_to_database(snap, db)
+    report = generate_tactical_advice(residual, db, top_k=5, include_routes=True, top_routes=3)
+
+    assert report.next_level.get("settled_after_campaign") is True
+    assert not any("Lv." in b.upgrade_label for b in report.breakpoint_radar)
+    assert all(not r.metrics.get("triggers_level_up", False) for r in report.recommendations)
+    assert all(r.recommend_pct >= 1 and r.recommend_pct <= 99 for r in report.recommendations)
+    assert all(r.direction_hint for r in report.recommendations)
+    # Check descending percentages
+    pcts = [r.recommend_pct for r in report.recommendations]
+    assert pcts == sorted(pcts, reverse=True)
+    if report.route_plans and report.route_plans.get("routes"):
+        for rt in report.route_plans["routes"]:
+            assert rt["final_state"]["levels_gained"] == 0
+            assert rt["final_state"]["level"] == 2
+
+
+def test_challenge_initial_snapshot_and_log_hint(tmp_path):
+    if not (DEFAULT_SCARLET_DB_DIR / "index.json").is_file():
+        pytest.skip("datasets/scarlet not present")
+    from scarlet.live_save import build_challenge_initial_snapshot, detect_godot_log_session_hint
+
+    db = ScarletDatabase(DEFAULT_SCARLET_DB_DIR)
+    snap = build_challenge_initial_snapshot(db, "C1_Relic")
+    assert snap is not None
+    assert snap.mode == "challenge"
+    assert snap.room_id == "Relic_00"
+    res = align_snapshot_to_database(snap, db)
+    rep = generate_tactical_advice(res, db, top_k=5, include_routes=False)
+    assert rep.level["id"] == "C1_Relic"
+
+    logs_dir = tmp_path / "logs"
+    logs_dir.mkdir(parents=True)
+    (logs_dir / "godot.log").write_text(
+        "\n".join([
+            "enter mainmenu procedure",
+            "enter maingame procedure",
+            "GameManager Initialize",
+            "Relic_00已被卸载，正在重新加载Relic_00false",
+        ]),
+        encoding="utf-8",
+    )
+    hint = detect_godot_log_session_hint(tmp_path, after_mtime_ns=0)
+    assert hint is not None
+    assert hint["fresh_game_init"] is True
+    assert "Relic_00" in hint["room_hints"]
+
+
+def test_non_overlapping_dock_geometry():
+    from scarlet.desktop_overlay import compute_non_overlapping_dock_geometry
+
+    screen = WindowRect(0, 0, 1707, 1019)
+    # Plenty of room on right: strictly outside game window
+    small_game = WindowRect(0, 40, 1100, 900)
+    geo = compute_non_overlapping_dock_geometry(small_game, panel_width=460, screen_rect=screen, side="right", gap=8, min_width=360)
+    assert geo is not None
+    x, y, w, h = geo
+    assert x >= small_game.right + 8
+    assert x + w <= screen.right
+
+    # Game nearly fills screen: MUST return None rather than covering game!
+    full_game = WindowRect(0, 0, 1600, 1000)
+    assert compute_non_overlapping_dock_geometry(full_game, panel_width=460, screen_rect=screen, side="right", gap=8, min_width=360) is None
+

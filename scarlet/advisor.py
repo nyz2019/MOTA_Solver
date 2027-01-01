@@ -71,6 +71,9 @@ class TacticalRecommendation:
     exact: bool
     reasons: tuple[str, ...]
     metrics: dict[str, Any] = field(default_factory=dict)
+    recommend_pct: int = 0
+    short_tag: str = ""
+    direction_hint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -85,7 +88,51 @@ class TacticalRecommendation:
             "exact": self.exact,
             "reasons": list(self.reasons),
             "metrics": dict(self.metrics),
+            "recommend_pct": self.recommend_pct,
+            "short_tag": self.short_tag,
+            "direction_hint": self.direction_hint,
         }
+
+
+def _compute_direction_hint(
+    hero_pos: tuple[int, int],
+    target_pos: tuple[int, int],
+    hops: int,
+    room_name: str,
+) -> str:
+    if hops > 0:
+        return f"去 {room_name}"
+    dx = int(target_pos[0]) - int(hero_pos[0])
+    dy = int(target_pos[1]) - int(hero_pos[1])
+    dist = abs(dx) + abs(dy)
+    if dist == 0:
+        return "当前格"
+    if dx == 0:
+        return f"{'正上' if dy < 0 else '正下'} {abs(dy)}格"
+    if dy == 0:
+        return f"{'正左' if dx < 0 else '正右'} {abs(dx)}格"
+    vert = "上" if dy < 0 else "下"
+    horiz = "左" if dx < 0 else "右"
+    return f"{horiz}{vert} {dist}格"
+
+
+def _assign_recommend_percentages(ranked: list[TacticalRecommendation]) -> list[TacticalRecommendation]:
+    if not ranked:
+        return ranked
+    if len(ranked) == 1:
+        return [replace(ranked[0], recommend_pct=99)]
+    scores = [float(r.score) for r in ranked]
+    max_s = max(scores)
+    min_s = min(scores)
+    temp = max(55.0, (max_s - min_s) * 0.38)
+    exps = [math.exp((s - max_s) / temp) for s in scores]
+    total = sum(exps) or 1.0
+    raw_pcts = [max(1, min(99, int(round((e / total) * 100.0)))) for e in exps]
+    # Keep displayed percentages non-increasing matching rank order
+    for i in range(1, len(raw_pcts)):
+        if raw_pcts[i] > raw_pcts[i - 1]:
+            raw_pcts[i] = raw_pcts[i - 1]
+    return [replace(r, recommend_pct=raw_pcts[i]) for i, r in enumerate(ranked)]
 
 
 @dataclass(frozen=True)
@@ -422,7 +469,14 @@ def generate_tactical_advice(
     database = db or ScarletDatabase()
     snap = residual.snapshot
     hero = compute_hero_effective_stats(snap, database)
-    next_lvl = forecast_next_level(hero, database)
+    # Leveling settles only after the campaign finishes; never project mid-campaign level-ups.
+    next_lvl = {
+        "settled_after_campaign": True,
+        "at_max_level": True,
+        "exp_to_next": 0,
+        "next_level": hero.level,
+        "gains": {},
+    }
 
     level_info = {
         "category": residual.level_category,
@@ -568,11 +622,22 @@ def generate_tactical_advice(
             if hops > 0:
                 reasons.append(f"位于相邻可达房间【{rname}】（需切换 {hops} 次传送）")
 
+            if ctype in ("ATK", "DEF", "MDEF", "SPD", "ALL"):
+                short_tag = f"+{cval}{ {'ATK':'攻','DEF':'防','MDEF':'盾','SPD':'速','ALL':'全'}[ctype] }"
+            elif ctype == "HPMAX":
+                short_tag = f"+{cval}上限"
+            elif ctype == "HP":
+                short_tag = "满血暂留" if hero.hp >= hero.max_hp else f"回{min(max(0, hero.max_hp - hero.hp), cval)}血"
+            elif ctype == "MP":
+                short_tag = "满蓝暂留" if hero.mp >= hero.max_mp else f"回{min(max(0, hero.max_mp - hero.mp), cval)}蓝"
+            else:
+                short_tag = "免费拾取"
+
             candidates.append(
                 TacticalRecommendation(
                     rank=0,
                     action_type="pickup_consumable",
-                    title=f"拾取 {clabel} +{cval}",
+                    title=f"拿 {clabel} +{cval}",
                     room_id=rid,
                     room_name=rname,
                     pos=pos,
@@ -581,6 +646,8 @@ def generate_tactical_advice(
                     exact=True,
                     reasons=tuple(reasons),
                     metrics={"type": ctype, "value": cval},
+                    short_tag=short_tag,
+                    direction_hint=_compute_direction_hint(snap.pos, pos, hops, rname),
                 )
             )
 
@@ -599,7 +666,7 @@ def generate_tactical_advice(
                 TacticalRecommendation(
                     rank=0,
                     action_type="pickup_item",
-                    title=f"拾取【{iname}】",
+                    title=f"拿 {iname}",
                     room_id=rid,
                     room_name=rname,
                     pos=pos,
@@ -608,6 +675,8 @@ def generate_tactical_advice(
                     exact=True,
                     reasons=tuple(reasons),
                     metrics={"item_id": it.get("item_id"), "is_ability_seed": is_seed},
+                    short_tag=("能力之种" if is_seed else ("免费" + iname[:2] if is_key else "免费道具")),
+                    direction_hint=_compute_direction_hint(snap.pos, pos, hops, rname),
                 )
             )
 
@@ -647,12 +716,6 @@ def generate_tactical_advice(
         )
         loot_tags, loot_val = _describe_loot_bundle(loot)
 
-        # Simulate level-up trigger
-        up_hero, lvls = apply_exp_gain(hero, a.exp, database)
-        lvl_saved = 0
-        if lvls > 0:
-            lvl_saved, _, _ = _evaluate_frontier_hp_saving(hero, up_hero, frontier_monsters, base_assessments)
-
         # Prefer Q-chip variant if it saves substantial HP (>= 25 HP/MP) or turns an unbeatable/lethal fight into a win
         use_q = (
             a.q_casts > 0
@@ -673,7 +736,6 @@ def generate_tactical_advice(
             + a.exp * 1.4
             + a.gold * 0.25
             + loot_val
-            + (lvls * 260.0 + lvl_saved * 0.8)
             - hop_penalty
         )
         if not a.exact:
@@ -682,30 +744,27 @@ def generate_tactical_advice(
         reasons = []
         if use_q:
             action_type = "battle_q"
-            title = f"Q血嗜斩×{a.q_casts} + 击杀【{a.name}】"
+            title = f"Q×{a.q_casts} 打 {a.name}"
+            short_tag = f"Q省{a.q_hp_saved}" if a.q_hp_saved > 0 else f"Q×{a.q_casts}"
             if a.q_kills_without_melee:
-                reasons.append(f"施放 {a.q_casts} 次 Q（-{a.q_mp_cost} MP）直接斩杀并净回血 {-eff_loss} HP")
+                reasons.append(f"放 {a.q_casts} 次 Q（-{a.q_mp_cost}MP）直接斩杀，回 {-eff_loss} 血")
             else:
-                reasons.append(f"先用 {a.q_casts} 次 Q（-{a.q_mp_cost} MP）削血再平A，净损 {eff_loss} HP（比纯平A省 {a.q_hp_saved} HP）")
+                reasons.append(f"放 {a.q_casts} 次 Q 再打，损 {eff_loss} 血（比硬打省 {a.q_hp_saved}）")
         else:
             action_type = "battle"
-            title = f"击杀【{a.name}】"
+            title = f"打 {a.name}"
+            short_tag = "零损" if eff_loss == 0 else f"损{eff_loss}"
             if eff_loss == 0:
-                reasons.append(f"零战损击杀，获得 {a.exp} EXP / {a.gold} 金币")
+                reasons.append(f"零损击杀，得 {a.gold} 金币")
             else:
-                reasons.append(f"战损 {eff_loss} HP（战后余 {hero.hp - eff_loss} HP），获得 {a.exp} EXP / {a.gold} 金币")
+                reasons.append(f"损 {eff_loss} 血（剩 {hero.hp - eff_loss}），得 {a.gold} 金币")
 
-        if lvls > 0:
-            reasons.append(
-                f"击杀后立即触发升级 Lv.{hero.level}→Lv.{up_hero.level}"
-                + (f"（前沿怪合计再减损 {lvl_saved} HP）" if lvl_saved > 0 else "")
-            )
         if loot_tags:
-            reasons.append(f"打通后直接解锁：{', '.join(loot_tags[:4])}")
+            reasons.append(f"打通后解锁：{', '.join(loot_tags[:3])}")
         if not a.exact:
-            reasons.append(f"注意：含未源码校验特性（{', '.join(a.unverified_skills)}），战损为近似值")
+            reasons.append(f"含未校验特技（{', '.join(a.unverified_skills)}），伤害为近似值")
         if hops > 0:
-            reasons.append(f"位于可达房间【{rname}】（需切换 {hops} 次传送）")
+            reasons.append(f"位于【{rname}】（传送 {hops} 次）")
 
         candidates.append(
             TacticalRecommendation(
@@ -725,10 +784,12 @@ def generate_tactical_advice(
                     "melee_loss": a.loss,
                     "exp": a.exp,
                     "gold": a.gold,
-                    "triggers_level_up": lvls > 0,
+                    "triggers_level_up": False,
                     "q_casts": a.q_casts if use_q else 0,
                     "q_mp_cost": a.q_mp_cost if use_q else 0,
                 },
+                short_tag=short_tag,
+                direction_hint=_compute_direction_hint(snap.pos, a.pos, hops, rname),
             )
         )
 
@@ -792,7 +853,7 @@ def generate_tactical_advice(
                     TacticalRecommendation(
                         rank=0,
                         action_type="open_door",
-                        title=f"开启【{cname}】门",
+                        title=f"开 {cname.replace('钥匙', '门')}",
                         room_id=rid,
                         room_name=rname,
                         pos=pos,
@@ -805,6 +866,8 @@ def generate_tactical_advice(
                             "uses_blood_point": can_open_with_bp,
                             "behind_loot": loot_tags,
                         },
+                        short_tag=("血点开" if can_open_with_bp else f"开{cname[:1]}门"),
+                        direction_hint=_compute_direction_hint(snap.pos, pos, hops, rname),
                     )
                 )
 
@@ -818,19 +881,6 @@ def generate_tactical_advice(
         ("+3 防御", {"def": 3}, replace(hero, defense=hero.defense + 3)),
         ("+1 速度", {"spd": 1}, replace(hero, spd=hero.spd + 1)),
     ]
-    if not next_lvl.get("at_max_level"):
-        g = next_lvl["gains"]
-        lvl_hero = replace(
-            hero,
-            level=hero.level + 1,
-            atk=hero.atk + g["atk"],
-            defense=hero.defense + g["def"],
-            mdef=hero.mdef + g["mdef"],
-            spd=hero.spd + g["spd"],
-            max_hp=hero.max_hp + g["max_hp"],
-            hp=hero.hp + g["max_hp"],
-        )
-        radar_probes.append((f"升至 Lv.{hero.level + 1}（差 {next_lvl['exp_to_next']} EXP）", g, lvl_hero))
 
     breakpoint_radar: list[BreakpointEntry] = []
     for label, deltas, probe_hero in radar_probes:
@@ -893,9 +943,10 @@ def generate_tactical_advice(
     if not any(c.action_type in ("pickup_consumable", "pickup_item", "battle", "battle_q") for c in candidates):
         warnings.append("当前可达范围内无可存活击杀的怪物或免费资源，请检查是否需要开门、切房或使用血点/回退。")
 
-    # Rank and trim Top-K
+    # Rank, trim Top-K, and compute StS2-style recommendation percentages
     candidates.sort(key=lambda c: (c.score, -c.room_hops), reverse=True)
     ranked = [replace(c, rank=i + 1) for i, c in enumerate(candidates[: max(1, top_k)])]
+    ranked = _assign_recommend_percentages(ranked)
     q_what_if.sort(key=lambda x: x["hp_saved_per_mp"], reverse=True)
     door_what_if.sort(key=lambda x: x["loot_value"], reverse=True)
 
@@ -946,7 +997,7 @@ def format_advice_text(report: TacticalAdviceReport) -> str:
         f"攻 {h['atk']} 防 {h['def']} 盾 {h['mdef']} 速 {h['spd']} | "
         f"黄/蓝/红/绿钥匙 {h['keys']['yellow']}/{h['keys']['blue']}/{h['keys']['red']}/{h['keys']['green']} | 血点 {h['blood_point']}",
     ]
-    if not nl.get("at_max_level"):
+    if not nl.get("at_max_level") and not nl.get("settled_after_campaign"):
         lines.append(
             f"升级: 距 Lv.{nl['next_level']} 还差 {nl['exp_to_next']} EXP "
             f"(+{nl['gains']['atk']}攻 +{nl['gains']['def']}防 +{nl['gains']['mdef']}盾 +{nl['gains']['spd']}速 +{nl['gains']['max_hp']}上限)"
