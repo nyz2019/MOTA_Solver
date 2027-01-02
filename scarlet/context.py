@@ -178,8 +178,10 @@ class ContextTracker:
         p = self.process
         return bool(
             p.running
-            and p.pid
-            and p.image_name
+            and isinstance(p.pid, int)
+            and not isinstance(p.pid, bool)
+            and p.pid != 0
+            and isinstance(p.image_name, str)
             and p.image_name.casefold() == TARGET_EXECUTABLE.casefold()
         )
 
@@ -215,7 +217,7 @@ class ContextTracker:
         if self.frame is not None and cues.observed_at_ms < self.frame.observed_at_ms:
             return False
         self.frame = cues
-        if cues.verification_source in VERIFIED_SOURCES and any(
+        if isinstance(cues.verification_source, str) and cues.verification_source in VERIFIED_SOURCES and any(
             x is not None
             for x in (
                 cues.verified_chapter,
@@ -283,7 +285,7 @@ class ContextTracker:
 
         out["fresh_frame"] = True
         out["frame_source_ref"] = f.source_ref
-        trusted = f.verification_source in VERIFIED_SOURCES
+        trusted = isinstance(f.verification_source, str) and f.verification_source in VERIFIED_SOURCES
         if trusted:
             out["chapter_id"] = f.verified_chapter
             out["story_checkpoint_id"] = f.verified_story_checkpoint
@@ -337,7 +339,7 @@ class ContextTracker:
             if f.puzzle_map_cues is True:
                 out["reasons"].append("tower-like map cues present; exact activity not established")
 
-        if trusted and f.verified_activity in EXACT_ACTIVITIES:
+        if trusted and isinstance(f.verified_activity, str) and f.verified_activity in EXACT_ACTIVITIES:
             out["activity"] = f.verified_activity
             out["confidence"] = "verified_annotation"
         elif out["activity_candidates"]:

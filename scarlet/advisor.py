@@ -2,7 +2,7 @@
 
 Given any live `ScarletResidualState` (from `scarlet.live_save`), produces:
 1. Top-K ranked tactical recommendations with concrete quantitative reasons;
-2. Breakpoint & turn-reduction radar (+ATK / +DEF / +SPD / Next Level);
+2. Breakpoint & turn-reduction radar (+ATK / +DEF / +SPD);
 3. What-If analysis (doors, Q map skill, and owned equipment swaps in Main/Side);
 4. Risk warnings and honest verification flags for unverified enemy traits.
 """
@@ -14,8 +14,17 @@ from dataclasses import dataclass, field, replace
 import json
 import math
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
+from scarlet.key_planner import (
+    DoorRoomContext,
+    KEY_ITEM_ID_TO_NAME,
+    canonical_door_id,
+    canonical_key_name,
+    classify_door,
+    get_map_key_exchange_policy,
+    summarize_campaign_key_economy,
+)
 from scarlet.live_save import (
     DEFAULT_SCARLET_DB_DIR,
     LiveSaveSnapshot,
@@ -30,11 +39,12 @@ from scarlet.universal_rules import (
     BattleAssessment,
     HeroEffectiveStats,
     RoomCombatContext,
-    apply_exp_gain,
     assess_monster_combat,
+    can_open_door_with_bp,
     compute_hero_effective_stats,
     compute_room_combat_context,
-    forecast_next_level,
+    is_allied_unit,
+    soul_water_capabilities,
 )
 
 _DOOR_KEY_MAP = {
@@ -74,9 +84,10 @@ class TacticalRecommendation:
     recommend_pct: int = 0
     short_tag: str = ""
     direction_hint: str = ""
+    door_classification: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "rank": self.rank,
             "action_type": self.action_type,
             "title": self.title,
@@ -92,6 +103,9 @@ class TacticalRecommendation:
             "short_tag": self.short_tag,
             "direction_hint": self.direction_hint,
         }
+        if self.door_classification is not None:
+            out["door_classification"] = dict(self.door_classification)
+        return out
 
 
 def _compute_direction_hint(
@@ -165,6 +179,9 @@ class TacticalAdviceReport:
     warnings: list[str]
     frontier_summary: dict[str, Any]
     route_plans: Optional[dict[str, Any]] = None
+    key_exchange_policy: Optional[dict[str, Any]] = None
+    key_economy: Optional[dict[str, Any]] = None
+    story_plan: Optional[dict[str, Any]] = None
 
     def to_dict(self) -> dict[str, Any]:
         out = {
@@ -180,7 +197,106 @@ class TacticalAdviceReport:
         }
         if self.route_plans is not None:
             out["route_plans"] = dict(self.route_plans)
+        if self.key_exchange_policy is not None:
+            out["key_exchange_policy"] = dict(self.key_exchange_policy)
+        if self.key_economy is not None:
+            out["key_economy"] = dict(self.key_economy)
+        if self.story_plan is not None:
+            out["story_plan"] = dict(self.story_plan)
         return out
+
+
+def _is_challenge_residual(residual: ScarletResidualState) -> bool:
+    return (
+        residual.snapshot.mode == "challenge"
+        or residual.level_category == "challenge"
+        or (residual.level_id or "").startswith("C")
+    )
+
+
+def _resolve_story_mission_id_from_snapshot(
+    snap: LiveSaveSnapshot,
+    db: ScarletDatabase,
+) -> Optional[str]:
+    """If `snap.mission_id` matches a main/side Story campaign, return its canonical level ID."""
+    if snap.mission_id is None:
+        return None
+    for cat in ("main", "side"):
+        for meta in db.index.get("levels", {}).get(cat, ()):
+            if meta.get("mission_id") == snap.mission_id:
+                mid = str(meta.get("id") or "")
+                if mid:
+                    return mid
+    return None
+
+
+def _is_known_level_id(target_map_id: str, db: ScarletDatabase) -> bool:
+    needle = target_map_id.strip()
+    needle_low = needle.lower()
+    levels = db.index.get("levels", {})
+    for cat in ("main", "side", "challenge", "hub"):
+        for meta in levels.get(cat, ()):
+            lid = str(meta.get("id") or "")
+            mkey = str(meta.get("mission_key") or "")
+            if needle in (lid, mkey) or needle_low in (lid.lower(), mkey.lower()):
+                return True
+    return False
+
+
+def _build_optional_story_plan(
+    residual: ScarletResidualState,
+    db: ScarletDatabase,
+    *,
+    include_story_plan: Optional[bool],
+    story_target_map_id: Optional[str],
+    story_sell_refund_ratio: float,
+    story_budget_gold: Optional[int],
+) -> Optional[dict[str, Any]]:
+    if include_story_plan is False:
+        return None
+
+    is_challenge = _is_challenge_residual(residual)
+    explicit_target = story_target_map_id.strip() if story_target_map_id is not None else None
+    if explicit_target is not None and not _is_known_level_id(explicit_target, db):
+        raise ValueError(f"Unknown target_map_id: {explicit_target!r}")
+
+    mission_target = _resolve_story_mission_id_from_snapshot(residual.snapshot, db)
+    level_id = (residual.level_id or "").strip() or None
+
+    target_map_id: Optional[str] = None
+    if include_story_plan is True:
+        if is_challenge:
+            target_map_id = explicit_target or level_id or mission_target
+        elif residual.level_category == "hub":
+            target_map_id = explicit_target or mission_target or level_id
+        elif residual.level_file:
+            target_map_id = explicit_target or level_id or mission_target
+        else:
+            target_map_id = explicit_target or mission_target
+    else:
+        # include_story_plan is None (auto)
+        if is_challenge:
+            return None
+        if residual.level_category in ("main", "side"):
+            target_map_id = explicit_target or level_id
+        elif residual.level_category == "hub":
+            target_map_id = explicit_target or mission_target
+        else:
+            target_map_id = explicit_target or mission_target
+
+    if not target_map_id:
+        return None
+
+    from scarlet.story_planner import plan_story_loadout_and_points
+
+    plan = plan_story_loadout_and_points(
+        residual.snapshot,
+        target_map_id,
+        db,
+        sell_refund_ratio=story_sell_refund_ratio,
+        budget_gold=story_budget_gold,
+    )
+    return plan.to_dict()
 
 
 def _ev_pos(ev: dict[str, Any]) -> Optional[tuple[int, int]]:
@@ -196,6 +312,8 @@ def _room_bfs_frontier(
     starts: list[tuple[int, int]],
     *,
     ignore_blocking_pos: Optional[tuple[int, int]] = None,
+    cleared_events: Optional[frozenset[str]] = None,
+    difficulty: int = 1,
 ) -> tuple[set[tuple[int, int]], dict[str, list[dict[str, Any]]]]:
     width = int(static_room.get("width", 25))
     height = int(static_room.get("height", 15))
@@ -204,19 +322,56 @@ def _room_bfs_frontier(
         for cell in static_room.get(layer, ()):
             blocked.add((int(cell[0]), int(cell[1])))
 
+    cleared_wall_pts: list[tuple[int, int]] = []
+    if cleared_events:
+        for d in static_room.get("doors", ()):
+            if difficulty == 1 and d.get("easy_only"):
+                continue
+            ev_name = str(d.get("event") or "")
+            if ev_name and ev_name in cleared_events:
+                p = _ev_pos(d)
+                if p is not None and p in blocked:
+                    blocked.discard(p)
+                    cleared_wall_pts.append(p)
+        for m in static_room.get("monsters", ()):
+            if difficulty == 1 and m.get("easy_only"):
+                continue
+            ev_name = str(m.get("event") or "")
+            if ev_name and ev_name in cleared_events and not is_allied_unit(m.get("skills") or ()):
+                p = _ev_pos(m)
+                if p is not None and p in blocked:
+                    blocked.discard(p)
+                    cleared_wall_pts.append(p)
+
+    allied_positions: set[tuple[int, int]] = set()
     monster_by_pos: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for m in residual_room.monsters:
         p = _ev_pos(m)
-        if p is not None and p != ignore_blocking_pos:
-            monster_by_pos.setdefault(p, []).append(m)
+        if p is None or not (0 <= p[0] < width and 0 <= p[1] < height):
+            continue
+        if is_allied_unit(m.get("skills") or ()):
+            blocked.add(p)
+            allied_positions.add(p)
+            continue
+        if p == ignore_blocking_pos:
+            if p not in allied_positions:
+                blocked.discard(p)
+            continue
+        monster_by_pos.setdefault(p, []).append(m)
 
     door_by_pos: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for d in residual_room.doors:
         p = _ev_pos(d)
-        if p is not None and p != ignore_blocking_pos:
-            door_by_pos.setdefault(p, []).append(d)
+        if p is None or not (0 <= p[0] < width and 0 <= p[1] < height):
+            continue
+        if p == ignore_blocking_pos:
+            if p not in allied_positions:
+                blocked.discard(p)
+            continue
+        door_by_pos.setdefault(p, []).append(d)
 
     passable_by_pos: dict[tuple[int, int], list[tuple[str, dict[str, Any]]]] = {}
+    bound_passable_pts: list[tuple[int, int]] = []
     for cat, evs in (
         ("items", residual_room.items),
         ("consumables", residual_room.consumables),
@@ -228,23 +383,32 @@ def _room_bfs_frontier(
             p = _ev_pos(ev)
             if p is not None:
                 passable_by_pos.setdefault(p, []).append((cat, ev))
-                if cat == "teleports":
+                if cat in ("items", "consumables", "teleports"):
+                    bound_passable_pts.append(p)
+                if cat == "teleports" and p not in allied_positions:
                     blocked.discard(p)
     for sp in starts:
         blocked.discard(sp)
 
+    # Exclude off-map Godot trigger/cutscene/aura entities and out-of-bounds tiles from the
+    # active bounding box (matching `route_advisor._compile_room` and `key_planner._active_bounds`)
+    # so BFS cannot wrap through unpadded outer void margins while still collecting in-bounds
+    # specials/traps_gears via `passable_by_pos`.
     all_pts: list[tuple[int, int]] = (
         list(blocked)
         + list(monster_by_pos.keys())
         + list(door_by_pos.keys())
-        + list(passable_by_pos.keys())
+        + bound_passable_pts
+        + cleared_wall_pts
         + list(starts)
+        + ([ignore_blocking_pos] if ignore_blocking_pos is not None else [])
     )
-    if all_pts:
-        min_x = max(0, min(p[0] for p in all_pts))
-        max_x = min(width - 1, max(p[0] for p in all_pts))
-        min_y = max(0, min(p[1] for p in all_pts))
-        max_y = min(height - 1, max(p[1] for p in all_pts))
+    in_bounds_pts = [p for p in all_pts if 0 <= p[0] < width and 0 <= p[1] < height]
+    if in_bounds_pts:
+        min_x = min(p[0] for p in in_bounds_pts)
+        max_x = max(p[0] for p in in_bounds_pts)
+        min_y = min(p[1] for p in in_bounds_pts)
+        max_y = max(p[1] for p in in_bounds_pts)
     else:
         min_x, max_x, min_y, max_y = 0, width - 1, 0, height - 1
 
@@ -273,13 +437,15 @@ def _room_bfs_frontier(
             if not (min_x <= nx <= max_x and min_y <= ny <= max_y):
                 continue
             np = (nx, ny)
-            if np in blocked:
+            if np in allied_positions:
                 continue
             if np in monster_by_pos or np in door_by_pos:
                 if np not in seen_blocking:
                     seen_blocking.add(np)
                     frontier["monsters"].extend(monster_by_pos.get(np, ()))
                     frontier["doors"].extend(door_by_pos.get(np, ()))
+                continue
+            if np in blocked:
                 continue
             if np not in visited:
                 visited.add(np)
@@ -312,7 +478,13 @@ def _collect_mission_frontier(
         rroom = residual.rooms.get(rid)
         if sroom is None or rroom is None:
             continue
-        vis, front = _room_bfs_frontier(sroom, rroom, sorted(room_entries[rid]))
+        vis, front = _room_bfs_frontier(
+            sroom,
+            rroom,
+            sorted(room_entries[rid]),
+            cleared_events=residual.snapshot.cleared_events_by_room.get(rid, frozenset()),
+            difficulty=int(residual.snapshot.difficulty),
+        )
         room_visited[rid] = vis
         room_frontiers[rid] = front
 
@@ -348,6 +520,9 @@ def _lookahead_behind_blocker(
     base_visited: set[tuple[int, int]],
     base_entries: set[tuple[int, int]],
     blocker_pos: tuple[int, int],
+    *,
+    cleared_events: Optional[frozenset[str]] = None,
+    difficulty: int = 1,
 ) -> dict[str, Any]:
     """Compute newly reachable items/consumables/teleports/monsters immediately behind a blocker."""
     vis_after, front_after = _room_bfs_frontier(
@@ -355,6 +530,8 @@ def _lookahead_behind_blocker(
         residual_room,
         sorted(base_entries),
         ignore_blocking_pos=blocker_pos,
+        cleared_events=cleared_events,
+        difficulty=difficulty,
     )
     new_tiles = vis_after - base_visited
     if not new_tiles:
@@ -434,11 +611,7 @@ def _evaluate_frontier_hp_saving(
             upgraded_hero,
             m,
             room_id=rid,
-            aura_max_hp_bonus=rctx.aura_max_hp_bonus,
-            aura_atk_bonus=rctx.aura_atk_bonus,
-            remnant_kills_on_map=rctx.remnant_kills_on_map,
-            alive_remnants_on_map=rctx.alive_remnants,
-            alive_ice_on_map=rctx.alive_ice_elements,
+            room_ctx=rctx,
             evaluate_q_chip=False,
         )
         if base.loss is None and new_a.loss is not None and new_a.loss < upgraded_hero.hp:
@@ -464,11 +637,49 @@ def generate_tactical_advice(
     include_routes: bool = True,
     top_routes: int = 4,
     route_horizon: int = 7,
+    include_story_plan: Optional[bool] = None,
+    story_target_map_id: Optional[str] = None,
+    story_sell_refund_ratio: float = 0.50,
+    story_budget_gold: Optional[int] = None,
+    route_backend: Literal["auto", "python", "rust"] = "auto",
+    route_beam_width: int = 32,
+    route_time_budget_ms: float = 400.0,
+    route_blood_pool_fill_ratio: Optional[float] = None,
 ) -> TacticalAdviceReport:
     """Generate Top-K explainable recommendations, multi-step routes, breakpoint radar, and What-If analysis."""
+    if include_story_plan is not None and not isinstance(include_story_plan, bool):
+        raise ValueError(f"include_story_plan must be bool or None, got {include_story_plan!r}")
+    if story_target_map_id is not None:
+        if not isinstance(story_target_map_id, str) or not story_target_map_id.strip():
+            raise ValueError(
+                f"story_target_map_id must be a non-empty string or None, got {story_target_map_id!r}"
+            )
+    if (
+        isinstance(story_sell_refund_ratio, bool)
+        or not isinstance(story_sell_refund_ratio, (int, float))
+        or not math.isfinite(float(story_sell_refund_ratio))
+        or not (0.0 <= float(story_sell_refund_ratio) < 1.0)
+    ):
+        raise ValueError(
+            f"story_sell_refund_ratio must be a finite float in [0.0, 1.0), got {story_sell_refund_ratio!r}"
+        )
+    if story_budget_gold is not None:
+        if isinstance(story_budget_gold, bool) or not isinstance(story_budget_gold, int) or story_budget_gold < 0:
+            raise ValueError(f"story_budget_gold must be a non-negative int or None, got {story_budget_gold!r}")
+    if not isinstance(route_backend, str) or route_backend not in ("auto", "python", "rust"):
+        raise ValueError(
+            f"Unsupported route_backend {route_backend!r}; expected one of 'auto', 'python', or 'rust'"
+        )
+    if include_routes:
+        from scarlet.route_advisor import resolve_route_backend
+
+        resolve_route_backend(route_backend)
+
     database = db or ScarletDatabase()
     snap = residual.snapshot
     hero = compute_hero_effective_stats(snap, database)
+    soul_water = soul_water_capabilities(snap.items)
+    has_blood_pool = int(snap.items.get("10", snap.items.get(10, 0)) or 0) > 0
     # Leveling settles only after the campaign finishes; never project mid-campaign level-ups.
     next_lvl = {
         "settled_after_campaign": True,
@@ -492,6 +703,9 @@ def generate_tactical_advice(
         "level": hero.level,
         "hp": hero.hp,
         "max_hp": hero.max_hp,
+        "hp_pool": hero.hp_pool,
+        "has_blood_pool": has_blood_pool,
+        "soul_water_level": soul_water.level,
         "mp": hero.mp,
         "max_mp": hero.max_mp,
         "atk": hero.atk,
@@ -506,7 +720,18 @@ def generate_tactical_advice(
         "has_blood_slash": hero.has_blood_slash,
     }
 
+    key_policy = get_map_key_exchange_policy(residual.level_id or "", database)
+    key_policy_dict = key_policy.to_dict()
+
     if not residual.level_file:
+        story_plan_early = _build_optional_story_plan(
+            residual,
+            database,
+            include_story_plan=include_story_plan,
+            story_target_map_id=story_target_map_id,
+            story_sell_refund_ratio=float(story_sell_refund_ratio),
+            story_budget_gold=story_budget_gold,
+        )
         return TacticalAdviceReport(
             level=level_info,
             hero=hero_dict,
@@ -517,10 +742,13 @@ def generate_tactical_advice(
             what_if={"doors": [], "q_skill": [], "equip_swaps": []},
             warnings=[f"当前房间 {snap.room_id!r} 未匹配到关卡数据库，无法生成拓扑建议。"],
             frontier_summary={"reachable_rooms": 0},
+            key_exchange_policy=key_policy_dict,
+            story_plan=story_plan_early,
         )
 
     level_data = database.load_level(residual.level_file)
     static_rooms = level_data.get("rooms", {})
+    key_economy = summarize_campaign_key_economy(residual, database, include_classifications=False)
     mf = _collect_mission_frontier(residual, level_data, max_room_hops=max_room_hops)
     room_hops: dict[str, int] = mf["room_hops"]
     room_frontiers: dict[str, dict[str, list[dict[str, Any]]]] = mf["room_frontiers"]
@@ -538,6 +766,8 @@ def generate_tactical_advice(
         rroom = residual.rooms[rid]
         rctx = compute_room_combat_context(rroom, static_rooms.get(rid), enemies_codex)
         for m in front["monsters"]:
+            if is_allied_unit(m.get("skills") or ()):
+                continue
             ev_name = str(m.get("event") or "")
             key = (rid, ev_name)
             if key in base_assessments:
@@ -547,11 +777,7 @@ def generate_tactical_advice(
                 hero,
                 m,
                 room_id=rid,
-                aura_max_hp_bonus=rctx.aura_max_hp_bonus,
-                aura_atk_bonus=rctx.aura_atk_bonus,
-                remnant_kills_on_map=rctx.remnant_kills_on_map,
-                alive_remnants_on_map=rctx.alive_remnants,
-                alive_ice_on_map=rctx.alive_ice_elements,
+                room_ctx=rctx,
                 evaluate_q_chip=True,
             )
             base_assessments[key] = assessment
@@ -601,12 +827,20 @@ def generate_tactical_advice(
             elif ctype == "HP":
                 missing_hp = max(0, hero.max_hp - hero.hp)
                 if missing_hp == 0:
-                    score = 60.0 - hop_penalty
-                    reasons.append(f"当前满血（{hero.hp}/{hero.max_hp}），建议暂留该 +{cval} 血瓶避免溢出浪费")
+                    if has_blood_pool:
+                        score = 315.0 + cval * 0.25 - hop_penalty
+                        reasons.append(f"持有【血精石】，当前满血拾取 +{cval} 血瓶将 1:1 溢出存入血池，无浪费")
+                    else:
+                        score = 60.0 - hop_penalty
+                        reasons.append(f"当前满血（{hero.hp}/{hero.max_hp}），建议暂留该 +{cval} 血瓶避免溢出浪费")
                 else:
                     eff_heal = min(missing_hp, cval)
-                    score = 320.0 + eff_heal * 0.5 - hop_penalty
-                    reasons.append(f"零战损回复 {eff_heal} HP（缺血 {missing_hp}，血瓶面额 {cval}）")
+                    overflow = max(0, cval - eff_heal)
+                    score = 320.0 + eff_heal * 0.5 + (overflow * 0.25 if has_blood_pool else 0.0) - hop_penalty
+                    if has_blood_pool and overflow > 0:
+                        reasons.append(f"零战损回复 {eff_heal} HP，溢出 {overflow} 自动存入血池")
+                    else:
+                        reasons.append(f"零战损回复 {eff_heal} HP（缺血 {missing_hp}，血瓶面额 {cval}）")
             elif ctype == "MP":
                 missing_mp = max(0, hero.max_mp - hero.mp)
                 if missing_mp == 0:
@@ -627,7 +861,10 @@ def generate_tactical_advice(
             elif ctype == "HPMAX":
                 short_tag = f"+{cval}上限"
             elif ctype == "HP":
-                short_tag = "满血暂留" if hero.hp >= hero.max_hp else f"回{min(max(0, hero.max_hp - hero.hp), cval)}血"
+                if hero.hp >= hero.max_hp:
+                    short_tag = f"入血池+{cval}" if has_blood_pool else "满血暂留"
+                else:
+                    short_tag = f"回{min(max(0, hero.max_hp - hero.hp), cval)}血"
             elif ctype == "MP":
                 short_tag = "满蓝暂留" if hero.mp >= hero.max_mp else f"回{min(max(0, hero.max_mp - hero.mp), cval)}蓝"
             else:
@@ -713,6 +950,8 @@ def generate_tactical_advice(
             room_visited[rid],
             room_entries[rid],
             a.pos,
+            cleared_events=snap.cleared_events_by_room.get(rid, frozenset()),
+            difficulty=int(snap.difficulty),
         )
         loot_tags, loot_val = _describe_loot_bundle(loot)
 
@@ -730,10 +969,10 @@ def generate_tactical_advice(
         eff_loss = a.q_net_hp_loss if use_q else a.loss
         assert eff_loss is not None
 
+        # Leveling settles only after the campaign ends; never bias mid-stage battle scoring by EXP.
         score = (
             350.0
             - eff_loss * 1.15
-            + a.exp * 1.4
             + a.gold * 0.25
             + loot_val
             - hop_penalty
@@ -793,18 +1032,53 @@ def generate_tactical_advice(
             )
         )
 
-    # 3. Frontier doors (Key vs Blood-Point What-If)
+    # 3. Frontier doors (Key vs Blood-Point What-If + DoorClassification)
+    items_codex = database.get_codex("items").get("entries", {})
+    frontier_ability_doors: list[str] = []
+    seen_frontier_doors: set[tuple[str, tuple[int, int]]] = set()
     for rid, front in room_frontiers.items():
         hops = room_hops[rid]
         rname = residual.rooms[rid].map_name
         hop_penalty = hops * 35.0
-        for d in front["doors"]:
-            pos = _ev_pos(d) or (0, 0)
+        room_dctx = DoorRoomContext(
+            room_id=rid,
+            static_room=static_rooms[rid],
+            residual_room=residual.rooms[rid],
+            reachable_tiles=frozenset(room_visited[rid]),
+            entry_positions=tuple(room_entries[rid]),
+            enemies_codex=enemies_codex,
+            items_codex=items_codex,
+            difficulty=int(snap.difficulty),
+        )
+        dedup_by_pos: dict[tuple[int, int], dict[str, Any]] = {}
+        for raw_d in front["doors"]:
+            dpos = _ev_pos(raw_d) or (0, 0)
+            prev_d = dedup_by_pos.get(dpos)
+            if prev_d is None:
+                dedup_by_pos[dpos] = raw_d
+            else:
+                prev_cid = int(prev_d.get("check_item_id", 0) or 0)
+                cur_cid = int(raw_d.get("check_item_id", 0) or 0)
+                if prev_cid == 0 and cur_cid > 0:
+                    dedup_by_pos[dpos] = raw_d
+
+        for pos, d in dedup_by_pos.items():
+            dedup_key = (rid, pos)
+            if dedup_key in seen_frontier_doors:
+                continue
+            seen_frontier_doors.add(dedup_key)
+
             cid = int(d.get("check_item_id", 0) or 0)
-            cval = int(d.get("check_item_value", 1) or 1)
-            cname = str(d.get("check_item_name") or f"机关门#{cid}")
+            raw_cval = d.get("check_item_value")
+            cval = max(1, int(raw_cval or 1)) if cid in _DOOR_KEY_MAP else max(0, int(raw_cval or 0))
+            cname = canonical_key_name(cid, str(d.get("check_item_name") or ""))
             key_color = _DOOR_KEY_MAP.get(cid)
             have_keys = snap.keys.get(key_color, 0) if key_color else 0
+            door_id = canonical_door_id(rid, d)
+            door_cls = classify_door(door_id, room_dctx)
+            cls_dict = door_cls.to_dict()
+            if door_cls.kind == "ability_door":
+                frontier_ability_doors.append(door_id)
 
             loot = _lookahead_behind_blocker(
                 static_rooms[rid],
@@ -812,22 +1086,52 @@ def generate_tactical_advice(
                 room_visited[rid],
                 room_entries[rid],
                 pos,
+                cleared_events=snap.cleared_events_by_room.get(rid, frozenset()),
+                difficulty=int(snap.difficulty),
             )
             loot_tags, loot_val = _describe_loot_bundle(loot)
 
+            cost_item = bool(d.get("cost_item", True))
             can_open_with_key = (key_color is not None and have_keys >= cval)
-            can_open_with_bp = (key_color in ("yellow", "blue", "red") and not can_open_with_key and hero.blood_point >= cval)
+            can_open_with_bp, bp_cost = (
+                can_open_door_with_bp(snap.items, cid, cval, hero.blood_point)
+                if (not can_open_with_key and cost_item and key_color is not None)
+                else (False, 0)
+            )
+            is_mandatory_prog = (
+                door_cls.kind == "mandatory_progression"
+                and (
+                    door_cls.guards_progression
+                    or door_cls.guards_portal
+                    or door_cls.guards_seed
+                    or door_cls.guards_boss
+                    or door_cls.guards_exp_monster
+                )
+            )
 
             if can_open_with_key:
-                cost_desc = f"消耗 {cval} 把{cname}（余 {have_keys - cval}）"
-                cost_penalty = {"yellow": 65.0, "blue": 140.0, "red": 240.0, "green": 200.0}.get(key_color or "", 100.0) * cval
-                verdict = "推荐开启" if loot_val >= cost_penalty else "建议暂缓"
+                if cost_item:
+                    cost_desc = f"消耗 {cval} 把{cname}（余 {have_keys - cval}）"
+                    cost_penalty = {"yellow": 65.0, "blue": 140.0, "red": 240.0, "green": 200.0}.get(key_color or "", 100.0) * cval
+                else:
+                    cost_desc = f"检验 {cval} 把{cname}（不消耗，现有 {have_keys}）"
+                    cost_penalty = 0.0
+                if is_mandatory_prog:
+                    verdict = "必开推进门"
+                elif loot_val >= cost_penalty:
+                    verdict = "推荐开启"
+                else:
+                    verdict = "建议暂缓"
             elif can_open_with_bp:
-                cost_desc = f"无{cname}，可消耗 {cval} 血点强开（余 {hero.blood_point - cval}）"
-                cost_penalty = 220.0 * cval
-                verdict = "高价值时再考虑血点强开" if loot_val >= cost_penalty else "不建议用血点硬开"
+                cost_desc = f"无{cname}，可消耗 {bp_cost} 血点强开（余 {hero.blood_point - bp_cost}）"
+                cost_penalty = 220.0 * bp_cost
+                verdict = "高价值时再考虑血点强开" if (loot_val >= cost_penalty or is_mandatory_prog) else "不建议用血点硬开"
+            elif cid == 0:
+                cost_desc = f"机关/区域门（{cname}，需清怪或触发事件开启）"
+                cost_penalty = 9999.0
+                verdict = "机关门"
             else:
-                cost_desc = f"需要 {cval} {cname}（当前不足）"
+                cost_desc = f"需要 {cval} 把{cname}（当前不足）"
                 cost_penalty = 9999.0
                 verdict = "资源不足"
 
@@ -840,20 +1144,46 @@ def generate_tactical_advice(
                 "behind_loot": loot_tags,
                 "loot_value": round(loot_val, 1),
                 "verdict": verdict,
+                "door_id": door_id,
+                "key_item_id": cid,
+                "key_cost": cval,
+                "door_classification": cls_dict,
             })
 
-            if (can_open_with_key or can_open_with_bp) and loot_val > 0:
-                score = 260.0 + loot_val - cost_penalty - hop_penalty
+            has_classified_value = (
+                loot_val > 0
+                or (door_cls.kind == "ability_door" and bool(door_cls.stat_gain_summary))
+                or door_cls.kind == "key_exchange_pocket"
+                or is_mandatory_prog
+            )
+            if (can_open_with_key or can_open_with_bp) and has_classified_value:
+                prog_boost = (cost_penalty + 180.0) if (is_mandatory_prog and can_open_with_key) else 0.0
+                score = 260.0 + loot_val + prog_boost - cost_penalty - hop_penalty
                 reasons = [cost_desc]
                 if loot_tags:
                     reasons.append(f"门后立即解锁：{', '.join(loot_tags[:4])}")
+                if door_cls.kind == "ability_door":
+                    reasons.append("能力门若开局未咸，后期再开必亏（开战前决定是否开启）")
+                elif door_cls.kind == "key_exchange_pocket":
+                    reasons.append("门后为有限一次性换色口袋（跨色钥匙净置换）")
+                elif door_cls.kind == "symmetric_entry":
+                    reasons.append("对称多入口区域，优先用较充裕/便宜钥匙色开启")
+                elif door_cls.kind == "mandatory_progression":
+                    reasons.append("主线/关键推进门")
                 if hops > 0:
                     reasons.append(f"位于可达房间【{rname}】（需切换 {hops} 次传送）")
+                base_door_title = cname.replace("钥匙", "门")
+                door_title = f"开 {base_door_title}×{cval}" if cval > 1 else f"开 {base_door_title}"
+                short_tag = (
+                    "血点开"
+                    if can_open_with_bp
+                    else (f"开{cval}{cname[:1]}门" if cval > 1 else f"开{cname[:1]}门")
+                )
                 candidates.append(
                     TacticalRecommendation(
                         rank=0,
                         action_type="open_door",
-                        title=f"开 {cname.replace('钥匙', '门')}",
+                        title=door_title,
                         room_id=rid,
                         room_name=rname,
                         pos=pos,
@@ -862,12 +1192,18 @@ def generate_tactical_advice(
                         exact=True,
                         reasons=tuple(reasons),
                         metrics={
+                            "door_id": door_id,
                             "door_name": cname,
+                            "key_item_id": cid,
+                            "key_cost": cval,
                             "uses_blood_point": can_open_with_bp,
+                            "bp_cost": bp_cost if can_open_with_bp else 0,
                             "behind_loot": loot_tags,
+                            "door_classification": cls_dict,
                         },
-                        short_tag=("血点开" if can_open_with_bp else f"开{cname[:1]}门"),
+                        short_tag=short_tag,
                         direction_hint=_compute_direction_hint(snap.pos, pos, hops, rname),
+                        door_classification=cls_dict,
                     )
                 )
 
@@ -900,15 +1236,20 @@ def generate_tactical_advice(
     # 5. Owned Equipment Swap What-If (for Main/Side campaigns with equip_pool)
     equip_swaps: list[dict[str, Any]] = []
     if snap.mode != "challenge":
-        equip_pool = snap.game_variables.get("equip_pool")
-        if not isinstance(equip_pool, dict):
-            # In Scarlet save JSON, equip_pool lives on gameData (we also check resolved_loadout)
-            equip_pool = {}
+        owned_equips: list[str] = [str(eid) for eid in snap.equip_pool]
+        if not owned_equips:
+            legacy_pool = snap.game_variables.get("equip_pool")
+            if isinstance(legacy_pool, dict):
+                owned_equips = [str(k) for k in legacy_pool.keys()]
+            elif isinstance(legacy_pool, (list, tuple)):
+                owned_equips = [str(k) for k in legacy_pool]
         equips_codex = database.get_codex("equips").get("entries", {})
         cur_weapon = snap.equip.get("weapon")
-        for eid_str in equip_pool.keys():
-            if str(eid_str) == str(cur_weapon):
+        seen_swap_ids: set[str] = set()
+        for eid_str in owned_equips:
+            if eid_str in seen_swap_ids or str(eid_str) == str(cur_weapon):
                 continue
+            seen_swap_ids.add(eid_str)
             entry = equips_codex.get(str(eid_str))
             if not isinstance(entry, dict) or entry.get("equipType") != 10:
                 continue
@@ -929,10 +1270,18 @@ def generate_tactical_advice(
     # 6. Warnings
     warnings: list[str] = []
     if hero.max_hp > 0 and hero.hp / hero.max_hp < 0.25:
-        bp_heal = math.floor(hero.max_hp * 0.20)
+        heal_pct = soul_water.heal_pct if soul_water.level > 0 else 0.20
+        bp_heal = math.floor(hero.max_hp * heal_pct)
+        mp_note = f" +{soul_water.heal_mp} MP" if soul_water.heal_mp > 0 else ""
+        pool_note = f" 血池存量 {hero.hp_pool} HP，可按 R 键无消耗提取。" if hero.hp_pool > 0 else ""
         warnings.append(
             f"低血线预警：当前 HP {hero.hp}/{hero.max_hp}（{hero.hp * 100 // hero.max_hp}%）。"
-            + (f"剩余 {hero.blood_point} 血点，F 键单次回血 +{bp_heal} HP。" if hero.blood_point > 0 else "当前已无血点，请优先无损拾取补给。")
+            + (
+                f"剩余 {hero.blood_point} 血点，F 键单次回血 +{bp_heal} HP{mp_note}。"
+                if hero.blood_point > 0
+                else "当前已无血点，请优先无损拾取补给。"
+            )
+            + pool_note
         )
     if hazard_monsters:
         unique_haz = sorted(set(hazard_monsters))[:5]
@@ -942,13 +1291,42 @@ def generate_tactical_advice(
         warnings.append(f"前沿存在未源码校验特性的怪物（战损为近似值）：{', '.join(unique_unv)}")
     if not any(c.action_type in ("pickup_consumable", "pickup_item", "battle", "battle_q") for c in candidates):
         warnings.append("当前可达范围内无可存活击杀的怪物或免费资源，请检查是否需要开门、切房或使用血点/回退。")
+    if frontier_ability_doors:
+        warnings.append(
+            f"能力门若开局未咸，后期再开必亏：当前前沿发现 {len(frontier_ability_doors)} 扇纯属性能力门"
+            f"（{', '.join(frontier_ability_doors[:4])}），请在接战前决定是否开启。"
+        )
+    deficit_parts: list[str] = []
+    for k_cid in (1, 2, 3, 4):
+        k_def = int(key_economy.get("deficit", {}).get(k_cid, 0) or 0)
+        if k_def > 0:
+            k_sup = int(key_economy.get("supply", {}).get(k_cid, 0) or 0)
+            k_dem = int(key_economy.get("demand", {}).get(k_cid, 0) or 0)
+            deficit_parts.append(f"{KEY_ITEM_ID_TO_NAME[k_cid]}缺 {k_def} 把(供{k_sup}/需{k_dem})")
+    if deficit_parts:
+        if key_policy.allows_arbitrary_exchange:
+            npc_note = (
+                f"可在 {key_policy.npc_room} 兑换处调配黄/蓝钥匙"
+                if key_policy.npc_room
+                else "本地图支持黄/蓝钥匙兑换"
+            )
+            warnings.append(
+                f"钥匙缺口预警：{'、'.join(deficit_parts)}；{npc_note}，仍需规划开门顺序。"
+            )
+        else:
+            warnings.append(
+                f"钥匙缺口预警：{'、'.join(deficit_parts)}；本地图不同颜色钥匙不能任意兑换，请优先保主线门并取舍可选门。"
+            )
 
     # Rank, trim Top-K, and compute StS2-style recommendation percentages
     candidates.sort(key=lambda c: (c.score, -c.room_hops), reverse=True)
     ranked = [replace(c, rank=i + 1) for i, c in enumerate(candidates[: max(1, top_k)])]
     ranked = _assign_recommend_percentages(ranked)
     q_what_if.sort(key=lambda x: x["hp_saved_per_mp"], reverse=True)
-    door_what_if.sort(key=lambda x: x["loot_value"], reverse=True)
+    door_what_if.sort(
+        key=lambda x: (x.get("key_item_id", 0) in _DOOR_KEY_MAP, x["loot_value"]),
+        reverse=True,
+    )
 
     route_plans_dict: Optional[dict[str, Any]] = None
     if include_routes:
@@ -959,9 +1337,22 @@ def generate_tactical_advice(
             database,
             top_routes=top_routes,
             horizon_steps=route_horizon,
+            beam_width=route_beam_width,
             max_room_hops=max_room_hops,
+            time_budget_ms=route_time_budget_ms,
+            blood_pool_fill_ratio=route_blood_pool_fill_ratio,
+            backend=route_backend,
         )
         route_plans_dict = bundle.to_dict()
+
+    story_plan_dict = _build_optional_story_plan(
+        residual,
+        database,
+        include_story_plan=include_story_plan,
+        story_target_map_id=story_target_map_id,
+        story_sell_refund_ratio=float(story_sell_refund_ratio),
+        story_budget_gold=story_budget_gold,
+    )
 
     return TacticalAdviceReport(
         level=level_info,
@@ -983,6 +1374,9 @@ def generate_tactical_advice(
             "frontier_doors": len(door_what_if),
         },
         route_plans=route_plans_dict,
+        key_exchange_policy=key_policy_dict,
+        key_economy=key_economy,
+        story_plan=story_plan_dict,
     )
 
 
@@ -1042,6 +1436,18 @@ def format_advice_text(report: TacticalAdviceReport) -> str:
                 f"  * {q['name']} @ {q['room_name']}: Q×{q['q_casts']}(-{q['mp_cost']}MP) 省 {q['hp_saved']} HP "
                 f"({q['hp_saved_per_mp']} HP/MP)"
             )
+    if report.story_plan:
+        sp = report.story_plan
+        lines.append("")
+        lines.append(f"[剧情模式出装与能力点规划 ({sp.get('target_map_id', '')})]")
+        wpn = sp.get("recommended_weapon") or {}
+        accs = sp.get("recommended_accessories") or []
+        talents = sp.get("talent_allocations") or []
+        seeds = sp.get("ability_seed_purchases") or []
+        lines.append(
+            f"  * 推荐武器: {wpn.get('name', '无')} | 饰品 {len(accs)} 件 | "
+            f"天赋加点 {len(talents)} 项 | 能力之种 {len(seeds)} 项 | 预计省血 {sp.get('projected_hp_saved', 0)} HP"
+        )
     return "\n".join(lines)
 
 

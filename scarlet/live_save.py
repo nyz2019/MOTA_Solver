@@ -34,6 +34,76 @@ KEY_ITEM_IDS = {
     "4": "green",
 }
 
+_ALLIED_UNIT_SKILLS = frozenset({"自卫反击", "无畏冲锋", "军团协同", "火之祝福"})
+
+
+def _is_allied_skills(skills: Any) -> bool:
+    if not skills:
+        return False
+    if isinstance(skills, dict):
+        return any(str(k) in _ALLIED_UNIT_SKILLS for k in skills.keys())
+    if isinstance(skills, str):
+        return skills in _ALLIED_UNIT_SKILLS
+    if isinstance(skills, (list, tuple, set, frozenset)):
+        for item in skills:
+            if isinstance(item, dict):
+                if str(item.get("name") or item.get("skillName") or "") in _ALLIED_UNIT_SKILLS:
+                    return True
+            elif str(item) in _ALLIED_UNIT_SKILLS:
+                return True
+    return False
+
+
+def _is_truthy_count(v: Any) -> bool:
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return v > 0
+    if isinstance(v, str):
+        s = v.strip().lower()
+        if s in ("", "false", "no", "none", "null"):
+            return False
+        if s in ("true", "yes"):
+            return True
+        try:
+            return float(s) > 0.0
+        except ValueError:
+            return False
+    return bool(v)
+
+
+def _parse_int_id_list(raw: Any) -> list[int]:
+    """Normalize a list/tuple/set or mapping of numeric IDs into `list[int]`."""
+    if not raw:
+        return []
+    out: list[int] = []
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            if isinstance(k, bool):
+                continue
+            if isinstance(v, dict):
+                cnt = v.get("count", v.get("num", 1))
+                active = _is_truthy_count(cnt)
+            else:
+                active = _is_truthy_count(v)
+            if not active:
+                continue
+            try:
+                out.append(int(k))
+            except (TypeError, ValueError):
+                continue
+    elif isinstance(raw, (list, tuple, set)):
+        for item in raw:
+            val = item.get("id") if isinstance(item, dict) else item
+            if isinstance(val, bool):
+                continue
+            try:
+                out.append(int(val))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
 DEFAULT_SCARLET_DB_DIR = Path(__file__).resolve().parent.parent / "datasets" / "scarlet"
 
 
@@ -412,12 +482,16 @@ class LiveSaveSnapshot:
     talents: dict[str, int]
     skills: tuple[str, ...]
     skills_ready: tuple[str, ...]
-    formulas: tuple[str, ...]
+    formulas: list[int]
     game_variables: dict[str, Any]
     map_data: dict[str, dict[str, Any]]
     cleared_events_by_room: dict[str, frozenset[str]]
     total_cleared_events: int
     content_hash: str
+    equip_pool: list[int] = field(default_factory=list)
+    talent_point: int = 0
+    max_talent_point: int = 0
+    hp_pool: int = 0
 
     @classmethod
     def from_save_dict(
@@ -473,16 +547,24 @@ class LiveSaveSnapshot:
         items = {
             str(k): int(v)
             for k, v in raw_items.items()
-            if isinstance(v, (int, float)) and int(v) > 0
+            if not isinstance(v, bool) and isinstance(v, (int, float)) and int(v) > 0
         }
         keys = {
-            kname: int(raw_items.get(kid, 0) or 0)
+            kname: (
+                0
+                if isinstance(raw_items.get(kid), bool)
+                else int(raw_items.get(kid, 0) or 0)
+            )
             for kid, kname in KEY_ITEM_IDS.items()
         }
 
         raw_equip = gd.get("equip", {}) or {}
         equip = {
-            slot: (str(val) if val not in (None, "", "0") else None)
+            slot: (
+                str(val).strip()
+                if (not isinstance(val, bool) and val is not None and str(val).strip() not in ("", "0"))
+                else None
+            )
             for slot, val in raw_equip.items()
         }
 
@@ -490,12 +572,26 @@ class LiveSaveSnapshot:
         talents = {
             str(k): int(v)
             for k, v in raw_talents.items()
-            if isinstance(v, (int, float)) and int(v) > 0
+            if not isinstance(v, bool) and isinstance(v, (int, float)) and int(v) > 0
         }
 
         skills = tuple(str(s) for s in (gd.get("skill") or []))
         skills_ready = tuple(str(s) for s in (gvars.get("skills_battleReady") or []))
-        formulas = tuple(str(f) for f in (gd.get("formula") or []))
+        raw_formulas = gd.get("formula")
+        if raw_formulas is None:
+            raw_formulas = gd.get("formulas")
+        formulas = _parse_int_id_list(raw_formulas)
+
+        raw_equip_pool = gd.get("equip_pool")
+        if raw_equip_pool is None:
+            raw_equip_pool = gd.get("equipPool")
+        if raw_equip_pool is None:
+            raw_equip_pool = gvars.get("equip_pool")
+        equip_pool = _parse_int_id_list(raw_equip_pool)
+
+        talent_point = stats["talent_point"]
+        max_talent_point = stats["max_talent_point"]
+        hp_pool = stats["hp_pool"]
 
         cleared_by_room: dict[str, frozenset[str]] = {}
         total_cleared = 0
@@ -525,6 +621,8 @@ class LiveSaveSnapshot:
                 "keys": keys,
                 "items": sorted(items.items()),
                 "equip": sorted(equip.items()),
+                "equip_pool": equip_pool,
+                "formulas": formulas,
                 "talents": sorted(talents.items()),
                 "skills": list(skills),
                 "cleared": {k: sorted(v) for k, v in sorted(cleared_by_room.items())},
@@ -560,6 +658,10 @@ class LiveSaveSnapshot:
             cleared_events_by_room=cleared_by_room,
             total_cleared_events=total_cleared,
             content_hash=content_hash,
+            equip_pool=equip_pool,
+            talent_point=talent_point,
+            max_talent_point=max_talent_point,
+            hp_pool=hp_pool,
         )
 
     def to_summary_dict(self) -> dict[str, Any]:
@@ -578,6 +680,11 @@ class LiveSaveSnapshot:
             "keys": dict(self.keys),
             "items": dict(self.items),
             "equip": dict(self.equip),
+            "equip_pool": list(self.equip_pool),
+            "formulas": list(self.formulas),
+            "talent_point": self.talent_point,
+            "max_talent_point": self.max_talent_point,
+            "hp_pool": self.hp_pool,
             "talents": dict(self.talents),
             "skills": list(self.skills),
             "total_cleared_events": self.total_cleared_events,
@@ -893,12 +1000,18 @@ def _compute_room_frontier(
             return (int(p[0]), int(p[1]))
         return None
 
-    # Blocking interactables: remaining monsters and remaining doors
+    # Blocking interactables: remaining hostile monsters and remaining doors
+    # Allied units (`自卫反击`/`无畏冲锋`/`军团协同`/`火之祝福`) occupy impassable tiles and never enter frontier["monsters"].
     monster_by_pos: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for m in residual_room.monsters:
         p = _ev_pos(m)
-        if p is not None:
-            monster_by_pos.setdefault(p, []).append(m)
+        if p is None:
+            continue
+        if _is_allied_skills(m.get("skills")):
+            if p != start_pos:
+                blocked.add(p)
+            continue
+        monster_by_pos.setdefault(p, []).append(m)
 
     door_by_pos: dict[tuple[int, int], list[dict[str, Any]]] = {}
     for d in residual_room.doors:
@@ -978,7 +1091,7 @@ def _resolve_loadout(snapshot: LiveSaveSnapshot, db: ScarletDatabase) -> dict[st
             }
 
     resolved_talents = []
-    for tid, lv in sorted(snapshot.talents.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 9999):
+    for tid, lv in sorted(snapshot.talents.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 9999):
         entry = talents_codex.get(str(tid), {})
         resolved_talents.append({
             "id": str(tid),
@@ -997,7 +1110,7 @@ def _resolve_loadout(snapshot: LiveSaveSnapshot, db: ScarletDatabase) -> dict[st
         })
 
     resolved_items = []
-    for iid, qty in sorted(snapshot.items.items(), key=lambda kv: int(kv[0]) if kv[0].isdigit() else 9999):
+    for iid, qty in sorted(snapshot.items.items(), key=lambda kv: int(kv[0]) if str(kv[0]).isdigit() else 9999):
         entry = items_codex.get(str(iid), {})
         resolved_items.append({
             "id": str(iid),
@@ -1206,14 +1319,15 @@ def build_challenge_initial_snapshot(
                 "gold": int(init.get("gold", 0)),
                 "bloodPoint": int(init.get("blood_point", 0)),
                 "hp_pool": int(init.get("hp_pool", 0)),
-                "talent_point": 0,
-                "max_talent_point": 0,
+                "talent_point": int(init.get("talent_point", 0)),
+                "max_talent_point": int(init.get("max_talent_point", 0)),
                 "gameDifficulty": int(init.get("difficulty", 1)),
                 "item": items_map,
                 "equip": equip_map,
+                "equip_pool": init.get("equip_pool") or [],
                 "talent": talents_map,
                 "skill": skills_list,
-                "formula": [],
+                "formula": init.get("formula") or [],
                 "gameVariables": {
                     "challengeMode": True,
                     "SelectMissionId": lvl.get("mission_id"),

@@ -29,6 +29,11 @@ from scarlet.cradle_rules import (
     simulate_cradle_battle,
 )
 from scarlet.domain import Location, ResourceBar, ScarletState, StatTriple
+from scarlet.universal_rules import (
+    apply_heal_with_blood_pool,
+    soul_water_spec_for_level,
+    withdraw_blood_pool,
+)
 
 DEFAULT_C1_PATH = (
     Path(__file__).resolve().parent.parent
@@ -49,11 +54,25 @@ DEFAULT_LEVELS_PATH = (
 PLAYABLE_EXCLUDED_PREFIXES = ("Relic_End", "Relic_island", "Tutorial-")
 PLAYABLE_EXCLUDED_ROOMS = frozenset({"Relic_Boss_00"})
 
-# Ability seed item IDs in C1-Relic (力量之种=74, 灵巧之种=75, 护盾之种=77)
+# All 10 Ability Seed item IDs (`codex/items.json:74-83`)
 ABILITY_SEED_STAT_BONUS: dict[int, tuple[str, int]] = {
     74: ("atk", 2),
     75: ("defense", 2),
+    76: ("speed", 1),
     77: ("shield", 6),
+    78: ("max_hp", 200),
+    79: ("atk", 10),
+    80: ("defense", 10),
+    81: ("speed", 5),
+    82: ("shield", 30),
+    83: ("max_hp", 1000),
+}
+_ABILITY_SEED_BASE_CAP: dict[str, tuple[str, str]] = {
+    "atk": ("base_atk", "atkmax"),
+    "defense": ("base_def", "defmax"),
+    "shield": ("base_mdef", "mdefmax"),
+    "speed": ("base_spd", "spdmax"),
+    "max_hp": ("base_max_hp", "maxhpmax"),
 }
 
 
@@ -432,6 +451,13 @@ class CradleFullState:
     lava_trap_bonus: dict[str, int]
     total_hp_loss: int = 0
     steps: int = 0
+    hp_pool: int = 0
+    has_blood_pool: bool = False
+    base_atk: int = 0
+    base_def: int = 0
+    base_mdef: int = 0
+    base_spd: int = 0
+    base_max_hp: int = 0
 
     def clone(self) -> "CradleFullState":
         return CradleFullState(
@@ -468,12 +494,19 @@ class CradleFullState:
             lava_trap_bonus=dict(self.lava_trap_bonus),
             total_hp_loss=self.total_hp_loss,
             steps=self.steps,
+            hp_pool=self.hp_pool,
+            has_blood_pool=self.has_blood_pool,
+            base_atk=self.base_atk,
+            base_def=self.base_def,
+            base_mdef=self.base_mdef,
+            base_spd=self.base_spd,
+            base_max_hp=self.base_max_hp,
         )
 
 
 @dataclass(frozen=True)
 class CradleFullAction:
-    kind: str  # collect_item, collect_consumable, open_door, cast_q, fight, use_blood_point, use_soul_solvent
+    kind: str  # collect_item, collect_consumable, open_door, cast_q, fight, use_blood_point, use_blood_pool, use_soul_solvent
     target_idx: Optional[int] = None
     use_blood_point_for_door: bool = False
     note: str = ""
@@ -504,18 +537,26 @@ class CradleFullSimulator:
             if self.blood_point_level_override is not None
             else 1
         )
-        bp_max = {1: 3, 2: 5, 3: 6, 4: 8, 5: 9, 6: 11, 7: 13, 8: 15}.get(bp_level, 3)
+        bp_spec = soul_water_spec_for_level(bp_level)
+        bp_max = bp_spec.max_bp if bp_spec.max_bp > 0 else 3
+        init_items = init.get("items") or {}
+        has_blood_pool = bool(init_items.get("10") or init_items.get(10))
+        base_atk = int(init["atk"])
+        base_def = int(init["def"])
+        base_mdef = int(init["mdef"])
+        base_spd = int(init["spd"])
+        base_max_hp = int(init["max_hp"])
         return CradleFullState(
             room_id=self.cmap.start_room,
             pos=self.cmap.start_pos,
             hp=int(init["hp"]),
-            max_hp=int(init["max_hp"]),
+            max_hp=base_max_hp,
             mp=int(init["mp"]),
             max_mp=int(init["max_mp"]),
-            atk=int(init["atk"]) + weapon_atk,
-            defense=int(init["def"]),
-            shield=int(init["mdef"]),
-            speed=int(init["spd"]),
+            atk=base_atk + weapon_atk,
+            defense=base_def,
+            shield=base_mdef,
+            speed=base_spd,
             level=int(init["level"]),
             exp=int(init["exp"]),
             temp_exp=0,
@@ -539,6 +580,13 @@ class CradleFullSimulator:
             lava_trap_bonus={},
             total_hp_loss=0,
             steps=0,
+            hp_pool=int(init.get("hp_pool") or 0),
+            has_blood_pool=has_blood_pool,
+            base_atk=base_atk,
+            base_def=base_def,
+            base_mdef=base_mdef,
+            base_spd=base_spd,
+            base_max_hp=base_max_hp,
         )
 
     def room_aura_hp_bonus(self, state: CradleFullState, room_id: str) -> float:
@@ -768,13 +816,16 @@ class CradleFullSimulator:
             if state.keys.get(d.check_item_id, 0) >= max(1, d.check_item_value):
                 return True, need, 0
             return False, 0, 0
-        # Blood-point fallback (`BarrierEvent.gd:75-106`)
-        if d.check_item_id == 1 and state.blood_point_level >= 5:
-            bp_cost = d.check_item_value * 1
-            return (state.blood_points >= bp_cost, 0, bp_cost)
-        if d.check_item_id == 2 and state.blood_point_level >= 7:
-            bp_cost = d.check_item_value * 3
-            return (state.blood_points >= bp_cost, 0, bp_cost)
+        # Blood-point fallback (`BarrierEvent.gd:75-106`, `items.json:90-97`)
+        if not d.cost_item or d.check_item_value <= 0:
+            return False, 0, 0
+        spec = soul_water_spec_for_level(state.blood_point_level)
+        if d.check_item_id == 1 and spec.yellow_door_bp_cost is not None:
+            bp_cost = d.check_item_value * spec.yellow_door_bp_cost
+            return (True, 0, bp_cost) if state.blood_points >= bp_cost else (False, 0, 0)
+        if d.check_item_id == 2 and spec.blue_door_bp_cost is not None:
+            bp_cost = d.check_item_value * spec.blue_door_bp_cost
+            return (True, 0, bp_cost) if state.blood_points >= bp_cost else (False, 0, 0)
         return False, 0, 0
 
     def preview_battle_loss(self, state: CradleFullState, midx: int) -> Optional[int]:
@@ -841,18 +892,27 @@ class CradleFullSimulator:
         while state.level in self.cmap.levels_table:
             row = self.cmap.levels_table[state.level]
             need = int(row["expmax"])
-            if state.exp < need or (state.level + 1) not in self.cmap.levels_table:
+            if need <= 0 or state.exp < need or (state.level + 1) not in self.cmap.levels_table:
                 break
             state.exp -= need
+            # D12 verified: row[L] stores the exact stat gains for advancing L -> L+1
+            atk_up = int(row["atkup"])
+            def_up = int(row["defup"])
+            mdef_up = int(row["mdefup"])
+            spd_up = int(row["spdup"])
+            hp_up = int(row["maxhpup"])
             state.level += 1
-            nxt = self.cmap.levels_table[state.level]
-            state.atk += int(nxt["atkup"])
-            state.defense += int(nxt["defup"])
-            state.shield += int(nxt["mdefup"])
-            state.speed += int(nxt["spdup"])
-            hp_up = int(nxt["maxhpup"])
+            state.atk += atk_up
+            state.defense += def_up
+            state.shield += mdef_up
+            state.speed += spd_up
+            state.base_atk += atk_up
+            state.base_def += def_up
+            state.base_mdef += mdef_up
+            state.base_spd += spd_up
             state.max_hp += hp_up
-            state.hp = min(state.max_hp, state.hp + hp_up)
+            state.base_max_hp += hp_up
+            state.hp = max(state.hp, min(state.max_hp, state.hp + hp_up))
 
     def _on_monster_killed(self, state: CradleFullState, midx: int) -> None:
         m = self.cmap.monsters[midx]
@@ -920,11 +980,26 @@ class CradleFullSimulator:
             nxt.pos = it.pos
             if it.item_id in (1, 2, 3, 4):
                 nxt.keys[it.item_id] = nxt.keys.get(it.item_id, 0) + it.value
-            elif it.is_ability_seed:
+            elif it.is_ability_seed or it.item_id in ABILITY_SEED_STAT_BONUS:
                 nxt.ability_seeds.add(iidx)
                 if self.apply_seed_stats and it.item_id in ABILITY_SEED_STAT_BONUS:
                     stat_name, delta = ABILITY_SEED_STAT_BONUS[it.item_id]
-                    setattr(nxt, stat_name, getattr(nxt, stat_name) + delta * it.value)
+                    raw_gain = delta * max(1, it.value)
+                    base_attr, cap_key = _ABILITY_SEED_BASE_CAP[stat_name]
+                    cur_base = int(getattr(nxt, base_attr))
+                    lvl_row = self.cmap.levels_table.get(nxt.level)
+                    if lvl_row is not None and cap_key in lvl_row:
+                        cap = int(lvl_row[cap_key])
+                        new_base = max(cur_base, min(cap, cur_base + raw_gain))
+                        actual_gain = new_base - cur_base
+                    else:
+                        new_base = cur_base + raw_gain
+                        actual_gain = raw_gain
+                    setattr(nxt, base_attr, new_base)
+                    if actual_gain > 0:
+                        setattr(nxt, stat_name, getattr(nxt, stat_name) + actual_gain)
+            elif it.item_id == 10:
+                nxt.has_blood_pool = True
             elif it.item_id == 98:
                 nxt.has_soul_solvent = True
             nxt.steps += 1
@@ -940,12 +1015,16 @@ class CradleFullSimulator:
             nxt.room_id = c.room_id
             nxt.pos = c.pos
             if c.ctype == "HP":
-                nxt.hp = min(nxt.max_hp, nxt.hp + c.value)
+                nxt.hp, nxt.hp_pool = apply_heal_with_blood_pool(
+                    nxt.hp, nxt.max_hp, nxt.hp_pool, c.value, nxt.has_blood_pool
+                )
             elif c.ctype == "MP":
                 nxt.mp = min(nxt.max_mp, nxt.mp + c.value)
             elif c.ctype == "HPMAX":
                 nxt.max_hp += c.value
-                nxt.hp = min(nxt.max_hp, nxt.hp + c.value // 2)
+                nxt.hp, nxt.hp_pool = apply_heal_with_blood_pool(
+                    nxt.hp, nxt.max_hp, nxt.hp_pool, c.value // 2, nxt.has_blood_pool
+                )
             elif c.ctype == "MPMAX":
                 nxt.max_mp += c.value
                 nxt.mp = min(nxt.max_mp, nxt.mp + c.value)
@@ -992,7 +1071,9 @@ class CradleFullSimulator:
                 return None
             dmg, heal = self.preview_q_skill(nxt, midx)
             nxt.mp -= 2
-            nxt.hp = min(nxt.max_hp, nxt.hp + heal)
+            nxt.hp, nxt.hp_pool = apply_heal_with_blood_pool(
+                nxt.hp, nxt.max_hp, nxt.hp_pool, heal, nxt.has_blood_pool
+            )
             m = self.cmap.monsters[midx]
             eff_hp = self.effective_monster_hp(nxt, midx)
             new_eff_hp = max(0, eff_hp - dmg)
@@ -1026,11 +1107,32 @@ class CradleFullSimulator:
             return nxt
 
         if action.kind == "use_blood_point":
-            if nxt.blood_points <= 0 or nxt.hp >= nxt.max_hp:
+            if nxt.blood_points <= 0:
                 return None
-            heal = math.floor(0.20 * nxt.max_hp)
+            spec = soul_water_spec_for_level(nxt.blood_point_level)
+            heal_pct = spec.heal_pct if spec.level > 0 else 0.20
+            raw_heal = math.floor(heal_pct * nxt.max_hp)
+            new_hp, new_pool = apply_heal_with_blood_pool(
+                nxt.hp, nxt.max_hp, nxt.hp_pool, raw_heal, nxt.has_blood_pool
+            )
+            new_mp = min(nxt.max_mp, nxt.mp + spec.heal_mp) if spec.heal_mp > 0 else nxt.mp
+            if new_hp == nxt.hp and new_pool == nxt.hp_pool and new_mp == nxt.mp:
+                return None
             nxt.blood_points -= 1
-            nxt.hp = min(nxt.max_hp, nxt.hp + heal)
+            nxt.hp = new_hp
+            nxt.hp_pool = new_pool
+            nxt.mp = new_mp
+            nxt.steps += 1
+            return nxt
+
+        if action.kind == "use_blood_pool":
+            if not nxt.has_blood_pool or nxt.hp_pool <= 0:
+                return None
+            new_hp, new_pool, withdrawn = withdraw_blood_pool(nxt.hp, nxt.max_hp, nxt.hp_pool)
+            if withdrawn <= 0:
+                return None
+            nxt.hp = new_hp
+            nxt.hp_pool = new_pool
             nxt.steps += 1
             return nxt
 
@@ -1060,7 +1162,7 @@ class CradleFullSimulator:
         """Independently verify an action sequence from `initial_state` on the tile grid."""
         cur = initial_state.clone() if initial_state is not None else self.make_initial_state()
         for step_i, act in enumerate(actions):
-            if act.kind in ("use_blood_point", "use_soul_solvent"):
+            if act.kind in ("use_blood_point", "use_blood_pool", "use_soul_solvent"):
                 nxt = self.apply_action(cur, act)
                 if nxt is None:
                     return {"valid": False, "failed_step": step_i, "action": act, "state": cur}
@@ -1192,6 +1294,13 @@ def _heal_to_need(
                 best_cidx, best_v = min(hp_pots, key=lambda x: x[1])
             act = CradleFullAction("collect_consumable", best_cidx, note=f"HP+{best_v}")
             nxt = sim.apply_action(cur, act, trap_cost=0)
+            if nxt is not None:
+                cur = nxt
+                actions.append(act)
+                continue
+        if cur.has_blood_pool and cur.hp_pool > 0 and cur.hp < cur.max_hp:
+            act = CradleFullAction("use_blood_pool", note="R_pool")
+            nxt = sim.apply_action(cur, act)
             if nxt is not None:
                 cur = nxt
                 actions.append(act)
@@ -1439,10 +1548,13 @@ def solve_cradle_full_map(
             for cidx, tcost in r_info["free_consumables"]
             if tcost == 0 and cmap.consumables[cidx].ctype == "HP"
         )
+        pool_add = state.hp_pool if state.has_blood_pool else 0
         if not include_bp:
-            return min(state.max_hp, state.hp + pot_sum)
+            return max(state.hp, min(state.max_hp, state.hp + pool_add + pot_sum))
         bp_total = state.blood_points + (state.blood_point_max if state.has_soul_solvent else 0)
-        return min(state.max_hp, state.hp + pot_sum + bp_total * int(0.20 * state.max_hp))
+        spec = soul_water_spec_for_level(state.blood_point_level)
+        heal_pct = spec.heal_pct if spec.level > 0 else 0.20
+        return max(state.hp, min(state.max_hp, state.hp + pool_add + pot_sum + bp_total * int(heal_pct * state.max_hp)))
 
     def best_q_fight(
         state: CradleFullState, midx: int, tcost: int, cap_hp: int, mp_val: float, *, can_weiya: bool = False

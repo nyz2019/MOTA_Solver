@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import time
@@ -43,12 +44,16 @@ from .live_save import (
     load_user_config,
     save_user_config,
 )
+from .route_advisor import plan_live_routes, resolve_route_backend
 from .rules import RuleSet, ToyReferenceRuleSet, UnverifiedScarletRuleSet
 from .solver import solve_exact
+from .story_planner import plan_story_loadout_and_points
+from .universal_rules import is_allied_unit
 from .userdata import load_scarlet_userdata_summary
 
 OVERLAY_HTML = Path(__file__).with_name("overlay.html")
 DEFAULT_SCARLET_PORT = 18766
+MAX_JSON_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB cap for JSON request bodies
 
 _MAP_CONSUMABLE_LABELS = {
     "HP": "血瓶",
@@ -71,6 +76,28 @@ def _event_pos(ev: dict[str, Any]) -> Optional[list[int]]:
     return None
 
 
+def _validate_save_dict_shape(raw_save: Any, label: str = "save_dict") -> dict[str, Any]:
+    """Validate top-level and nested mapping fields before LiveSaveSnapshot parsing."""
+    if not isinstance(raw_save, dict) or not isinstance(raw_save.get("gameData"), dict):
+        raise ValueError(f"{label} must be a JSON object containing a 'gameData' dict")
+    gd = raw_save["gameData"]
+    for key in ("gameVariables", "item", "equip", "talent"):
+        val = gd.get(key)
+        if val is not None and not isinstance(val, dict):
+            raise ValueError(f"{label}.gameData.{key} must be a JSON object")
+    pd = raw_save.get("playerData")
+    if pd is not None:
+        if not isinstance(pd, dict):
+            raise ValueError(f"{label}.playerData must be a JSON object")
+        player = pd.get("Player")
+        if player is not None and not isinstance(player, dict):
+            raise ValueError(f"{label}.playerData.Player must be a JSON object")
+    md = raw_save.get("mapData")
+    if md is not None and not isinstance(md, dict):
+        raise ValueError(f"{label}.mapData must be a JSON object")
+    return raw_save
+
+
 def build_room_map_payload(residual: Any, db: ScarletDatabase) -> Optional[dict[str, Any]]:
     """Build a compact JSON-serializable room minimap payload from a residual state."""
     room = getattr(residual, "current_room", None)
@@ -82,16 +109,19 @@ def build_room_map_payload(residual: Any, db: ScarletDatabase) -> Optional[dict[
         return None
     static_room = (lvl.get("rooms") or {}).get(room.room_id) or {}
     monsters: list[dict[str, Any]] = []
+    allies: list[dict[str, Any]] = []
     for m in room.monsters:
         pos = _event_pos(m)
         if pos is not None:
-            monsters.append(
-                {
-                    "pos": pos,
-                    "name": str(m.get("name") or m.get("enemy_id") or m.get("event") or "怪物"),
-                    "id": m.get("enemy_id"),
-                }
-            )
+            entry = {
+                "pos": pos,
+                "name": str(m.get("name") or m.get("enemy_id") or m.get("event") or "怪物"),
+                "id": m.get("enemy_id"),
+            }
+            if is_allied_unit(m.get("skills") or ()):
+                allies.append(entry)
+            else:
+                monsters.append(entry)
     pickups: list[dict[str, Any]] = []
     for c in room.consumables:
         pos = _event_pos(c)
@@ -144,6 +174,7 @@ def build_room_map_payload(residual: Any, db: ScarletDatabase) -> Optional[dict[
         "walls": [[int(c[0]), int(c[1])] for c in static_room.get("wall_cells", ()) if len(c) == 2],
         "water": [[int(c[0]), int(c[1])] for c in static_room.get("water_cells", ()) if len(c) == 2],
         "monsters": monsters,
+        "allies": allies,
         "pickups": pickups,
         "doors": doors,
         "teleports": teleports,
@@ -345,10 +376,31 @@ def make_scarlet_server(
         max_room_hops: int = 3,
         top_routes: int = 4,
         route_horizon: int = 7,
-    ) -> tuple[dict[str, Any], Optional[dict[str, Any]]]:
-        cache_key = (snap.content_hash, top_k, max_room_hops, top_routes, route_horizon)
+        route_backend: str = "auto",
+        beam_width: int = 32,
+        time_budget_ms: float = 400.0,
+        blood_pool_fill_ratio: Optional[float] = None,
+        include_story_plan: Optional[bool] = None,
+        story_target_map_id: Optional[str] = None,
+        sell_refund_ratio: float = 0.50,
+    ) -> tuple[dict[str, Any], Optional[dict[str, Any]], str]:
+        resolved_backend = resolve_route_backend(route_backend)
+        cache_key = (
+            snap.content_hash,
+            top_k,
+            max_room_hops,
+            top_routes,
+            route_horizon,
+            resolved_backend,
+            beam_width,
+            time_budget_ms,
+            blood_pool_fill_ratio,
+            include_story_plan,
+            story_target_map_id,
+            sell_refund_ratio,
+        )
         if live_state["cache_key"] == cache_key and live_state["cached_advice"] is not None:
-            return live_state["cached_advice"], live_state["cached_room_map"]
+            return live_state["cached_advice"], live_state["cached_room_map"], resolved_backend
         db = _get_db()
         residual = align_snapshot_to_database(snap, db)
         report = generate_tactical_advice(
@@ -359,13 +411,20 @@ def make_scarlet_server(
             include_routes=True,
             top_routes=top_routes,
             route_horizon=route_horizon,
+            include_story_plan=include_story_plan,
+            story_target_map_id=story_target_map_id,
+            story_sell_refund_ratio=sell_refund_ratio,
+            route_backend=resolved_backend,
+            route_beam_width=beam_width,
+            route_time_budget_ms=time_budget_ms,
+            route_blood_pool_fill_ratio=blood_pool_fill_ratio,
         )
         advice_dict = report.to_dict()
         room_map = build_room_map_payload(residual, db)
         live_state["cache_key"] = cache_key
         live_state["cached_advice"] = advice_dict
         live_state["cached_room_map"] = room_map
-        return advice_dict, room_map
+        return advice_dict, room_map, resolved_backend
 
     def _now_ms() -> int:
         return int(time.monotonic() * 1000)
@@ -389,11 +448,36 @@ def make_scarlet_server(
             )
 
         def _read_json(self) -> Optional[dict]:
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
+            raw_len = self.headers.get("Content-Length", "0")
             try:
-                data = json.loads(raw.decode("utf-8")) if raw.strip() else {}
-            except json.JSONDecodeError as exc:
+                length = int(raw_len)
+            except (TypeError, ValueError):
+                self._send_json(400, {"error": f"Invalid Content-Length: {raw_len!r}"})
+                return None
+            if length < 0:
+                self._send_json(400, {"error": f"Invalid Content-Length: {length}"})
+                return None
+            if length > MAX_JSON_BODY_BYTES:
+                self.close_connection = True
+                self._send_json(
+                    400,
+                    {"error": f"Content-Length {length} exceeds maximum allowed {MAX_JSON_BODY_BYTES} bytes"},
+                )
+                return None
+            try:
+                raw = self.rfile.read(length) if length > 0 else b"{}"
+            except (OverflowError, MemoryError, OSError) as exc:
+                self.close_connection = True
+                self._send_json(400, {"error": f"Invalid Content-Length or body read error: {exc}"})
+                return None
+
+            def _reject_const(c: str) -> Any:
+                raise ValueError(f"Invalid JSON constant: {c}")
+
+            try:
+                text = raw.decode("utf-8")
+                data = json.loads(text, parse_constant=_reject_const) if text.strip() else {}
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
                 self._send_json(400, {"error": str(exc)})
                 return None
             if not isinstance(data, dict):
@@ -408,7 +492,7 @@ def make_scarlet_server(
             now_ms = _now_ms()
             parsed = urlparse(self.path)
             path = parsed.path
-            qs = parse_qs(parsed.query)
+            qs = parse_qs(parsed.query, keep_blank_values=True)
             if path in ("/", "/overlay.html"):
                 if OVERLAY_HTML.is_file():
                     self._send_bytes(200, "text/html; charset=utf-8", OVERLAY_HTML.read_bytes())
@@ -471,6 +555,48 @@ def make_scarlet_server(
                 return
             if path in ("/api/scarlet/live_advice", "/api/scarlet/advise", "/api/scarlet/routes"):
                 t0 = time.perf_counter()
+                try:
+                    raw_backend = (qs.get("backend") or ["auto"])[0]
+                    resolved_backend = resolve_route_backend(raw_backend)
+                    top_k = self._parse_qs_strict_int(qs, ("top_k",), default_top_k, min_value=1)
+                    max_hops = self._parse_qs_strict_int(qs, ("max_room_hops",), 3, min_value=0)
+                    top_routes = self._parse_qs_strict_int(qs, ("top_routes",), 4, min_value=1)
+                    route_horizon = self._parse_qs_strict_int(
+                        qs, ("horizon_steps", "route_horizon", "horizon"), 7, min_value=1
+                    )
+                    beam_width = self._parse_qs_strict_int(qs, ("beam_width",), 32, min_value=1)
+                    time_budget_ms = self._parse_qs_strict_float(
+                        qs,
+                        ("time_budget_ms",),
+                        400.0,
+                        min_value=0.0,
+                        exclusive_min=True,
+                    )
+                    assert time_budget_ms is not None
+                    blood_pool_fill_ratio = self._parse_qs_strict_float(
+                        qs,
+                        ("blood_pool_fill_ratio",),
+                        None,
+                        min_value=0.0,
+                        max_value=1.0,
+                    )
+                    include_story_plan = self._parse_optional_bool_query(qs, "include_story_plan")
+                    raw_story_target = (qs.get("story_target_map_id") or [None])[0]
+                    story_target_map_id = (
+                        raw_story_target.strip()
+                        if isinstance(raw_story_target, str) and raw_story_target.strip()
+                        else None
+                    )
+                    raw_ratio = (qs.get("sell_refund_ratio") or [None])[0]
+                    sell_refund_ratio = self._parse_ratio_param(raw_ratio, default=0.50)
+                    if not math.isfinite(sell_refund_ratio) or not (0.0 <= sell_refund_ratio < 1.0):
+                        raise ValueError(
+                            f"sell_refund_ratio must be a finite float in [0.0, 1.0), got {sell_refund_ratio!r}"
+                        )
+                except (ValueError, RuntimeError, OverflowError) as exc:
+                    self._send_json(400, {"status": "ERROR", "error": str(exc)})
+                    return
+
                 watcher: Optional[ScarletSaveWatcher] = live_state["watcher"]
                 if watcher is None:
                     self._send_json(
@@ -478,22 +604,17 @@ def make_scarlet_server(
                         {
                             "status": "NO_USERDATA_CONFIGURED",
                             "event": "unconfigured",
+                            "backend": resolved_backend,
                             "needs_passphrase": not bool(live_state["passphrase"]),
                             "hint": "请在设置中选择或填写《绯红编年史》的 Godot 存档目录（含 autoSave*.save）",
                             "elapsed_ms": 0.0,
                             "advice": None,
                             "route_plans": None,
+                            "story_plan": None,
                             "room_map": None,
                         },
                     )
                     return
-                try:
-                    top_k = int((qs.get("top_k") or [default_top_k])[0])
-                    max_hops = int((qs.get("max_room_hops") or [3])[0])
-                    top_routes = int((qs.get("top_routes") or [4])[0])
-                    route_horizon = int((qs.get("route_horizon") or [7])[0])
-                except ValueError:
-                    top_k, max_hops, top_routes, route_horizon = default_top_k, 3, 4, 7
                 try:
                     ev = watcher.poll()
                 except SavePassphraseMissingError as exc:
@@ -502,12 +623,14 @@ def make_scarlet_server(
                         {
                             "status": "PASSPHRASE_REQUIRED",
                             "event": "auth_required",
+                            "backend": resolved_backend,
                             "needs_passphrase": True,
                             "error": str(exc),
                             "hint": "需要输入存档加密口令（输入一次即可自动记住在本机配置中）",
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             "advice": None,
                             "route_plans": None,
+                            "story_plan": None,
                             "room_map": None,
                         },
                     )
@@ -520,12 +643,14 @@ def make_scarlet_server(
                         {
                             "status": "PASSPHRASE_INVALID" if is_auth else "ERROR",
                             "event": "auth_invalid" if is_auth else "error",
+                            "backend": resolved_backend,
                             "needs_passphrase": is_auth,
                             "error": msg,
                             "hint": "存档口令验证失败，请重新输入正确的存档口令" if is_auth else msg,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             "advice": None,
                             "route_plans": None,
+                            "story_plan": None,
                             "room_map": None,
                         },
                     )
@@ -536,13 +661,18 @@ def make_scarlet_server(
                         {
                             "status": "ERROR",
                             "event": "error",
+                            "backend": resolved_backend,
                             "error": str(exc),
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             "advice": None,
                             "route_plans": None,
+                            "story_plan": None,
                             "room_map": None,
                         },
                     )
+                    return
+                except (ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError, OSError) as exc:
+                    self._send_json(400, {"status": "ERROR", "error": str(exc)})
                     return
                 if ev.snapshot is None:
                     self._send_json(
@@ -550,20 +680,33 @@ def make_scarlet_server(
                         {
                             "status": "EMPTY",
                             "event": ev.kind,
+                            "backend": resolved_backend,
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                             "advice": None,
                             "route_plans": None,
+                            "story_plan": None,
                             "room_map": None,
                         },
                     )
                     return
-                advice_dict, room_map = _evaluate_snapshot(
-                    ev.snapshot,
-                    top_k=top_k,
-                    max_room_hops=max_hops,
-                    top_routes=top_routes,
-                    route_horizon=route_horizon,
-                )
+                try:
+                    advice_dict, room_map, resolved_backend = _evaluate_snapshot(
+                        ev.snapshot,
+                        top_k=top_k,
+                        max_room_hops=max_hops,
+                        top_routes=top_routes,
+                        route_horizon=route_horizon,
+                        route_backend=resolved_backend,
+                        beam_width=beam_width,
+                        time_budget_ms=time_budget_ms,
+                        blood_pool_fill_ratio=blood_pool_fill_ratio,
+                        include_story_plan=include_story_plan,
+                        story_target_map_id=story_target_map_id,
+                        sell_refund_ratio=sell_refund_ratio,
+                    )
+                except (ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError, OSError, SaveError) as exc:
+                    self._send_json(400, {"status": "ERROR", "error": str(exc)})
+                    return
                 if ev.kind != "unchanged":
                     live_state["last_event_meta"] = {
                         "delta_stats": ev.delta_stats,
@@ -574,6 +717,7 @@ def make_scarlet_server(
                 payload = {
                     "status": "OK",
                     "event": ev.kind,
+                    "backend": resolved_backend,
                     "source_kind": ev.snapshot.source_kind,
                     "slot_index": ev.snapshot.slot_index,
                     "delta_stats": meta.get("delta_stats", {}),
@@ -582,57 +726,742 @@ def make_scarlet_server(
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
                     "advice": advice_dict,
                     "route_plans": advice_dict.get("route_plans"),
+                    "story_plan": advice_dict.get("story_plan"),
                     "room_map": room_map,
                 }
                 self._send_json(200, payload)
                 return
+            if path == "/api/scarlet/story_plan":
+                self._handle_story_plan_get(qs)
+                return
             self._send_json(404, {"error": "not_found"})
+
+        def _parse_qs_strict_int(
+            self,
+            qs: dict[str, list[str]],
+            keys: tuple[str, ...],
+            default: int,
+            *,
+            min_value: Optional[int] = None,
+        ) -> int:
+            chosen: Optional[int] = None
+            for k in keys:
+                if k in qs:
+                    vals = qs[k] or [""]
+                    for raw_val in vals:
+                        val = self._parse_strict_int(raw_val, k, default, min_value=min_value)
+                        if chosen is None:
+                            chosen = val
+            return default if chosen is None else chosen
+
+        def _parse_qs_strict_float(
+            self,
+            qs: dict[str, list[str]],
+            keys: tuple[str, ...],
+            default: Optional[float],
+            *,
+            min_value: Optional[float] = None,
+            max_value: Optional[float] = None,
+            exclusive_min: bool = False,
+        ) -> Optional[float]:
+            chosen: Optional[float] = None
+            found = False
+            for k in keys:
+                if k in qs:
+                    vals = qs[k] or [""]
+                    for raw_val in vals:
+                        val = self._parse_strict_float(
+                            raw_val,
+                            k,
+                            default,
+                            min_value=min_value,
+                            max_value=max_value,
+                            exclusive_min=exclusive_min,
+                        )
+                        if not found:
+                            chosen = val
+                            found = True
+            return chosen if found else default
+
+        def _parse_optional_observed_at_ms(self, body: dict[str, Any]) -> int:
+            if "observed_at_ms" not in body:
+                return _now_ms()
+            raw = body["observed_at_ms"]
+            if raw is None or isinstance(raw, bool):
+                raise ValueError(f"observed_at_ms must be an integer, got {raw!r}")
+            return self._parse_strict_int(raw, "observed_at_ms", _now_ms())
+
+        def _parse_strict_int_aliases(
+            self,
+            body: dict[str, Any],
+            keys: tuple[str, ...],
+            *,
+            default: int,
+            min_value: Optional[int] = None,
+        ) -> int:
+            chosen: Optional[int] = None
+            for k in keys:
+                if k in body and body[k] is not None:
+                    val = self._parse_strict_int(body[k], k, default, min_value=min_value)
+                    if chosen is None:
+                        chosen = val
+            return default if chosen is None else chosen
+
+        def _parse_optional_bool_query(self, qs: dict[str, list[str]], key: str) -> Optional[bool]:
+            if key not in qs or not qs[key]:
+                return None
+            raw = qs[key][0].strip().lower()
+            if not raw:
+                return None
+            if raw in ("true", "1", "yes"):
+                return True
+            if raw in ("false", "0", "no"):
+                return False
+            raise ValueError(f"Invalid boolean parameter {key}: {qs[key][0]!r}")
+
+        def _parse_strict_int(
+            self,
+            raw: Any,
+            name: str,
+            default: int,
+            *,
+            min_value: Optional[int] = None,
+        ) -> int:
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise ValueError(f"{name} must be an integer, got bool")
+            if isinstance(raw, int):
+                val = raw
+            elif isinstance(raw, str) and raw.strip():
+                val = int(raw.strip())
+            else:
+                raise ValueError(f"Invalid integer for {name}: {raw!r}")
+            if min_value is not None and val < min_value:
+                raise ValueError(f"{name} must be >= {min_value}, got {val}")
+            return val
+
+        def _parse_strict_float(
+            self,
+            raw: Any,
+            name: str,
+            default: Optional[float],
+            *,
+            min_value: Optional[float] = None,
+            max_value: Optional[float] = None,
+            exclusive_min: bool = False,
+        ) -> Optional[float]:
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise ValueError(f"{name} must be a finite number, got bool")
+            if isinstance(raw, (int, float)):
+                val = float(raw)
+            elif isinstance(raw, str) and raw.strip():
+                val = float(raw.strip())
+            else:
+                raise ValueError(f"Invalid number for {name}: {raw!r}")
+            if not math.isfinite(val):
+                raise ValueError(f"{name} must be finite, got {raw!r}")
+            if min_value is not None:
+                if exclusive_min and val <= min_value:
+                    raise ValueError(f"{name} must be > {min_value}, got {val}")
+                if not exclusive_min and val < min_value:
+                    raise ValueError(f"{name} must be >= {min_value}, got {val}")
+            if max_value is not None and val > max_value:
+                raise ValueError(f"{name} must be <= {max_value}, got {val}")
+            return val
+
+        def _parse_ratio_param(self, raw: Any, default: float = 0.50) -> float:
+            if raw is None:
+                return default
+            if isinstance(raw, bool):
+                raise ValueError("sell_refund_ratio must be a real number in [0.0, 1.0)")
+            if isinstance(raw, (int, float)):
+                return float(raw)
+            if isinstance(raw, str):
+                s = raw.strip()
+                if not s:
+                    return default
+                return float(s)
+            raise ValueError(f"Invalid sell_refund_ratio: {raw!r}")
+
+        def _parse_budget_param(self, raw: Any) -> Optional[int]:
+            if raw is None:
+                return None
+            if isinstance(raw, bool):
+                raise ValueError("budget_gold must be a non-negative integer")
+            if isinstance(raw, int):
+                return raw
+            if isinstance(raw, str):
+                s = raw.strip()
+                if not s:
+                    return None
+                return int(s)
+            raise ValueError(f"Invalid budget_gold: {raw!r}")
+
+        def _handle_story_plan_get(self, qs: dict[str, list[str]]) -> None:
+            try:
+                raw_ratio = (qs.get("sell_refund_ratio") or [None])[0]
+                ratio = self._parse_ratio_param(raw_ratio, default=0.50)
+                raw_budget = (qs.get("budget_gold") or [None])[0]
+                budget = self._parse_budget_param(raw_budget)
+                target_map_id = (qs.get("target_map_id") or qs.get("map_id") or [""])[0].strip()
+
+                quick_overrides: dict[str, Any] = {}
+                for qk in ("level", "gold", "talent_point"):
+                    if qk in qs and qs[qk] and qs[qk][0].strip():
+                        quick_overrides[qk] = int(qs[qk][0].strip())
+
+                db = _get_db()
+                state_input: Any = None
+                live_snap: Optional[LiveSaveSnapshot] = None
+                watcher: Optional[ScarletSaveWatcher] = live_state["watcher"]
+                if watcher is not None:
+                    try:
+                        ev = watcher.poll()
+                        live_snap = ev.snapshot
+                    except (OSError, SaveError):
+                        live_snap = None
+
+                if live_snap is not None and not quick_overrides:
+                    state_input = live_snap
+                elif live_snap is not None and quick_overrides:
+                    st_dict = live_snap.to_summary_dict()
+                    st_dict["stats"] = dict(live_snap.stats)
+                    st_dict["equip"] = dict(live_snap.equip)
+                    st_dict["equip_pool"] = list(live_snap.equip_pool)
+                    st_dict["talents"] = dict(live_snap.talents)
+                    st_dict["items"] = dict(live_snap.items)
+                    st_dict["formulas"] = list(live_snap.formulas)
+                    st_dict.update(quick_overrides)
+                    state_input = st_dict
+                elif quick_overrides:
+                    state_input = quick_overrides
+
+                if not target_map_id and live_snap is not None:
+                    resolved = db.resolve_level_for_snapshot(live_snap)
+                    if resolved is not None:
+                        target_map_id = str(resolved[1].get("id") or "")
+
+                if not target_map_id:
+                    self._send_json(400, {"error": "Missing required parameter: target_map_id"})
+                    return
+
+                plan = plan_story_loadout_and_points(
+                    state_input,
+                    target_map_id,
+                    db,
+                    sell_refund_ratio=ratio,
+                    budget_gold=budget,
+                )
+                self._send_json(200, plan.to_dict())
+            except (ValueError, KeyError, TypeError, OverflowError, AttributeError, OSError, SaveError) as exc:
+                self._send_json(400, {"error": str(exc)})
+
+        def _handle_story_plan_post(self, body: dict[str, Any], qs: dict[str, list[str]]) -> None:
+            try:
+                if "sell_refund_ratio" in body:
+                    body_ratio = body["sell_refund_ratio"]
+                    if body_ratio is None or (isinstance(body_ratio, str) and not body_ratio.strip()):
+                        self._send_json(400, {"error": "invalid_sell_refund_ratio"})
+                        return
+                raw_ratio = body["sell_refund_ratio"] if "sell_refund_ratio" in body else (qs.get("sell_refund_ratio") or [None])[0]
+                ratio = self._parse_ratio_param(raw_ratio, default=0.50)
+                raw_budget = body["budget_gold"] if "budget_gold" in body else (qs.get("budget_gold") or [None])[0]
+                budget = self._parse_budget_param(raw_budget)
+
+                raw_target = body.get("target_map_id") if "target_map_id" in body else body.get("map_id")
+                if raw_target is None:
+                    raw_target = (qs.get("target_map_id") or qs.get("map_id") or [None])[0]
+                if raw_target is not None and not isinstance(raw_target, str):
+                    raise ValueError(f"target_map_id must be a string, got {type(raw_target).__name__}")
+                target_map_id = raw_target.strip() if isinstance(raw_target, str) else ""
+
+                db = _get_db()
+                state_input: Any = None
+                resolved_snap: Optional[LiveSaveSnapshot] = None
+
+                if "save_dict" in body:
+                    raw_save = _validate_save_dict_shape(body["save_dict"], "save_dict")
+                    raw_sp = body.get("source_path")
+                    if raw_sp is not None and not isinstance(raw_sp, str):
+                        raise ValueError("source_path must be a string or null")
+                    resolved_snap = LiveSaveSnapshot.from_save_dict(
+                        raw_save,
+                        source_path=raw_sp if raw_sp is not None else "story_plan_inline.save",
+                    )
+                    state_input = resolved_snap
+                elif "save_file" in body and body["save_file"] is not None:
+                    raw_sf = body["save_file"]
+                    if not isinstance(raw_sf, str) or not raw_sf.strip():
+                        raise ValueError("save_file must be a non-empty string")
+                    raw_pp = body.get("passphrase")
+                    if raw_pp is not None and not isinstance(raw_pp, str):
+                        raise ValueError("passphrase must be a string or null")
+                    fpath = Path(raw_sf)
+                    data = load_scarlet_save_file(
+                        fpath,
+                        passphrase=raw_pp or live_state["passphrase"],
+                    )
+                    _validate_save_dict_shape(data, "save_file")
+                    resolved_snap = LiveSaveSnapshot.from_save_dict(
+                        data,
+                        source_path=str(fpath),
+                        mtime_ns=fpath.stat().st_mtime_ns,
+                    )
+                    state_input = resolved_snap
+                elif "state" in body and body["state"] is not None:
+                    if not isinstance(body["state"], dict):
+                        raise ValueError("state must be a JSON object")
+                    state_input = body["state"]
+                elif "snapshot" in body and body["snapshot"] is not None:
+                    if not isinstance(body["snapshot"], dict):
+                        raise ValueError("snapshot must be a JSON object")
+                    state_input = body["snapshot"]
+                else:
+                    hero_keys = {
+                        "level", "hp", "max_hp", "mp", "max_mp", "atk", "def", "defense",
+                        "mdef", "spd", "gold", "equip", "equip_pool", "equipPool",
+                        "formulas", "formula", "talents", "talent", "talent_point",
+                        "max_talent_point", "hp_pool", "items", "item", "skills", "stats",
+                    }
+                    if any(k in body for k in hero_keys):
+                        state_input = body
+                    elif live_state["watcher"] is not None:
+                        try:
+                            ev = live_state["watcher"].poll()
+                            resolved_snap = ev.snapshot
+                            state_input = resolved_snap
+                        except (OSError, SaveError):
+                            state_input = None
+
+                if not target_map_id and resolved_snap is not None:
+                    resolved = db.resolve_level_for_snapshot(resolved_snap)
+                    if resolved is not None:
+                        target_map_id = str(resolved[1].get("id") or "")
+
+                if not target_map_id:
+                    self._send_json(400, {"error": "Missing required parameter: target_map_id"})
+                    return
+
+                plan = plan_story_loadout_and_points(
+                    state_input,
+                    target_map_id,
+                    db,
+                    sell_refund_ratio=ratio,
+                    budget_gold=budget,
+                )
+                self._send_json(200, plan.to_dict())
+            except (ValueError, KeyError, TypeError, OverflowError, AttributeError, OSError, SaveError) as exc:
+                self._send_json(400, {"error": str(exc)})
+
+        def _handle_routes_post(self, body: dict[str, Any], qs: dict[str, list[str]]) -> None:
+            t0 = time.perf_counter()
+            try:
+                raw_backend = body["backend"] if "backend" in body else (qs.get("backend") or ["auto"])[0]
+                resolved_backend = resolve_route_backend(raw_backend)
+
+                top_routes = self._parse_strict_int(body.get("top_routes"), "top_routes", 4, min_value=1)
+                horizon_steps = self._parse_strict_int_aliases(
+                    body,
+                    ("horizon_steps", "route_horizon", "horizon"),
+                    default=7,
+                    min_value=1,
+                )
+                beam_width = self._parse_strict_int(body.get("beam_width"), "beam_width", 32, min_value=1)
+                max_room_hops = self._parse_strict_int(body.get("max_room_hops"), "max_room_hops", 3, min_value=0)
+                time_budget_ms = self._parse_strict_float(
+                    body.get("time_budget_ms"),
+                    "time_budget_ms",
+                    400.0,
+                    min_value=0.0,
+                    exclusive_min=True,
+                )
+                assert time_budget_ms is not None
+                blood_pool_fill_ratio = self._parse_strict_float(
+                    body.get("blood_pool_fill_ratio"),
+                    "blood_pool_fill_ratio",
+                    None,
+                    min_value=0.0,
+                    max_value=1.0,
+                )
+
+                snap: Optional[LiveSaveSnapshot] = None
+                source_event = "inline"
+                if "save_dict" in body:
+                    raw_save = _validate_save_dict_shape(body["save_dict"], "save_dict")
+                    raw_sp = body.get("source_path")
+                    if raw_sp is not None and not isinstance(raw_sp, str):
+                        raise ValueError("source_path must be a string or null")
+                    snap = LiveSaveSnapshot.from_save_dict(
+                        raw_save,
+                        source_path=raw_sp if raw_sp is not None else "routes_inline.save",
+                    )
+                    source_event = "inline"
+                elif "save_file" in body and body["save_file"] is not None:
+                    raw_sf = body["save_file"]
+                    if not isinstance(raw_sf, str) or not raw_sf.strip():
+                        raise ValueError("save_file must be a non-empty string")
+                    raw_pp = body.get("passphrase")
+                    if raw_pp is not None and not isinstance(raw_pp, str):
+                        raise ValueError("passphrase must be a string or null")
+                    fpath = Path(raw_sf)
+                    data = load_scarlet_save_file(
+                        fpath,
+                        passphrase=raw_pp or live_state["passphrase"],
+                    )
+                    _validate_save_dict_shape(data, "save_file")
+                    snap = LiveSaveSnapshot.from_save_dict(
+                        data,
+                        source_path=str(fpath),
+                        mtime_ns=fpath.stat().st_mtime_ns,
+                    )
+                    source_event = "file"
+                elif live_state["watcher"] is not None:
+                    ev = live_state["watcher"].poll()
+                    snap = ev.snapshot
+                    source_event = ev.kind
+                if snap is None:
+                    raise ValueError("Provide `save_dict`, `save_file`, or configure a live userdata save directory")
+
+                db = _get_db()
+                residual = align_snapshot_to_database(snap, db)
+                bundle = plan_live_routes(
+                    residual,
+                    db,
+                    top_routes=top_routes,
+                    horizon_steps=horizon_steps,
+                    beam_width=beam_width,
+                    max_room_hops=max_room_hops,
+                    time_budget_ms=time_budget_ms,
+                    blood_pool_fill_ratio=blood_pool_fill_ratio,
+                    backend=resolved_backend,
+                )
+                bundle_dict = bundle.to_dict()
+                self._send_json(
+                    200,
+                    {
+                        "status": "OK",
+                        "event": source_event,
+                        "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                        **bundle_dict,
+                        "route_plans": bundle_dict,
+                    },
+                )
+            except (ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError, OSError, SaveError) as exc:
+                self._send_json(400, {"status": "ERROR", "error": str(exc)})
+
+        def _handle_live_advice_post(self, body: dict[str, Any], qs: dict[str, list[str]]) -> None:
+            t0 = time.perf_counter()
+            try:
+                raw_backend = body["backend"] if "backend" in body else (qs.get("backend") or ["auto"])[0]
+                resolved_backend = resolve_route_backend(raw_backend)
+                if "top_k" in body:
+                    top_k = self._parse_strict_int(body.get("top_k"), "top_k", default_top_k, min_value=1)
+                else:
+                    top_k = self._parse_qs_strict_int(qs, ("top_k",), default_top_k, min_value=1)
+                if "max_room_hops" in body:
+                    max_hops = self._parse_strict_int(body.get("max_room_hops"), "max_room_hops", 3, min_value=0)
+                else:
+                    max_hops = self._parse_qs_strict_int(qs, ("max_room_hops",), 3, min_value=0)
+                if "top_routes" in body:
+                    top_routes = self._parse_strict_int(body.get("top_routes"), "top_routes", 4, min_value=1)
+                else:
+                    top_routes = self._parse_qs_strict_int(qs, ("top_routes",), 4, min_value=1)
+                if "route_horizon" in body or "horizon" in body or "horizon_steps" in body:
+                    route_horizon = self._parse_strict_int_aliases(
+                        body,
+                        ("horizon_steps", "route_horizon", "horizon"),
+                        default=7,
+                        min_value=1,
+                    )
+                else:
+                    route_horizon = self._parse_qs_strict_int(
+                        qs, ("horizon_steps", "route_horizon", "horizon"), 7, min_value=1
+                    )
+                if "beam_width" in body:
+                    beam_width = self._parse_strict_int(body.get("beam_width"), "beam_width", 32, min_value=1)
+                else:
+                    beam_width = self._parse_qs_strict_int(qs, ("beam_width",), 32, min_value=1)
+                if "time_budget_ms" in body:
+                    time_budget_ms = self._parse_strict_float(
+                        body.get("time_budget_ms"),
+                        "time_budget_ms",
+                        400.0,
+                        min_value=0.0,
+                        exclusive_min=True,
+                    )
+                else:
+                    time_budget_ms = self._parse_qs_strict_float(
+                        qs,
+                        ("time_budget_ms",),
+                        400.0,
+                        min_value=0.0,
+                        exclusive_min=True,
+                    )
+                assert time_budget_ms is not None
+                if "blood_pool_fill_ratio" in body:
+                    blood_pool_fill_ratio = self._parse_strict_float(
+                        body.get("blood_pool_fill_ratio"),
+                        "blood_pool_fill_ratio",
+                        None,
+                        min_value=0.0,
+                        max_value=1.0,
+                    )
+                else:
+                    blood_pool_fill_ratio = self._parse_qs_strict_float(
+                        qs,
+                        ("blood_pool_fill_ratio",),
+                        None,
+                        min_value=0.0,
+                        max_value=1.0,
+                    )
+
+                if "include_story_plan" in body:
+                    raw_isp = body["include_story_plan"]
+                    if raw_isp is not None and not isinstance(raw_isp, bool):
+                        raise ValueError(f"include_story_plan must be bool or None, got {raw_isp!r}")
+                    include_story_plan = raw_isp
+                else:
+                    include_story_plan = self._parse_optional_bool_query(qs, "include_story_plan")
+
+                if "story_target_map_id" in body:
+                    raw_story_target = body["story_target_map_id"]
+                    if raw_story_target is None:
+                        story_target_map_id = None
+                    elif not isinstance(raw_story_target, str) or not raw_story_target.strip():
+                        raise ValueError(
+                            f"story_target_map_id must be a non-empty string or None, got {raw_story_target!r}"
+                        )
+                    else:
+                        story_target_map_id = raw_story_target.strip()
+                else:
+                    raw_qs_target = (qs.get("story_target_map_id") or [None])[0]
+                    story_target_map_id = (
+                        raw_qs_target.strip()
+                        if isinstance(raw_qs_target, str) and raw_qs_target.strip()
+                        else None
+                    )
+
+                if "sell_refund_ratio" in body:
+                    body_ratio = body["sell_refund_ratio"]
+                    if body_ratio is None or (isinstance(body_ratio, str) and not body_ratio.strip()):
+                        raise ValueError(
+                            f"sell_refund_ratio must be a finite float in [0.0, 1.0), got {body_ratio!r}"
+                        )
+                    raw_ratio = body_ratio
+                else:
+                    raw_ratio = (qs.get("sell_refund_ratio") or [None])[0]
+                sell_refund_ratio = self._parse_ratio_param(raw_ratio, default=0.50)
+                if not math.isfinite(sell_refund_ratio) or not (0.0 <= sell_refund_ratio < 1.0):
+                    raise ValueError(
+                        f"sell_refund_ratio must be a finite float in [0.0, 1.0), got {sell_refund_ratio!r}"
+                    )
+            except (ValueError, RuntimeError, OverflowError) as exc:
+                self._send_json(400, {"status": "ERROR", "error": str(exc)})
+                return
+
+            if "save_dict" in body:
+                try:
+                    raw_save = _validate_save_dict_shape(body["save_dict"], "save_dict")
+                    raw_sp = body.get("source_path")
+                    if raw_sp is not None and not isinstance(raw_sp, str):
+                        raise ValueError("source_path must be a string or null")
+                    snap = LiveSaveSnapshot.from_save_dict(
+                        raw_save,
+                        source_path=raw_sp if raw_sp is not None else "inline.save",
+                    )
+                    advice_dict, room_map, resolved_backend = _evaluate_snapshot(
+                        snap,
+                        top_k=top_k,
+                        max_room_hops=max_hops,
+                        top_routes=top_routes,
+                        route_horizon=route_horizon,
+                        route_backend=resolved_backend,
+                        beam_width=beam_width,
+                        time_budget_ms=time_budget_ms,
+                        blood_pool_fill_ratio=blood_pool_fill_ratio,
+                        include_story_plan=include_story_plan,
+                        story_target_map_id=story_target_map_id,
+                        sell_refund_ratio=sell_refund_ratio,
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "status": "OK",
+                            "event": "inline",
+                            "backend": resolved_backend,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                            "advice": advice_dict,
+                            "route_plans": advice_dict.get("route_plans"),
+                            "story_plan": advice_dict.get("story_plan"),
+                            "room_map": room_map,
+                        },
+                    )
+                except (ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError, OSError, SaveError) as exc:
+                    self._send_json(400, {"status": "ERROR", "error": str(exc)})
+                return
+            if "save_file" in body and body["save_file"] is not None:
+                try:
+                    raw_sf = body["save_file"]
+                    if not isinstance(raw_sf, str) or not raw_sf.strip():
+                        raise ValueError("save_file must be a non-empty string")
+                    raw_pp = body.get("passphrase")
+                    if raw_pp is not None and not isinstance(raw_pp, str):
+                        raise ValueError("passphrase must be a string or null")
+                    fpath = Path(raw_sf)
+                    data = load_scarlet_save_file(fpath, passphrase=raw_pp or live_state["passphrase"])
+                    _validate_save_dict_shape(data, "save_file")
+                    snap = LiveSaveSnapshot.from_save_dict(
+                        data, source_path=str(fpath), mtime_ns=fpath.stat().st_mtime_ns
+                    )
+                    advice_dict, room_map, resolved_backend = _evaluate_snapshot(
+                        snap,
+                        top_k=top_k,
+                        max_room_hops=max_hops,
+                        top_routes=top_routes,
+                        route_horizon=route_horizon,
+                        route_backend=resolved_backend,
+                        beam_width=beam_width,
+                        time_budget_ms=time_budget_ms,
+                        blood_pool_fill_ratio=blood_pool_fill_ratio,
+                        include_story_plan=include_story_plan,
+                        story_target_map_id=story_target_map_id,
+                        sell_refund_ratio=sell_refund_ratio,
+                    )
+                    self._send_json(
+                        200,
+                        {
+                            "status": "OK",
+                            "event": "file",
+                            "backend": resolved_backend,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                            "advice": advice_dict,
+                            "route_plans": advice_dict.get("route_plans"),
+                            "story_plan": advice_dict.get("story_plan"),
+                            "room_map": room_map,
+                        },
+                    )
+                except (ValueError, RuntimeError, KeyError, TypeError, AttributeError, OverflowError, OSError, SaveError) as exc:
+                    self._send_json(400, {"status": "ERROR", "error": str(exc)})
+                return
+            self._send_json(400, {"status": "ERROR", "error": "Provide `save_dict` or `save_file`"})
 
         def do_POST(self) -> None:
             body = self._read_json()
             if body is None:
                 return
-            now_ms = int(body.get("observed_at_ms", _now_ms()))
+            parsed = urlparse(self.path)
+            path = parsed.path
+            qs = parse_qs(parsed.query, keep_blank_values=True)
+            if path == "/api/scarlet/story_plan":
+                self._handle_story_plan_post(body, qs)
+                return
+            if path == "/api/scarlet/routes":
+                self._handle_routes_post(body, qs)
+                return
+            if path == "/api/scarlet/live_advice":
+                self._handle_live_advice_post(body, qs)
+                return
 
-            if self.path == "/api/scarlet/context/process":
-                obs = ProcessObservation(
-                    running=bool(body.get("running", False)),
-                    image_name=body.get("image_name"),
-                    pid=body.get("pid"),
-                    session_token=body.get("session_token"),
-                    window_matched=bool(body.get("window_matched", False)),
-                    foreground=body.get("foreground"),
-                )
+            try:
+                now_ms = self._parse_optional_observed_at_ms(body)
+            except (ValueError, TypeError, OverflowError) as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+
+            def _opt_str(key: str) -> Optional[str]:
+                val = body.get(key)
+                if val is None:
+                    return None
+                if not isinstance(val, str):
+                    raise ValueError(f"{key} must be a string or null")
+                return val
+
+            def _req_str(key: str, default: str) -> str:
+                if key not in body or body[key] is None:
+                    return default
+                val = body[key]
+                if not isinstance(val, str):
+                    raise ValueError(f"{key} must be a string")
+                return val
+
+            def _opt_bool(key: str) -> Optional[bool]:
+                val = body.get(key)
+                if val is None:
+                    return None
+                if not isinstance(val, bool):
+                    raise ValueError(f"{key} must be a boolean or null")
+                return val
+
+            def _req_bool(key: str, default: bool) -> bool:
+                if key not in body or body[key] is None:
+                    return default
+                val = body[key]
+                if not isinstance(val, bool):
+                    raise ValueError(f"{key} must be a boolean")
+                return val
+
+            def _opt_int(key: str) -> Optional[int]:
+                val = body.get(key)
+                if val is None:
+                    return None
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise ValueError(f"{key} must be an integer or null")
+                return val
+
+            if path == "/api/scarlet/context/process":
+                try:
+                    obs = ProcessObservation(
+                        running=_req_bool("running", False),
+                        image_name=_opt_str("image_name"),
+                        pid=_opt_int("pid"),
+                        session_token=_opt_str("session_token"),
+                        window_matched=_req_bool("window_matched", False),
+                        foreground=_opt_bool("foreground"),
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
                 tracker.observe_process(obs)
                 self._send_json(200, {"epoch": tracker.epoch, "process_status": tracker.snapshot(now_ms)["process_status"]})
                 return
 
-            if self.path == "/api/scarlet/context/log":
-                line = str(body.get("line", ""))
+            if path == "/api/scarlet/context/log":
+                try:
+                    line = _req_str("line", "")
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
                 hint = tracker.ingest_log(line, now_ms)
                 self._send_json(200, {"epoch": tracker.epoch, "accepted": hint is not None, "hint": hint})
                 return
 
-            if self.path == "/api/scarlet/context/frame":
-                cues = FrameCues(
-                    observed_at_ms=now_ms,
-                    source_ref=str(body.get("source_ref", "frame")),
-                    base_cap_panel=body.get("base_cap_panel"),
-                    exploration_hud=body.get("exploration_hud"),
-                    puzzle_map_cues=body.get("puzzle_map_cues"),
-                    story_gate=body.get("story_gate"),
-                    dialogue_ui=body.get("dialogue_ui"),
-                    combat_ui=body.get("combat_ui"),
-                    main_menu_ui=body.get("main_menu_ui"),
-                    transition_ui=body.get("transition_ui"),
-                    blocking_menu_ui=body.get("blocking_menu_ui"),
-                    verification_source=body.get("verification_source"),
-                    verified_activity=body.get("verified_activity"),
-                    verified_chapter=body.get("verified_chapter"),
-                    verified_story_checkpoint=body.get("verified_story_checkpoint"),
-                    verified_mission_id=body.get("verified_mission_id"),
-                    verified_region_id=body.get("verified_region_id"),
-                )
+            if path == "/api/scarlet/context/frame":
+                try:
+                    cues = FrameCues(
+                        observed_at_ms=now_ms,
+                        source_ref=_req_str("source_ref", "frame"),
+                        base_cap_panel=_opt_bool("base_cap_panel"),
+                        exploration_hud=_opt_bool("exploration_hud"),
+                        puzzle_map_cues=_opt_bool("puzzle_map_cues"),
+                        story_gate=_opt_bool("story_gate"),
+                        dialogue_ui=_opt_bool("dialogue_ui"),
+                        combat_ui=_opt_bool("combat_ui"),
+                        main_menu_ui=_opt_bool("main_menu_ui"),
+                        transition_ui=_opt_bool("transition_ui"),
+                        blocking_menu_ui=_opt_bool("blocking_menu_ui"),
+                        verification_source=_opt_str("verification_source"),
+                        verified_activity=_opt_str("verified_activity"),
+                        verified_chapter=_opt_str("verified_chapter"),
+                        verified_story_checkpoint=_opt_str("verified_story_checkpoint"),
+                        verified_mission_id=_opt_int("verified_mission_id"),
+                        verified_region_id=_opt_str("verified_region_id"),
+                    )
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
                 accepted = tracker.observe_frame(cues)
                 self._send_json(
                     200,
@@ -647,45 +1476,64 @@ def make_scarlet_server(
                 )
                 return
 
-            if self.path == "/api/scarlet/auto_step":
+            if path == "/api/scarlet/auto_step":
                 from .vision import classify_hud_surface
 
-                image_path = body.get("image_path")
-                hud_info = None
-                exploration_hud = body.get("exploration_hud")
-                base_cap_panel = body.get("base_cap_panel")
-                if image_path:
-                    hud_info = classify_hud_surface(image_path)
-                    exploration_hud = hud_info["exploration_hud"]
-                    base_cap_panel = hud_info["base_cap_panel"]
+                try:
+                    image_path = _opt_str("image_path")
+                    hud_info = None
+                    exploration_hud = _opt_bool("exploration_hud")
+                    base_cap_panel = _opt_bool("base_cap_panel")
+                    source_ref = _req_str("source_ref", image_path or "auto_step")
+                    verification_source = _opt_str("verification_source")
+                    verified_activity = _opt_str("verified_activity")
+                    verified_region_id = _opt_str("verified_region_id")
+                    objective = _req_str("objective", "min_hp_then_steps")
+                    if objective not in ("min_hp_then_steps", "min_steps_then_hp"):
+                        raise ValueError(f"Unsupported objective: {objective}")
+                    if image_path:
+                        hud_info = classify_hud_surface(image_path)
+                        exploration_hud = hud_info["exploration_hud"]
+                        base_cap_panel = hud_info["base_cap_panel"]
 
-                cues = FrameCues(
-                    observed_at_ms=now_ms,
-                    source_ref=str(body.get("source_ref", image_path or "auto_step")),
-                    base_cap_panel=base_cap_panel,
-                    exploration_hud=exploration_hud,
-                    verification_source=body.get("verification_source"),
-                    verified_activity=body.get("verified_activity"),
-                    verified_region_id=body.get("verified_region_id"),
-                )
-                tracker.observe_frame(cues)
-                result = plan_with_context_gate(
-                    tracker,
-                    active_world,
-                    active_ruleset,
-                    now_ms=now_ms,
-                    world_state_complete=(active_world.initial_state.completeness == "fully_known_for_ruleset"),
-                    objective=str(body.get("objective", "min_hp_then_steps")),
-                )
-                if hud_info is not None:
-                    result["hud_surface"] = hud_info
-                self._send_json(200, result)
+                    cues = FrameCues(
+                        observed_at_ms=now_ms,
+                        source_ref=source_ref,
+                        base_cap_panel=base_cap_panel,
+                        exploration_hud=exploration_hud,
+                        verification_source=verification_source,
+                        verified_activity=verified_activity,
+                        verified_region_id=verified_region_id,
+                    )
+                    tracker.observe_frame(cues)
+                    result = plan_with_context_gate(
+                        tracker,
+                        active_world,
+                        active_ruleset,
+                        now_ms=now_ms,
+                        world_state_complete=(active_world.initial_state.completeness == "fully_known_for_ruleset"),
+                        objective=objective,
+                    )
+                    if hud_info is not None:
+                        result["hud_surface"] = hud_info
+                    self._send_json(200, result)
+                except (ValueError, OSError, KeyError, TypeError, ImportError, RuntimeError) as exc:
+                    self._send_json(400, {"error": str(exc)})
                 return
 
-            if self.path == "/api/scarlet/settings":
+            if path == "/api/scarlet/settings":
+                try:
+                    raw_userdata = _opt_str("userdata_dir")
+                    clear_pass = _req_bool("clear_passphrase", False)
+                    raw_pass = _opt_str("save_passphrase")
+                    remember = _req_bool("remember", True)
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
+
                 new_userdata = live_state["userdata_dir"]
-                if "userdata_dir" in body and body.get("userdata_dir") is not None:
-                    cand_dir = str(body["userdata_dir"]).strip()
+                if raw_userdata is not None:
+                    cand_dir = raw_userdata.strip()
                     if cand_dir:
                         if not Path(cand_dir).is_dir():
                             self._send_json(
@@ -695,13 +1543,12 @@ def make_scarlet_server(
                             return
                         new_userdata = cand_dir
 
-                clear_pass = bool(body.get("clear_passphrase", False))
-                has_new_pass = ("save_passphrase" in body) and (body.get("save_passphrase") is not None) and (str(body.get("save_passphrase")) != "")
+                has_new_pass = (raw_pass is not None) and (raw_pass != "")
                 if clear_pass:
                     new_pass: Optional[str] = None
                     new_source = "none"
                 elif has_new_pass:
-                    new_pass = str(body["save_passphrase"])
+                    new_pass = raw_pass
                     new_source = "ui"
                 else:
                     new_pass = live_state["passphrase"]
@@ -743,7 +1590,7 @@ def make_scarlet_server(
                 live_state["last_event_meta"] = {}
 
                 remembered = False
-                if bool(body.get("remember", True)) and persist_enabled:
+                if remember and persist_enabled:
                     updates: dict[str, Any] = {}
                     remove_keys: tuple[str, ...] = ()
                     if new_userdata:
@@ -772,61 +1619,25 @@ def make_scarlet_server(
                 )
                 return
 
-            if self.path == "/api/scarlet/window":
+            if path == "/api/scarlet/window":
+                try:
+                    topmost = _opt_bool("topmost")
+                    dock_side = _opt_str("dock_side")
+                    dock_now = _req_bool("dock_now", False)
+                    if dock_side is not None and dock_side not in ("right", "left", "free"):
+                        raise ValueError(f"dock_side must be one of 'right', 'left', 'free', got {dock_side!r}")
+                except ValueError as exc:
+                    self._send_json(400, {"ok": False, "error": str(exc)})
+                    return
                 if window_controller is None:
                     self._send_json(200, {"ok": False, "available": False})
                     return
                 state = window_controller.update(
-                    topmost=body.get("topmost"),
-                    dock_side=body.get("dock_side"),
-                    dock_now=bool(body.get("dock_now", False)),
+                    topmost=topmost,
+                    dock_side=dock_side,
+                    dock_now=dock_now,
                 )
                 self._send_json(200, {"ok": True, "available": True, "window_state": state})
-                return
-
-            if self.path == "/api/scarlet/live_advice":
-                t0 = time.perf_counter()
-                top_k = int(body.get("top_k", default_top_k))
-                max_hops = int(body.get("max_room_hops", 3))
-                if isinstance(body.get("save_dict"), dict):
-                    snap = LiveSaveSnapshot.from_save_dict(
-                        body["save_dict"],
-                        source_path=str(body.get("source_path", "inline.save")),
-                    )
-                    advice_dict, room_map = _evaluate_snapshot(snap, top_k=top_k, max_room_hops=max_hops)
-                    self._send_json(
-                        200,
-                        {
-                            "status": "OK",
-                            "event": "inline",
-                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                            "advice": advice_dict,
-                            "room_map": room_map,
-                        },
-                    )
-                    return
-                if body.get("save_file"):
-                    try:
-                        fpath = Path(str(body["save_file"]))
-                        data = load_scarlet_save_file(fpath, passphrase=body.get("passphrase") or live_state["passphrase"])
-                        snap = LiveSaveSnapshot.from_save_dict(
-                            data, source_path=str(fpath), mtime_ns=fpath.stat().st_mtime_ns
-                        )
-                        advice_dict, room_map = _evaluate_snapshot(snap, top_k=top_k, max_room_hops=max_hops)
-                        self._send_json(
-                            200,
-                            {
-                                "status": "OK",
-                                "event": "file",
-                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                                "advice": advice_dict,
-                                "room_map": room_map,
-                            },
-                        )
-                    except (OSError, SaveError) as exc:
-                        self._send_json(400, {"status": "ERROR", "error": str(exc)})
-                    return
-                self._send_json(400, {"error": "Provide `save_dict` or `save_file`"})
                 return
 
             self._send_json(404, {"error": "not_found"})

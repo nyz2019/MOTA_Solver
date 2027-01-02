@@ -401,7 +401,7 @@ def test_all_six_challenges_route_planning_replay_valid():
     cases = [
         ("C1_Relic.json", None, None, 3),
         ("C2_Temple.json", "Temple_00", [12, 14], 1),
-        ("C3_AlchemistTower.json", None, None, 2),
+        ("C3_AlchemistTower.json", "AlchemistTower-01", [12, 1], 2),
         ("C4_Clocktower.json", None, None, 2),
         ("C5_Trials5.json", None, None, 2),
         ("C6_Juggernaut.json", "Juggernaut-02", [8, 0], 2),

@@ -10,6 +10,7 @@ Provides:
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import os
 from typing import Any, Optional
 
@@ -337,7 +338,7 @@ def simulate_cradle_battle_with_rust(
     """Evaluate a C1-Relic v4 battle via native Rust when available, else Python fallback."""
     if _EXT is not None and hasattr(_EXT, "py_simulate_cradle_battle"):
         base_max = int(enemy_max_hp if enemy_max_hp is not None else enemy["hp"])
-        cur_hp = int(enemy_hp if enemy_hp is not None else int(base_max * (1.0 + aura_max_hp_bonus)))
+        cur_hp: Optional[int] = None if enemy_hp is None else int(enemy_hp)
         t_ints = encode_cradle_v4_trait_ints(
             enemy,
             aura_max_hp_bonus=aura_max_hp_bonus,
@@ -370,4 +371,51 @@ def simulate_cradle_battle_with_rust(
         aura_max_hp_bonus=aura_max_hp_bonus,
         remnant_kills_on_map=remnant_kills_on_map,
     )
+
+
+# ---------------------------------------------------------------------------
+# Additive Universal Combat & Challenge Macro Solver Bridge (M4)
+# ---------------------------------------------------------------------------
+
+
+def _is_rust_disabled() -> bool:
+    """Return True if `SCARLET_DISABLE_RUST` is currently set to a truthy value."""
+    return os.environ.get("SCARLET_DISABLE_RUST", "").strip().lower() in ("1", "true", "yes")
+
+
+def is_universal_rust_available() -> bool:
+    """Return True iff `_rust_core` is loaded with universal macro exports and not disabled."""
+    if _is_rust_disabled() or _EXT is None:
+        return False
+    return (
+        hasattr(_EXT, "rust_universal_simulate_combat")
+        and hasattr(_EXT, "rust_solve_challenge_macro")
+    )
+
+
+def simulate_universal_combat_with_rust(payload: dict[str, Any]) -> dict[str, Any]:
+    """Run single or batch universal combat simulation in Rust via PyO3 JSON ABI.
+
+    Raises `RuntimeError` if Rust is disabled (`SCARLET_DISABLE_RUST=1`) or unavailable.
+    """
+    if not is_universal_rust_available():
+        raise RuntimeError(
+            "Universal Rust combat engine unavailable (SCARLET_DISABLE_RUST set or _rust_core not built)"
+        )
+    raw = _EXT.rust_universal_simulate_combat(json.dumps(payload, ensure_ascii=False))
+    return json.loads(raw)
+
+
+def solve_challenge_macro_with_rust(problem: dict[str, Any]) -> dict[str, Any]:
+    """Run the Rust multi-word BitSet + Rayon parallel beam macro solver via PyO3 JSON ABI.
+
+    Raises `RuntimeError` if Rust is disabled (`SCARLET_DISABLE_RUST=1`) or unavailable.
+    """
+    if not is_universal_rust_available():
+        raise RuntimeError(
+            "Universal Rust macro solver unavailable (SCARLET_DISABLE_RUST set or _rust_core not built)"
+        )
+    raw = _EXT.rust_solve_challenge_macro(json.dumps(problem, ensure_ascii=False))
+    return json.loads(raw)
+
 
